@@ -5,6 +5,7 @@ import groovy.transform.TupleConstructor
 import org.apache.arrow.vector.types.pojo.Field
 import org.apache.xolve.expr.*
 import org.apache.xolve.memory.DeviceColumn
+import org.apache.xolve.ops.JoinTable
 
 /**
  * Turns a fused filter + projection into Groovy source for one kernel class, compiled once per
@@ -231,7 +232,7 @@ ${combine}                }
             rc.set(s, cnt)
         }
 """
-        String className = 'GenAgg_' + Integer.toHexString((schemaKey() + filter + keyColumn + minKey + groups + aggs + rowsPerItem).hashCode()).replace('-', 'm')
+        String className = 'GenAgg_' + Integer.toHexString((schemaKey() + filter + keyColumn + minKey + groups + aggs + rowsPerItem + joins).hashCode()).replace('-', 'm')
         String paramList = params.collect { "${it.type} ${it.name}" }.join(', ')
         String argList = params.collect { it.name }.join(', ')
         boolean gpuCapable = params.size() <= MAX_GPU_PARAMS
@@ -242,6 +243,7 @@ import uk.ac.manchester.tornado.api.*
 import uk.ac.manchester.tornado.api.math.TornadoMath
 import uk.ac.manchester.tornado.api.types.arrays.*
 import static uk.ac.manchester.tornado.api.enums.DataTransferMode.EVERY_EXECUTION
+import static uk.ac.manchester.tornado.api.enums.DataTransferMode.FIRST_EXECUTION
 
 // filter   : ${filter}
 // group by : ${keyColumn == null ? 'nothing (a global aggregate)' : "$keyColumn in [$minKey, ${minKey + groups - 2}] + NULL"}
@@ -294,13 +296,14 @@ ${gpuCapable ? hostPlanAggregate(className, groups, nAggs) : ''}}
         def idx = { GeneratedKernel.Param p -> "a[${params.indexOf(p)}]" }
         def ins = params.findAll { it.role in [GeneratedKernel.Role.IN_VALUES, GeneratedKernel.Role.IN_VALIDITY, GeneratedKernel.Role.META] }
         def outs = params.findAll { it.role in [GeneratedKernel.Role.RESULT_VALUES, GeneratedKernel.Role.RESULT_COUNTS] }
+        String once = constantTransfer(idx)
         List<String> castList = []
         for (int i = 0; i < params.size(); i++) castList << "(${params[i].type}) a[$i]".toString()
         String casts = castList.join(', ')
         """
     // host side: two tasks in one graph; the partials (pv, pc) are only ever touched on the device
     static TornadoExecutionPlan plan(String name, int workItems, boolean strict, Object[] a) {
-        def graph = new TaskGraph(name)
+        def graph = new TaskGraph(name)${once}
             .transferToDevice(EVERY_EXECUTION, ${ins.collect(idx).join(', ')})
             .task('k', $className::gpu, new KernelContext(), $casts)
             .task('r', $className::reduce, new KernelContext(), $casts)
@@ -348,7 +351,7 @@ ${gpuCapable ? hostPlanAggregate(className, groups, nAggs) : ''}}
         }
         params << new GeneratedKernel.Param('meta', 'IntArray', GeneratedKernel.Role.META, null)
 
-        String className = 'GenKernel_' + Integer.toHexString((schemaKey() + filter + outputs).hashCode()).replace('-', 'm')
+        String className = 'GenKernel_' + Integer.toHexString((schemaKey() + filter + outputs + joins).hashCode()).replace('-', 'm')
         String body = """\
         int n = meta.get(0)
         int base = g * 8
@@ -371,6 +374,7 @@ import uk.ac.manchester.tornado.api.*
 import uk.ac.manchester.tornado.api.math.TornadoMath
 import uk.ac.manchester.tornado.api.types.arrays.*
 import static uk.ac.manchester.tornado.api.enums.DataTransferMode.EVERY_EXECUTION
+import static uk.ac.manchester.tornado.api.enums.DataTransferMode.FIRST_EXECUTION
 
 // filter : ${filter}
 // outputs: ${outputs}
@@ -429,10 +433,11 @@ $hostPlan}
         for (int i = 0; i < params.size(); i++) castList << "(${params[i].type}) a[$i]".toString()
         def casts = castList.join(', ')
         def idx = { GeneratedKernel.Param p -> "a[${params.indexOf(p)}]" }
+        String once = constantTransfer(idx)
         """
     // host side: a TaskGraph bound to the batch buffers, built once and executed for every batch
     static TornadoExecutionPlan plan(String name, int workItems, boolean strict, Object[] a) {
-        def graph = new TaskGraph(name)
+        def graph = new TaskGraph(name)${once}
             .transferToDevice(EVERY_EXECUTION, ${ins.collect(idx).join(', ')})
             .task('k', $className::gpu, new KernelContext(), $casts)
             .transferToHost(EVERY_EXECUTION, ${outs.collect(idx).join(', ')})
@@ -442,6 +447,12 @@ $hostPlan}
         strict ? plan.withStrictFloatingPoint() : plan
     }
 """
+    }
+
+    /** a join's build side is sent to the device once, not with every batch */
+    private String constantTransfer(Closure idx) {
+        def consts = params.findAll { it.role == GeneratedKernel.Role.CONSTANT }
+        consts ? "\n            .transferToDevice(FIRST_EXECUTION, ${consts.collect { idx(it).toString() }.join(', ')})" : ''
     }
 
     private String schemaKey() {
@@ -586,6 +597,11 @@ $hostPlan}
                 return new Val(t, okVar(ok), type)
             case Case:
                 return caseWhen((Case) e)
+            case JoinMatch:
+                def m = (JoinMatch) e
+                return new Val(probe(m.table, m.key).matched, '1', 'bool')
+            case JoinValue:
+                return joinValue((JoinValue) e)
             default:
                 throw new UnsupportedOperationException("No kernel translation for ${e.getClass().simpleName}: $e")
         }
@@ -674,6 +690,91 @@ $hostPlan}
             line "int ${t}ok = $t | ($lf & $rf)"
         }
         new Val(t, "${t}ok".toString(), 'bool')
+    }
+
+    // ---- broadcast hash join probes ----
+
+    /** the layouts and column types of the joins in this kernel: part of its class name */
+    private final StringBuilder joins = new StringBuilder()
+    /** per join table: its parameter names (table, then each build column's values and validity) */
+    private final Map<JoinTable, String> tableParams = new IdentityHashMap<>()
+    private final Map<List<Object>, String> columnParams = [:]
+
+    @CompileStatic
+    private static class Probe {
+        String row       // the matching build row, or -1
+        String safeRow   // the same, or 0: always a valid index
+        String matched   // int 0/1
+    }
+
+    private final Map<List<Object>, Probe> probes = [:]
+
+    private String tableParam(JoinTable t) {
+        def name = tableParams[t]
+        if (name == null) {
+            name = "jt${tableParams.size()}".toString()
+            tableParams[t] = name
+            params << new GeneratedKernel.Param(name, 'IntArray', GeneratedKernel.Role.CONSTANT, null, t.table)
+            joins << t.signature << ';'
+        }
+        name
+    }
+
+    /** the probe of a table by a key, emitted once per row however many columns read it */
+    private Probe probe(JoinTable t, Expr keyExpr) {
+        List<Object> id = [System.identityHashCode(t), t, keyExpr]
+        def seen = probes[id]
+        if (seen != null) return seen
+        String tbl = tableParam(t)
+        def key = emit(keyExpr)
+        if (key.type != 'int') throw new UnsupportedOperationException("join key $keyExpr must be INT, it is ${key.type}")
+        String r = fresh() + 'row'
+        line "int $r = -1"
+        String open = key.valid == '1' ? '' : "if (${key.valid} == 1) { "
+        String close = key.valid == '1' ? '' : ' }'
+        if (t.mode == 'array') {
+            String x = r + 'x'
+            line "int $x = ${key.value} - ${t.minKey}"
+            line "${open}if ($x >= 0) { if ($x < ${t.range}) { $r = ${tbl}.get($x) } }$close"
+        } else {
+            // the hash JoinTable.slot computes, then linear probing; the longest sequence is known, so
+            // the loop has a fixed trip count (and no while loop for the device compiler)
+            String h = r + 'h', s = r + 's', go = r + 'go', p = r + 'p', got = r + 'got'
+            line "int $h = ${key.value} * ${JoinTable.HASH_MUL}"
+            line "$h = $h ^ (($h >> 16) & 65535)"
+            line "int $s = $h & ${t.mask}"
+            line "int $go = ${key.valid}"
+            line "for (int $p = 0; $p < ${t.maxProbe}; $p++) { if ($go == 1) { int $got = ${tbl}.get($s * 2 + 1); if ($got < 0) { $go = 0 } else { if (${tbl}.get($s * 2) == ${key.value}) { $r = $got; $go = 0 } }; $s = ($s + 1) & ${t.mask} } }"
+        }
+        def probe = new Probe(row: r, safeRow: r + 'i', matched: r + 'm')
+        line "int ${probe.safeRow} = $r"
+        line "int ${probe.matched} = 1"
+        line "if ($r < 0) { ${probe.safeRow} = 0; ${probe.matched} = 0 }"
+        probes[id] = probe
+        probe
+    }
+
+    private Val joinValue(JoinValue j) {
+        def c = j.table.column(j.column)
+        if (!c.kernelType) throw new UnsupportedOperationException("join column ${j.column} is ${c.type}: kernels can't read it")
+        def p = probe(j.table, j.key)
+        String tbl = tableParam(j.table)
+        List<Object> id = [System.identityHashCode(j.table), j.column]
+        String values = columnParams[id]
+        if (values == null) {
+            values = "${tbl}c${columnParams.size()}".toString()
+            columnParams[id] = values
+            params << new GeneratedKernel.Param(values, arrayType(c.type), GeneratedKernel.Role.CONSTANT, null, c.values)
+            if (c.valid != null) params << new GeneratedKernel.Param(values + 'v', 'ByteArray', GeneratedKernel.Role.CONSTANT, null, c.valid)
+        }
+        String t = fresh()
+        line "${c.type} $t = ${values}.get(${p.safeRow})"
+        String ok = p.matched
+        if (c.valid != null) {
+            ok = t + 'ok'
+            line "int $ok = ${p.matched} & ((int) ${values}v.get(${p.safeRow}))"
+        }
+        new Val(t, ok, c.type)
     }
 
     private Val caseWhen(Case c) {

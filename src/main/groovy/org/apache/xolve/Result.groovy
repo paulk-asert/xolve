@@ -14,11 +14,14 @@ class Result {
     final String backend
     final List<String> profile = []
     final List<String> kernels = []
+    /** the columns of the result, with their types */
+    final Map<String, org.apache.arrow.vector.types.pojo.Field> outputFields
 
     Result(List<Map<String, Object>> rows, long nanos, Operator root, String backend) {
         this.rows = rows
         this.nanos = nanos
         this.backend = backend
+        this.outputFields = new LinkedHashMap<>(root.outputFields)
         collect(root, 0)
     }
 

@@ -204,3 +204,31 @@ class PredLit extends Expr {
     void collectColumns(Set<String> into) {}
     String toString() { value == null ? 'NULL' : value.toString().toUpperCase() }
 }
+
+/**
+ * Whether a join's build side has a row for this key (a broadcast hash join's probe). A NULL key
+ * matches nothing; the result is never NULL, so NOT of it is an anti join with NOT EXISTS semantics.
+ */
+@CompileStatic
+@TupleConstructor
+@EqualsAndHashCode
+class JoinMatch extends Expr {
+    org.apache.xolve.ops.JoinTable table
+    Expr key
+    boolean isPredicate() { true }
+    void collectColumns(Set<String> into) { key.collectColumns(into) }
+    String toString() { "match($table on $key)" }
+}
+
+/** A build column's value in the row matching this key; NULL when no row matches (a left join's NULLs) */
+@CompileStatic
+@TupleConstructor
+@EqualsAndHashCode
+class JoinValue extends Expr {
+    org.apache.xolve.ops.JoinTable table
+    Expr key
+    String column
+    boolean isPredicate() { false }
+    void collectColumns(Set<String> into) { key.collectColumns(into) }
+    String toString() { "${table.name}.$column[$key]" }
+}

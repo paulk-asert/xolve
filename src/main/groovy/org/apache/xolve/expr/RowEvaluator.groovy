@@ -60,6 +60,12 @@ class RowEvaluator {
                 boolean isNull = eval(n.operand, row) == null
                 return n.negated ? !isNull : isNull
             case Call: return call((Call) e, row)
+            case JoinMatch:
+                def m = (JoinMatch) e
+                return m.table.rowOf(eval(m.key, row)) >= 0
+            case JoinValue:
+                def j = (JoinValue) e
+                return j.table.value(j.column, j.table.rowOf(eval(j.key, row)))
             case Case:
                 def c = (Case) e
                 List<Object> results = c.values.collect { eval(it, row) }

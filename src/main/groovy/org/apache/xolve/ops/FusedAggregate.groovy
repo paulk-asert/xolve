@@ -147,6 +147,7 @@ class FusedAggregate implements Operator {
                 case GeneratedKernel.Role.RESULT_VALUES: return rv
                 case GeneratedKernel.Role.RESULT_COUNTS: return rc
                 case GeneratedKernel.Role.META: return meta
+                case GeneratedKernel.Role.CONSTANT: return p.constant
                 default: throw new IllegalStateException("$p")
             }
         } as Object[]

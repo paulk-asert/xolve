@@ -1475,6 +1475,66 @@ Both notebooks are committed with their outputs; `docs/img/xolve-notebook-cpu.pn
 `xolve-notebook-gpu.png` are pictures of them, taken from nbconvert's HTML export with headless
 Chrome at 2x.
 
+## 5u. Built: broadcast hash joins, fused into the kernels
+
+Velox's operator list starts with joins; until now every engine handing work to Xolve kept the
+joins, and handed over only what sat under them. The first join is the common analytic case: a
+large table joined to a small one (a dimension) by an INT key.
+
+```groovy
+Query.parquet('orders')
+     .join(Query.parquet('customers'), on: [cust: 'cust_id'], columns: ['weight'])
+     .filter('weight > 1')
+     .project(region: 'region', v: 'amount * weight')
+     .aggregate(['region'], sum('v'), count())
+```
+
+**The build side** is any query (a dimension's files, or an aggregate), run once and laid out by
+`JoinTable`, as Velox's hash table is, in one of two ways:
+* **array mode**, when the keys span at most 4 slots per row: the key minus the smallest key
+  indexes an `IntArray` of build rows, one load per probe;
+* **hash mode** otherwise: an open-addressing table of (key, row) pairs, at most half full, with
+  linear probing. The longest probe sequence is known once the table is built, so a kernel probes
+  with a loop of fixed length (no `while` for the device compiler).
+
+Build columns are TornadoVM arrays (with a validity array if any value is NULL). Keys must be unique
+on the build side: a build side with a repeated key is refused, not multiplied out. Rows with a NULL
+key never match. `-Dxolve.join.maxBuildRows` (default 16M) refuses a build side too big to
+broadcast, a first, blunt memory budget. The table is built once per `Query` and shared by its
+partitions (`Query.over`), so DataFusion's partitions (§5n) broadcast it, not rebuild it.
+
+**The probe side is not an operator.** Two expressions, `JoinMatch(table, key)` (is there a build
+row?) and `JoinValue(table, key, column)` (that row's value, NULL if none), are compiled by the
+kernel generator like any other node: the probe is emitted once per row however many build columns
+the row reads, and the build arrays are kernel parameters sent to the device once
+(`FIRST_EXECUTION`), not with every batch. The planner rewrites a join into steps the existing
+fusion already handles:
+* inner: a filter (`JoinMatch`) and an *extend* (the build columns as `JoinValue`s, the input's
+  columns passing through); left: the extend alone; semi: the filter; anti: `NOT JoinMatch`, which
+  is never NULL, so a NULL key is kept (NOT EXISTS semantics);
+* a filter after an extend moves ahead of it, reading the build columns straight from the build
+  side, and adjacent filters merge; an extend followed by a projection merges into it;
+* so `filter [project] aggregate` over the scan is again one `FusedAggregate`, the join inside it:
+  `FusedAggregate[filter (match(customers[1800 rows, array] on cust) AND (customers.weight[cust] >
+  1)), by region: SUM((amount * customers.weight[cust])), COUNT_STAR(*)]`.
+
+What kernels can't carry (string and BIGINT build columns) `JoinColumnsOperator` adds on the host,
+probing the same table row by row for selected rows only; numeric build columns and the join's
+filter still run in kernels. A leading filter's join-free conjuncts still go to the scan for
+statistics pruning (§5q, §5m). A build column with the same name as a probe column is refused
+(`columns: [newName: 'buildColumn']` renames).
+
+**Tests.** `JoinTest` checks every join type against a Groovy reference over the same rows: 50,000
+orders with NULL keys and keys missing from the build side, 1,800 customers (array mode) with NULL
+weights, 3,000 sparse account ids (hash mode), fused and unfused, numeric and string build columns,
+an aggregate as the build side, and the refusals. `testJoinGpu` (run by `testGpu`) runs the fused
+array and hash joins on the device: on Metal, the same answers as the CPU, exactly.
+
+**Not done:** non-unique build keys (one-to-many joins, where a probe row becomes several rows);
+multi-column and non-INT keys; build sides too big to broadcast (a partitioned hash join, and
+spilling); building the table on the device; and the engines handing their joins over (Spark's
+`BroadcastHashJoinExec`, Calcite's `Join`, Flink's lookup joins).
+
 ## 5. Engine integration: other routes
 
 * **Flink without the fork.** An `AbstractStreamOperator` + `BoundedOneInput` (the FLINK-41296
@@ -1482,7 +1542,7 @@ Chrome at 2x.
   become `List<float[]>`, and runs the operator chain in `endInput`. §5b uses the fork's
   accelerator SPI instead.
 * **Substrait,** which Velox also consumes, would make the plan format engine-neutral (roadmap
-  item 16); Calcite's `RexNode` → IR is built (§5h).
+  item 18); Calcite's `RexNode` → IR is built (§5h).
 
 ## 6. Orchestration (the Hamilton / Airflow question)
 
@@ -1548,36 +1608,44 @@ builds on.
 6. **Drift-aware placement:** keep filters that use transcendental functions on the CPU unless
    approximate results are allowed explicitly (§5a), and `EXPLAIN` with reasons.
 
+7. **Joins beyond the broadcast hash join** (§5u): one-to-many joins (non-unique build keys),
+   multi-column and non-INT keys, the engines handing their joins over (Spark's
+   `BroadcastHashJoinExec`, Calcite's `Join`, Flink's lookup joins), building the table on the
+   device, and partitioned hash joins for build sides too big to broadcast.
+8. **Memory budgets:** a budget per query, with operators reserving against it and a clear refusal
+   when it runs out (`xolve.join.maxBuildRows` is the blunt first one), then spilling, as Velox's
+   memory pools and arbitration do. Joins make this urgent: a build side can outgrow memory.
+
 **Data**
-7. **Parquet row-group pruning** from footer statistics, as Iceberg (§5m) and ORC (§5q) already
+9. **Parquet row-group pruning** from footer statistics, as Iceberg (§5m) and ORC (§5q) already
    prune.
-8. **Scanning on the device:** decoding pages on the GPU (cuDF does on NVIDIA), or the Flink SPI's
+10. **Scanning on the device:** decoding pages on the GPU (cuDF does on NVIDIA), or the Flink SPI's
    device-scan hook (§5b).
-9. **Object stores:** measuring against a real store, fetching column chunks in parallel (§5p),
+11. **Object stores:** measuring against a real store, fetching column chunks in parallel (§5p),
    and ORC over OpenDAL paths (§5q).
-10. **Iceberg:** row-level deletes and field-id reads (§5m).
+12. **Iceberg:** row-level deletes and field-id reads (§5m).
 
 **Engines**
-11. **Spark:** partial aggregation inside the stage, so only a few rows cross Spark's row boundary
+13. **Spark:** partial aggregation inside the stage, so only a few rows cross Spark's row boundary
     (§5f), and a TornadoVM header-less wrap (upstream) for Arrow inputs Xolve didn't allocate.
-12. **Flink:** a columnar output from the accelerator operator, and CASE in the fork's IR (§5b).
-13. **Gluten:** a Xolve batch type with columnar aggregate and shuffle operators, so plans stay
+14. **Flink:** a columnar output from the accelerator operator, and CASE in the fork's IR (§5b).
+15. **Gluten:** a Xolve batch type with columnar aggregate and shuffle operators, so plans stay
     columnar through Gluten (§5k).
-14. **Beam:** real clusters, a `BoundedSource` split by row group, and expressions and aggregates
+16. **Beam:** real clusters, a `BoundedSource` split by row group, and expressions and aggregates
     pushed through Beam SQL's push-down interface (§5i).
-15. **DataFusion:** real partitions once DataFusion Java supports them (§5n), DataFusion in Rust
+17. **DataFusion:** real partitions once DataFusion Java supports them (§5n), DataFusion in Rust
     consuming the FFM stream directly, and the import direction with dictionary and nested types
     (§5l).
-16. **Substrait,** which Velox also consumes, to make the plan format engine-neutral.
-17. **Velox as a peer engine,** taking Xolve's batches through the Arrow C Data Interface (§5l), as
+18. **Substrait,** which Velox also consumes, to make the plan format engine-neutral.
+19. **Velox as a peer engine,** taking Xolve's batches through the Arrow C Data Interface (§5l), as
     DataFusion does (§5n).
 
 **Analytics and AI**
-18. **Embeddings:** jitLLM `EmbeddingSession` → a `FixedSizeList<float>` device column → a GPU
+20. **Embeddings:** jitLLM `EmbeddingSession` → a `FixedSizeList<float>` device column → a GPU
     similarity kernel (vector search inside the query). More jitNN operators: ONNX sessions,
     scoring models (float outputs), fit as a query step; `Tensor.of(FloatArray...)` upstream (§5c).
-19. **Superset:** time columns (Superset's time grains) and joins (§5s).
-20. **Apache Ossie (incubating):** a semantic layer, the specification (formerly Open Semantic
+21. **Superset:** time columns (Superset's time grains) and joins (§5s).
+22. **Apache Ossie (incubating):** a semantic layer, the specification (formerly Open Semantic
     Interchange) for sharing metric, dimension and join definitions between BI tools, analytics and
     AI agents, so each doesn't redefine "revenue" (metric drift; ungrounded LLM answers). It is the
     Velox argument one layer up: engines shouldn't each rebuild execution, tools shouldn't each
@@ -1589,11 +1657,11 @@ builds on.
     0.3.0.dev0) and the format is still moving, so: a first integration against the spec and its
     converters, and a conversation with the podling. Xolve SQL would also need aggregate filters
     (`COUNT(*) FILTER (WHERE ...)`), which Ossie's own example uses.
-21. **Apache Burr (incubating)** for AI agents and LLM apps calling Xolve queries and jitLLM steps.
+23. **Apache Burr (incubating)** for AI agents and LLM apps calling Xolve queries and jitLLM steps.
 
 **Orchestration and platform**
-22. **A Groovy dataflow DAG** in process (the Hamilton question, §6).
-23. **DolphinScheduler:** a native Xolve task type (§5r).
-24. **Arrow Flight:** authentication and TLS, and `DoPut` (§5j).
-25. **TornadoVM on JDK 22+** (`-jdk22plus`, FFM final) for the main build, dropping
+24. **A Groovy dataflow DAG** in process (the Hamilton question, §6).
+25. **DolphinScheduler:** a native Xolve task type (§5r).
+26. **Arrow Flight:** authentication and TLS, and `DoPut` (§5j).
+27. **TornadoVM on JDK 22+** (`-jdk22plus`, FFM final) for the main build, dropping
     `--enable-preview` (the notebooks already use it, §5t).

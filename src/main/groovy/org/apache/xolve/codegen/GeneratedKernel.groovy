@@ -7,7 +7,8 @@ import groovy.transform.TupleConstructor
 @CompileStatic
 @TupleConstructor
 class GeneratedKernel {
-    enum Role { IN_VALUES, IN_VALIDITY, OUT_VALUES, OUT_VALIDITY, MASK, META, PARTIAL_VALUES, PARTIAL_COUNTS, RESULT_VALUES, RESULT_COUNTS }
+    /** CONSTANT: data fixed for the whole query (a join's build side), sent to the device once */
+    enum Role { IN_VALUES, IN_VALIDITY, OUT_VALUES, OUT_VALIDITY, MASK, META, PARTIAL_VALUES, PARTIAL_COUNTS, RESULT_VALUES, RESULT_COUNTS, CONSTANT }
 
     @CompileStatic
     @TupleConstructor
@@ -17,6 +18,8 @@ class GeneratedKernel {
         Role role
         /** input or output column name; null for MASK and META */
         String column
+        /** for CONSTANT: the array itself */
+        Object constant
 
         String toString() { "$type $name" }
     }

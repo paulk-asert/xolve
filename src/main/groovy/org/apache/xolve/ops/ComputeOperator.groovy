@@ -119,6 +119,7 @@ class ComputeOperator implements Operator {
             case GeneratedKernel.Role.OUT_VALIDITY: return out.device(p.column).validity
             case GeneratedKernel.Role.MASK: return out.selection.bytes
             case GeneratedKernel.Role.META: return meta
+            case GeneratedKernel.Role.CONSTANT: return p.constant
         }
         throw new IllegalStateException("$p")
     }

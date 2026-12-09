@@ -42,6 +42,22 @@ The Parquet scan decodes pages straight into buffers Arrow and TornadoVM share.
 
 [DESIGN.md §2–§4, §5d, §5f](DESIGN.md#2-what-xolve-does-today-all-measured-on-an-apple-m4-pro)
 
+### Joins, fused too
+
+```groovy
+Query.parquet('orders')
+     .join(Query.parquet('customers'), on: [cust: 'cust_id'], columns: ['weight'])
+     .filter('weight > 1')
+     .project(region: 'region', v: 'amount * weight')
+     .aggregate(['region'], sum('v'), count())
+```
+
+A broadcast hash join: the small side is built once into a table kernels can probe (an array for
+dense keys, a hash table otherwise), and the probe becomes part of the same fused kernel, on the CPU
+or the GPU, so the whole query is still one `FusedAggregate`. Inner, left, semi and anti joins;
+string build columns are added on the host. On Metal, the same answers as the CPU, exactly.
+[§5u](DESIGN.md#5u-built-broadcast-hash-joins-fused-into-the-kernels)
+
 ### SQL, through Apache Calcite
 
 ```groovy
