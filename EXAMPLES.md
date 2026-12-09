@@ -295,16 +295,11 @@ The demo as an Airflow 3.4 Dag through Airflow's Java SDK, declared in Groovy: `
 ### Apache DolphinScheduler
 
 The fraud workflow as three Shell tasks (generate, score, report), defined and run through
-DolphinScheduler's REST API, passing paths on as output parameters:
+DolphinScheduler's REST API, passing paths on as output parameters. A run, and the `score` task's
+log: Xolve's plan (the fused aggregate over the Parquet scan), the time, and the `${setValue(...)}`
+lines DolphinScheduler hands to the next task:
 
-```
-== score: SUCCESS in 2 s
-     FusedAggregate[filter (amount > 0), by region: ...]   16 batches   8 rows   930.0 ms  on cpu
-   ${setValue(scores=/data/xolve/scores/run-1796795344/scores.json)}
-== report: SUCCESS in 1 s
-   model expects 23,321 frauds, the labels show 24,420 (4.5% apart)
-   largest gap: islands, 44% more fraud than the model expects
-```
+![A DolphinScheduler run of the fraud workflow, all three tasks green, and the score task's log with Xolve's plan](docs/img/dolphinscheduler-workflow.png)
 
 `./gradlew :xolve-dolphinscheduler:dolphinDemo` (a standalone server in Docker).
 [§5r](DESIGN.md#5r-built-apache-dolphinscheduler-runs-xolve-workflows-xolve-dolphinscheduler)

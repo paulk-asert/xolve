@@ -1392,6 +1392,13 @@ docker run -d --name xolve-dolphinscheduler -p 127.0.0.1:12345:12345 \
 ./gradlew :xolve-dolphinscheduler:dolphinDemo
 ```
 
+![A DolphinScheduler run of the fraud workflow, and the score task's log with Xolve's plan](docs/img/dolphinscheduler-workflow.png)
+
+Build the jars before starting the container: `jobDist` replaces the directory, and a running
+container's bind mount keeps pointing at the old one (the tasks then can't find `FraudJob`). The
+job's jars carry one SLF4J provider (slf4j-nop); with slf4j-simple too, every task's log began with
+SLF4J's multiple-providers warning.
+
 The workflow ran in about 4 s (each task a second or two, mostly JVM start-up; the fused query
 scores 1M transactions in about 1 s on the container's CPU), with the same per-region answers as
 `fraudDemo` and the same blind spot (islands: 44% more fraud than the model expects). Containers

@@ -37,7 +37,7 @@ tasks.register('jobDist', Sync) {
     group = 'distribution'
     description = 'Copies the Xolve job and its runtime jars to build/xolve-job/lib'
     from jar
-    from configurations.runtimeClasspath
+    from(configurations.runtimeClasspath) { exclude 'slf4j-simple-*.jar' }   // one SLF4J provider: slf4j-nop
     into layout.buildDirectory.dir('xolve-job/lib')
 }
 
