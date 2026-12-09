@@ -343,6 +343,30 @@ class Query {
                     plan[i] = [kind: 'extend', exprs: merged] as Map<String, Object>
                     plan.remove(i + 1)
                     changed = true
+                } else if (a.kind == 'project' && b.kind == 'filter') {
+                    // filters first, over the projection's inputs: they fuse with what follows
+                    plan[i] = [kind: 'filter', expr: Rewrites.substitute((Expr) b.expr, (Map<String, Expr>) a.exprs)] as Map<String, Object>
+                    plan[i + 1] = a
+                    changed = true
+                } else if (a.kind == 'project' && b.kind in ['project', 'extend'] && !(b.kind == 'extend' && hostColumns(b))) {
+                    // one projection: the second's expressions over the first's inputs (an extend keeps the first's columns)
+                    def first = (Map<String, Expr>) a.exprs
+                    Map<String, Expr> merged = b.kind == 'extend' ? new LinkedHashMap<String, Expr>(first) : new LinkedHashMap<String, Expr>()
+                    ((Map<String, Expr>) b.exprs).each { String k, Expr e -> merged[k] = Rewrites.substitute(e, first) }
+                    plan[i] = [kind: 'project', exprs: merged] as Map<String, Object>
+                    plan.remove(i + 1)
+                    changed = true
+                } else if (a.kind == 'extend' && b.kind == 'project' && hostColumns(a)) {
+                    // build columns the projection doesn't read aren't added
+                    Set<String> read = new HashSet<>()
+                    ((Map<String, Expr>) b.exprs).values().each { Expr e -> read.addAll(e.columns) }
+                    def exprs = (Map<String, Expr>) a.exprs
+                    def used = exprs.findAll { String k, Expr e -> read.contains(k) }
+                    if (used.size() < exprs.size()) {
+                        if (used) plan[i] = [kind: 'extend', exprs: used] as Map<String, Object>
+                        else plan.remove(i)
+                        changed = true
+                    }
                 } else if (a.kind == 'extend' && b.kind == 'project' && !hostColumns(a)) {
                     // the projection computes from the build side directly
                     def first = (Map<String, Expr>) a.exprs

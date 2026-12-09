@@ -607,9 +607,35 @@ projections, merged projections). Then:
   which fuses them (the fused GPU/CPU aggregate when the key and types allow). What follows the
   GROUP BY (HAVING, expressions over aggregates, ORDER BY, LIMIT) runs on the host over the few
   result rows, through `RowEvaluator`;
-* refused, with the reason: joins and subqueries, strings in expressions (string columns can pass
-  through and be grouped on), `IS NULL` on a string column, integer or DECIMAL arithmetic (Xolve's
+* joins become `Query.join` (§5u; below, "Joins");
+* refused, with the reason: joins other than an equi-join on one INT key, correlated subqueries
+  Calcite can't decorrelate, strings in expressions (string columns can pass through and be grouped on), `IS NULL` on a string column, integer or DECIMAL arithmetic (Xolve's
   kernels compute in floating point), and casts from floating point to integers.
+
+**Joins.** An equi-join on one INT key becomes a broadcast hash join (§5u). Before translating,
+Calcite's rules push each side's conditions into it (`FILTER_INTO_JOIN`, `JOIN_CONDITION_PUSH`), so
+a dimension's filter runs once while its table is built, and trim each side to the columns used
+(`PROJECT_JOIN_TRANSPOSE`). `IN` and `EXISTS` over subqueries become joins first
+(`FILTER_SUB_QUERY_TO_CORRELATE`, then Calcite's decorrelator): against the subquery's distinct keys,
+or a left join and `IS NULL` for `NOT EXISTS`. Then:
+* the probe side is the larger input by Calcite's row count estimate (the footers' counts), so
+  `FROM regions JOIN sales` still probes `sales`; an outer join's preserved side probes (a RIGHT
+  join is a left join the other way round); FULL joins are refused;
+* the probe side continues the query being built; the build side is translated as a query of its
+  own (any scan, filter, projection or GROUP BY; after a GROUP BY its projections and filters go
+  into the query too, as kernels over the aggregate's results, rather than to the host);
+* the joined row's fields are the probe's then the build's, in Calcite's order, with build columns
+  renamed where a name is taken; an inner join's build key is the probe key, not carried twice;
+* a condition besides the key, across both sides, is a filter after the join (inner joins only).
+
+The core planner's rewrites keep it fused: projections merge (and absorb a join's extend), and
+filters move ahead of projections. So the star-schema query
+`SELECT s.region, SUM(s.price * r.weight), COUNT(*) FROM sales s JOIN regions r ON s.region =
+r.region WHERE r.weight > 0.5 AND s.qty > 3 GROUP BY s.region` is one `FusedAggregate[filter ((qty >
+3.0) AND match(regions[4 rows, array] on region)), by region: SUM((price * regions.weight[region])),
+COUNT_STAR(*)]`, and on Metal (`sqlDemo` with `-Dxolve.minGpuCost=0`) it and a one-to-many join
+with an EXISTS give the CPU's answers exactly. For aggregates to feed kernels, `HashAggregate` and
+`FusedAggregate` return their INT and floating point results as device columns.
 
 **`RowEvaluator`** (core) is the IR evaluated one row at a time with the generated kernels' exact
 semantics: the same type promotion, NULLs, IEEE or total-order comparisons, and functions. It runs
@@ -619,7 +645,8 @@ Groovy widens `float + float` to double even under `@CompileStatic`, so every fl
 narrowed explicitly.
 
 **Correctness oracle.** `ParquetTable` is also a Calcite `ScannableTable`, so Calcite's own
-row-at-a-time Enumerable engine can run the same SQL. `XolveSqlTest` runs 11 queries both ways and
+row-at-a-time Enumerable engine can run the same SQL. `XolveSqlTest` runs 24 queries both ways
+(the joins below among them) and
 compares every cell: NULL logic, IN/BETWEEN, CASE, functions, IEEE division by zero, DOUBLE from
 DECIMAL literals, fused and unfused GROUP BY, a global aggregate, an INTEGER AVG (truncating),
 HAVING, ORDER BY with LIMIT, and strings passed through. All agree: integers, strings and booleans
@@ -1393,7 +1420,7 @@ driver: `xolve://host:32010`, tables and columns from Flight SQL's metadata, no 
 identifier quoted (Calcite reserves more words than SQLAlchemy knows, and Superset labels a
 COUNT(*) metric `count`), a ping through ADBC's `get_info` rather than `SELECT 1` (Xolve SQL runs
 queries over tables, and refuses a table-less SELECT, with its reason), and a Superset engine spec
-that names Xolve and its limits (no joins, no time grains yet). `./gradlew
+that names Xolve and its limits (equi-joins on one INT key, no time grains yet). `./gradlew
 :xolve-flight:flightSqlPythonCheck` runs ADBC, SQLAlchemy's inspection and a Superset-shaped query
 (a GROUP BY over a virtual dataset's subquery, quoted aliases, ORDER BY, LIMIT) against pandas.
 
@@ -1425,8 +1452,8 @@ docker exec xolve-superset sh -c 'superset db upgrade && superset fab create-adm
 ```
 
 The SQL path computes in double (§5o, "Float and double"), so on the Mac it runs on the CPU. **Not
-done:** time columns (and so Superset's time grains), joins (Superset's datasets are one table
-here), parameters in prepared statements, and Flight SQL's JDBC driver and DBeaver, which should
+done:** time columns (and so Superset's time grains), a dashboard over joined datasets (the
+joins themselves run, §5h), parameters in prepared statements, and Flight SQL's JDBC driver and DBeaver, which should
 work and haven't been tried.
 
 ## 5t. Built: Xolve in Jupyter notebooks (groovy-jupyter)
@@ -1736,7 +1763,7 @@ builds on.
    approximate results are allowed explicitly (§5a), and `EXPLAIN` with reasons.
 
 7. **Joins beyond the broadcast hash join** (§5u): multi-column and non-INT keys, the engines handing their joins over (Spark's
-   `BroadcastHashJoinExec`, Calcite's `Join`, Flink's lookup joins), building the table on the
+   `BroadcastHashJoinExec`, Flink's lookup joins; Calcite's is done, §5h), building the table on the
    device and expanding one-to-many matches there, and partitioned hash joins for build sides too
    big to broadcast.
 8. **Memory budgets:** a budget per query, with operators reserving against it and a clear refusal

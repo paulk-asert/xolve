@@ -14,6 +14,8 @@ import org.apache.calcite.rel.RelNode
 import org.apache.calcite.rel.core.Aggregate
 import org.apache.calcite.rel.core.AggregateCall
 import org.apache.calcite.rel.core.Filter
+import org.apache.calcite.rel.core.Join
+import org.apache.calcite.rel.core.JoinRelType
 import org.apache.calcite.rel.core.Project
 import org.apache.calcite.rel.core.Sort
 import org.apache.calcite.rel.core.TableScan
@@ -46,9 +48,12 @@ import java.util.function.Consumer
  *   into generated kernels (on the GPU or the CPU, as Xolve's planner decides)</li>
  *   <li>what follows the GROUP BY (HAVING, expressions over aggregates, ORDER BY, LIMIT) runs on the
  *   host over the few result rows, through {@link RowEvaluator}</li>
+ *   <li>an equi-join on one INT key (IN and EXISTS too) becomes a {@code Query.join}: the larger side
+ *   probes (the preserved side of an outer join), the other is planned as a query of its own and
+ *   built into a table kernels probe; filters and column trimming are pushed into both sides first</li>
  * </ul>
- * Anything else (joins, subqueries, strings in expressions, integer arithmetic...) is refused with
- * the reason; there is no other engine underneath to fall back to.
+ * Anything else (other joins, strings in expressions, integer arithmetic...) is refused
+ * with the reason; there is no other engine underneath to fall back to.
  * <pre>
  *   def sql = new XolveSql().table('sales', Path.of('build/sales'))
  *   sql.execute('SELECT region, SUM(price * qty) AS revenue FROM sales WHERE price > 20 GROUP BY region')
@@ -82,8 +87,10 @@ class XolveSql {
         List<String> outputFields
         /** host steps over result rows (Maps by field name): each takes and returns the rows */
         final List<HostStep> host = []
-        /** the table scanned (one table: joins aren't supported) */
+        /** the table scanned (the probe side's, when there are joins) */
         FileTable table
+        /** the build side of a join: everything, after a GROUP BY too, goes into the query (its result is a table) */
+        boolean buildSide
         /** true if the plan has a GROUP BY (or a global aggregate): its floating point results are double */
         boolean aggregated
         /** output column names and SQL types, in order */
@@ -122,8 +129,22 @@ class XolveSql {
         } finally {
             planner.close()
         }
+        // IN and EXISTS over a subquery become joins: against the subquery's distinct keys, or (correlated,
+        // once decorrelated) a semi or anti join
+        def subqueries = new HepPlanner(new HepProgramBuilder()
+                .addRuleInstance(CoreRules.FILTER_SUB_QUERY_TO_CORRELATE)
+                .addRuleInstance(CoreRules.PROJECT_SUB_QUERY_TO_CORRELATE)
+                .build())
+        subqueries.root = rel
+        rel = org.apache.calcite.sql2rel.RelDecorrelator.decorrelateQuery(subqueries.findBestExp(),
+                org.apache.calcite.rel.core.RelFactories.LOGICAL_BUILDER.create(rel.cluster, null))
         def hep = new HepPlanner(new HepProgramBuilder()
                 .addRuleInstance(CoreRules.FILTER_PROJECT_TRANSPOSE)   // filters first: they fuse with what follows
+                // a join's conditions on one side run in that side's query (a dimension's filter is
+                // applied once, while the table is built), and each side reads only what is used
+                .addRuleInstance(CoreRules.FILTER_INTO_JOIN)
+                .addRuleInstance(CoreRules.JOIN_CONDITION_PUSH)
+                .addRuleInstance(CoreRules.PROJECT_JOIN_TRANSPOSE)
                 .addRuleInstance(CoreRules.FILTER_MERGE)
                 // merge projections however large the merged expressions get: Calcite's default (bloat
                 // 100) keeps a model's projection apart from the features it uses many times, but Xolve's
@@ -180,7 +201,7 @@ class XolveSql {
                     plan.query = Query.files(plan.table.format, files as Object[])
                     plan.describe[plan.describe.size() - 1] = "scan ${plan.table.path} (${plan.table.describePruning(condition)})".toString()
                 }
-                if (!frame.host) {
+                if (!frame.host || plan.buildSide) {
                     plan.query.filter(condition)
                     plan.describe << "filter $condition".toString()
                 } else {
@@ -208,7 +229,7 @@ class XolveSql {
                         fields << name
                     }
                 }
-                if (!frame.host) {
+                if (!frame.host || plan.buildSide) {
                     plan.query.project(outputs as Map<String, Object>)
                     plan.describe << "project ${outputs.collect { k, v -> v instanceof Col && ((Col) v).name == k ? k : "$k = $v" }.join(', ')}".toString()
                 } else {
@@ -220,6 +241,7 @@ class XolveSql {
                 def a = (Aggregate) rel
                 def frame = translate(a.input, plan)
                 if (frame.host) throw new RexToXolve.Refused('an aggregate over an aggregate')
+                if (plan.buildSide && plan.aggregated) throw new RexToXolve.Refused('an aggregate over an aggregate')
                 if (a.groupSets.size() != 1) throw new RexToXolve.Refused('GROUPING SETS')
                 List<String> keys = a.groupSet.asList().collect { int i -> frame.fields[i] }
                 List<HashAggregate.Agg> aggs = []
@@ -230,6 +252,8 @@ class XolveSql {
                 plan.fields = fields       // the device part ends here
                 plan.aggregated = true
                 return new Frame(fields: fields, host: true)
+            case Join:
+                return join((Join) rel, plan)
             case Sort:
                 def s = (Sort) rel
                 def frame = translate(s.input, plan)
@@ -239,6 +263,72 @@ class XolveSql {
                 return new Frame(fields: frame.fields, host: true)
         }
         throw new RexToXolve.Refused("${rel.relTypeName}: not supported by Xolve's SQL front end yet")
+    }
+
+    /**
+     * An equi-join on one INT key as a broadcast hash join: the probe side continues this plan's
+     * query, the build side is planned as a query of its own. The joined row's fields are the
+     * probe's and the build's (renamed where a name is taken), in Calcite's order.
+     */
+    private Frame join(Join j, Plan plan) {
+        def type = j.joinType
+        if (!(type in [JoinRelType.INNER, JoinRelType.LEFT, JoinRelType.RIGHT, JoinRelType.SEMI, JoinRelType.ANTI])) {
+            throw new RexToXolve.Refused("a $type join")
+        }
+        def info = j.analyzeCondition()
+        if (info.leftKeys.size() != 1) {
+            throw new RexToXolve.Refused(info.leftKeys ? "a join on ${info.leftKeys.size()} keys (Xolve joins on one INT key)" : "a join without an equality condition (${j.condition})")
+        }
+        def remaining = info.getRemaining(j.cluster.rexBuilder)
+        boolean extra = !remaining.isAlwaysTrue()
+        if (extra && type != JoinRelType.INNER) throw new RexToXolve.Refused("a $type join with a condition besides the key: $remaining")
+        int lk = info.leftKeys[0], rk = info.rightKeys[0]
+        [j.left.rowType.fieldList[lk], j.right.rowType.fieldList[rk]].each {
+            if (it.type.sqlTypeName != SqlTypeName.INTEGER) throw new RexToXolve.Refused("a join on ${it.name} (${it.type.sqlTypeName}): Xolve joins on one INT key")
+        }
+        // the probe side: the preserved one, or for an inner join the larger (by Calcite's estimate)
+        boolean probeLeft
+        if (type == JoinRelType.RIGHT) probeLeft = false
+        else if (type == JoinRelType.INNER) {
+            def mq = j.cluster.metadataQuery
+            Double l = mq.getRowCount(j.left), r = mq.getRowCount(j.right)
+            probeLeft = l == null || r == null || l >= r
+        } else probeLeft = true
+        RelNode probeRel = probeLeft ? j.left : j.right, buildRel = probeLeft ? j.right : j.left
+        int pk = probeLeft ? lk : rk, bk = probeLeft ? rk : lk
+
+        def probe = translate(probeRel, plan)
+        if (probe.host) throw new RexToXolve.Refused('a join after a GROUP BY, ORDER BY or LIMIT')
+        def sub = new Plan(sql: plan.sql, buildSide: true)
+        def build = translate(buildRel, sub)
+        if (sub.host) throw new RexToXolve.Refused('ORDER BY or LIMIT on the side of a join that is built into a table')
+        String probeKey = probe.fields[pk], buildKey = build.fields[bk]
+
+        String xtype = type == JoinRelType.RIGHT ? 'left' : type.name().toLowerCase()
+        boolean adds = type != JoinRelType.SEMI && type != JoinRelType.ANTI
+        Map<String, String> columns = [:]
+        List<String> buildFields = []
+        if (adds) {
+            Set<String> taken = new HashSet<>(probe.fields)
+            build.fields.eachWithIndex { String c, int i ->
+                if (i == bk && xtype == 'inner') { buildFields << probeKey; return }   // equal to the probe's key
+                String out = taken.contains(c) ? fresh('j') : c
+                taken << out
+                columns[out] = c
+                buildFields << out
+            }
+        }
+        plan.query.join(sub.query, on: [(probeKey): buildKey], type: xtype, columns: columns)
+        String name = sub.table?.path?.fileName?.toString() ?: 'build'
+        plan.describe << "${xtype} join ${name} on $probeKey = $buildKey${columns ? ", adding ${columns.collect { k, v -> k == v ? k : "$k = $v" }.join(', ')}" : ''}".toString()
+        sub.describe.each { plan.describe << ('    ' + it).toString() }
+        List<String> fields = !adds ? probe.fields : probeLeft ? probe.fields + buildFields : buildFields + probe.fields
+        if (extra) {
+            Expr condition = new RexToXolve(fields, j.cluster.rexBuilder).predicate(remaining)
+            plan.query.filter(condition)
+            plan.describe << "filter $condition".toString()
+        }
+        new Frame(fields: fields, host: false)
     }
 
     private HashAggregate.Agg aggregate(AggregateCall call, List<String> input, List<String> fields) {

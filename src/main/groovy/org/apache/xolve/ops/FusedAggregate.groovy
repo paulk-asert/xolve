@@ -161,13 +161,8 @@ class FusedAggregate implements Operator {
         // a global aggregate always has its one row; groups only if they saw rows
         List<Integer> seen = key == null ? [0] : (0..<groups).findAll { int g -> counts[g * nAggs + nAggs - 1] > 0 }
         int n = seen.size()
-        def out = new DeviceBatch(n)
-        List<FieldVector> vecs = outFields.values().collect { Field f ->
-            def v = f.createVector(allocator)
-            v.setInitialCapacity(n)
-            v.allocateNew()
-            out.addVector(v)
-        }
+        def out = HashAggregate.resultBatch(outFields, n, allocator)
+        List<FieldVector> vecs = outFields.keySet().collect { String name -> out.vector(name) }
         seen.eachWithIndex { int g, int row ->
             int first = key == null ? 0 : 1
             if (key != null) {

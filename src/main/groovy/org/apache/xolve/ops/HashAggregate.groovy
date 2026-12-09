@@ -14,6 +14,7 @@ import org.apache.arrow.vector.types.pojo.ArrowType
 import org.apache.arrow.vector.types.pojo.Field
 import org.apache.arrow.vector.types.pojo.FieldType
 import org.apache.xolve.memory.DeviceBatch
+import org.apache.xolve.memory.DeviceColumn
 
 /**
  * Grouped aggregation on the CPU, reading Arrow vectors in place and honouring the selection
@@ -237,15 +238,31 @@ class HashAggregate implements Operator {
         ((Number) v.getObject(row)).doubleValue()
     }
 
+    /**
+     * A batch for an aggregate's n result rows: INT and floating point columns as device columns,
+     * so kernels can compute over the results (a projection or filter after the aggregate, or a
+     * join's build side); BIGINT counts and strings as plain vectors.
+     */
+    static DeviceBatch resultBatch(Map<String, Field> fields, int n, BufferAllocator allocator) {
+        int capacity = Math.max(8, (n + 7) & ~7)
+        def out = new DeviceBatch(capacity)
+        fields.values().each { Field f ->
+            if (DeviceColumn.supports(f.type)) {
+                out.addDevice(new DeviceColumn(allocator, f, capacity))
+            } else {
+                def v = f.createVector(allocator)
+                v.setInitialCapacity(capacity)
+                v.allocateNew()
+                out.addVector(v)
+            }
+        }
+        out
+    }
+
     private DeviceBatch build() {
         int n = groupKeys.size()
-        def out = new DeviceBatch(n)
-        List<FieldVector> vecs = outFields.values().collect { Field f ->
-            def v = f.createVector(allocator)
-            v.setInitialCapacity(n)
-            v.allocateNew()
-            out.addVector(v)
-        }
+        def out = HashAggregate.resultBatch(outFields, n, allocator)
+        List<FieldVector> vecs = outFields.keySet().collect { String name -> out.vector(name) }
         for (int row = 0; row < n; row++) {
             List keyList = keys.size() == 1 ? [groupKeys[row]] : (List) groupKeys[row]
             for (int i = 0; i < keys.size(); i++) {

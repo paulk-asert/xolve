@@ -76,8 +76,11 @@ println sql.execute('''
 ```
 
 `./gradlew :xolve-sql:sqlDemo`. Calcite parses, validates and plans; Xolve runs the plan, fused,
-typed as Calcite types it. What Xolve can't run exactly (joins, string expressions, integer
-arithmetic) is **refused with the reason**, never approximated. Calcite's own row-at-a-time engine
+typed as Calcite types it. Joins on an INT key (inner, LEFT, RIGHT, `IN`, `EXISTS`, one-to-many)
+run as Xolve's fused broadcast hash joins: `FROM sales s JOIN regions r ON s.region = r.region ...
+GROUP BY s.region` is a single fused kernel on the CPU or the GPU. What Xolve can't run exactly
+(other joins, string expressions, integer arithmetic) is **refused with the reason**, never
+approximated. Calcite's own row-at-a-time engine
 runs every test query too, and the answers agree.
 [§5h](DESIGN.md#5h-built-sql-through-apache-calcite-xolve-sql)
 

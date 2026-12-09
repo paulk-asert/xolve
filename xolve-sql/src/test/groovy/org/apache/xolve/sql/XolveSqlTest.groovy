@@ -39,12 +39,55 @@ class XolveSqlTest {
         // after the aggregate: HAVING, expressions over aggregates, ORDER BY, LIMIT
         'SELECT region, SUM(price * qty) / COUNT(*) AS avg_sale FROM sales GROUP BY region HAVING COUNT(*) > 100 ORDER BY avg_sale DESC LIMIT 3',
         'SELECT id, category, price * qty AS revenue FROM sales WHERE qty > 15 ORDER BY revenue DESC, id LIMIT 7',
+        // joins: a dimension (regions 0..6, one with a NULL weight; sales also have region 7), fused into the aggregate
+        'SELECT s.region, SUM(s.price * r.weight) AS w, COUNT(*) AS n FROM sales s JOIN regions r ON s.region = r.region WHERE r.weight > 0.5 AND s.qty > 3 GROUP BY s.region',
+        'SELECT r.name, COUNT(*) AS n, MAX(s.price) AS hi FROM sales s JOIN regions r ON s.region = r.region GROUP BY r.name',
+        'SELECT s.id, s.price, r.name, r.weight, r.region FROM sales s LEFT JOIN regions r ON s.region = r.region WHERE s.id < 3000',
+        // the small side named first: sales still probe
+        'SELECT r.name, s.id FROM regions r JOIN sales s ON r.region = s.region WHERE s.id < 500',
+        // a condition besides the key, across both sides
+        'SELECT COUNT(*) AS n, SUM(s.price) AS p FROM sales s JOIN regions r ON s.region = r.region AND s.price > r.weight * 40',
+        // one-to-many: several targets per region
+        'SELECT t.quarter, SUM(s.price) AS p, COUNT(*) AS n FROM sales s JOIN targets t ON s.region = t.region WHERE s.qty > 5 AND t.goal > 100 GROUP BY t.quarter',
+        // a right join keeps every region, each with its few sales (or none)
+        'SELECT r.region, r.name, s.id, s.price FROM sales s RIGHT JOIN regions r ON s.region = r.region AND s.id < 40',
+        // the build side an aggregate
+        'SELECT s.id, s.price, m.top FROM sales s JOIN (SELECT region, MAX(price) AS top FROM sales GROUP BY region) m ON s.region = m.region WHERE s.price >= m.top * 0.999',
+        // IN and EXISTS
+        'SELECT COUNT(*) AS n FROM sales WHERE region IN (SELECT region FROM regions WHERE weight > 1)',
+        'SELECT COUNT(*) AS n, SUM(price) AS p FROM sales s WHERE EXISTS (SELECT 1 FROM targets t WHERE t.region = s.region AND t.goal > 200)',
+        'SELECT COUNT(*) AS n FROM sales s WHERE NOT EXISTS (SELECT 1 FROM regions r WHERE r.region = s.region)',
     ]
 
     @BeforeAll
     static void data() {
         SalesData.write(dir.resolve('sales'), 50_000, 2)
-        xolve = new XolveSql().table('sales', dir.resolve('sales'))
+        write(dir.resolve('regions.parquet'), 'message regions { required int32 region; required binary name (UTF8); optional float weight; }',
+                (0..6).collect { int r -> [region: r, name: "region $r".toString(), weight: r == 4 ? null : (Object) (float) (r * 0.4f)] })
+        write(dir.resolve('targets.parquet'), 'message targets { required int32 region; required int32 quarter; required float goal; }',
+                (0..7).collectMany { int r -> (1..4).findAll { (r + it) % 5 != 0 }.collect { int q -> [region: r, quarter: q, goal: (Object) (float) (r * 30 + q * 10)] } })
+        xolve = tables(new XolveSql())
+    }
+
+    static XolveSql tables(XolveSql sql) {
+        sql.table('sales', dir.resolve('sales')).table('regions', dir.resolve('regions.parquet')).table('targets', dir.resolve('targets.parquet'))
+    }
+
+    static void write(Path path, String schema, List<Map<String, Object>> rows) {
+        def type = org.apache.parquet.schema.MessageTypeParser.parseMessageType(schema)
+        def factory = new org.apache.parquet.example.data.simple.SimpleGroupFactory(type)
+        def writer = org.apache.parquet.hadoop.example.ExampleParquetWriter.builder(new org.apache.parquet.io.LocalOutputFile(path))
+                .withConf(new org.apache.parquet.conf.PlainParquetConfiguration()).withType(type).build()
+        rows.each { Map<String, Object> r ->
+            def g = factory.newGroup()
+            r.each { String k, Object v ->
+                if (v instanceof Integer) g.append(k, (int) v)
+                else if (v instanceof Float) g.append(k, (float) v)
+                else if (v != null) g.append(k, v.toString())
+            }
+            writer.write(g)
+        }
+        writer.close()
     }
 
     @Test
@@ -55,7 +98,7 @@ class XolveSqlTest {
         props.setProperty('caseSensitive', 'false')
         DriverManager.getConnection('jdbc:calcite:', props).withCloseable { conn ->
             def calcite = conn.unwrap(CalciteConnection)
-            calcite.rootSchema.add('sales', new ParquetTable(dir.resolve('sales')))
+            ['sales', 'regions', 'targets'].each { calcite.rootSchema.add(it, xolve.tables[it]) }
             QUERIES.each { String sql ->
                 List<List<Object>> expected = []
                 calcite.createStatement().withCloseable { st ->
@@ -99,7 +142,10 @@ class XolveSqlTest {
         ['SELECT COUNT(*) FROM sales WHERE category = \'books\'': 'VARCHAR',
          'SELECT id * 2 FROM sales': 'integer arithmetic',
          'SELECT id FROM sales WHERE review IS NOT NULL': 'string column',
-         'SELECT a.id FROM sales a JOIN sales b ON a.id = b.id': 'not supported'].each { String sql, String why ->
+         'SELECT a.id FROM sales a FULL JOIN regions b ON a.region = b.region': 'FULL join',
+         'SELECT a.id FROM sales a JOIN sales b ON a.id = b.id AND a.region = b.region': '2 keys',
+         'SELECT a.id FROM sales a JOIN regions b ON a.price = b.weight': 'one INT key',
+         'SELECT a.id FROM sales a JOIN regions b ON a.price > b.weight': 'without an equality'].each { String sql, String why ->
             try {
                 xolve.execute(sql, new CpuBackend())
                 assert false, "not refused: $sql"
