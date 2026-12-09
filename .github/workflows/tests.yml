@@ -1,0 +1,69 @@
+# Runs Xolve's tests on Linux (Xolve's CPU backend: no GPU on the runner). Modules that need a local
+# build in ~/.m2 (xolve-flink: the gpu-offload Flink fork; xolve-jitnn: jitNN) aren't included there,
+# and tests that need a server (S3, DolphinScheduler) skip without one.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      # Gradle's dependency and wrapper caches (DataFusion Java alone is about 220 MB)
+      - uses: gradle/actions/setup-gradle@v6
+
+      # the Gluten release xolve-gluten downloads from downloads.apache.org (89 MB), once per version
+      - uses: actions/cache@v6
+        with:
+          path: xolve-gluten/build/gluten/apache-gluten-*-bin-spark-*.tar.gz
+          key: gluten-release-${{ hashFiles('xolve-gluten/build.gradle') }}
+
+      - name: Test
+        run: ./gradlew test --continue
+
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import glob, re
+          rows, total = [], [0, 0, 0]
+          for f in sorted(glob.glob('**/build/test-results/test/*.xml', recursive=True)):
+              s = open(f).read()
+              m = re.search(r'tests="(\d+)" skipped="(\d+)" failures="(\d+)" errors="(\d+)"', s)
+              if not m: continue
+              t, sk, fa, er = map(int, m.groups())
+              total[0] += t; total[1] += sk; total[2] += fa + er
+              rows.append(f"| {f.split('/')[0] if f.startswith('xolve') else 'core'} | {f.split('TEST-')[-1][:-4].split('.')[-1]} | {t} | {sk} | {fa + er} |")
+          print(f"### {total[0]} tests, {total[1]} skipped, {total[2]} failed\n")
+          print("| module | class | tests | skipped | failed |\n|---|---|---|---|---|")
+          print("\n".join(rows))
+          PY
+
+      - name: Test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports
+          path: |
+            **/build/reports/tests/
+            **/build/test-results/
+          retention-days: 14
