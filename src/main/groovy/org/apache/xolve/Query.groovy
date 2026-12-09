@@ -15,6 +15,7 @@ import org.apache.xolve.expr.JoinValue
 import org.apache.xolve.expr.Logic
 import org.apache.xolve.expr.Not
 import org.apache.xolve.expr.Rewrites
+import org.apache.xolve.io.WriteFormat
 import org.apache.xolve.memory.DeviceBatch
 import org.apache.xolve.ops.*
 
@@ -449,6 +450,146 @@ class Query {
             }
         }
         op
+    }
+
+    /**
+     * Runs the query and writes its rows to files, batch by batch (the rows are never collected).
+     * {@code target}: a file (its name ending in the format's extension) or a directory, written as
+     * {@code part-00000.parquet}, {@code part-00001.parquet}... (replacing the directory's files of that
+     * format; see parallel, below). Any path {@link org.apache.xolve.io.XolvePaths} knows: a local file, or an object store's
+     * through xolve-opendal. Options:
+     * <ul>
+     *   <li>{@code format}: a {@link WriteFormat} (default Parquet; ORC is xolve-orc's OrcFormat);</li>
+     *   <li>{@code rowsPerFile}: in a directory, start a new file after about this many rows (at a
+     *   batch boundary);</li>
+     *   <li>{@code parallel}: in a directory, writers side by side (default: one per core), each over
+     *   a contiguous run of row groups or stripes, writing {@code part-PPPPP-KKKKK} files, so the
+     *   directory read back is in the query's order. A query ending in a GROUP BY is written by one
+     *   writer;</li>
+     *   <li>the format's own, such as {@code compression} (Parquet: snappy by default).</li>
+     * </ul>
+     * A local file is written under a temporary name and renamed into place when complete, so a
+     * reader never sees half a file; an object store's object appears only once it is complete anyway.
+     * A query with no rows still writes one file, so the schema is there.
+     */
+    WriteResult write(Map<String, Object> options = [:], Object target, Backend backend = backend('auto')) {
+        def opts = new LinkedHashMap<String, Object>(options)
+        def format = (WriteFormat) (opts.remove('format') ?: org.apache.xolve.io.ParquetFormat.INSTANCE)
+        long rowsPerFile = opts.containsKey('rowsPerFile') ? ((Number) opts.remove('rowsPerFile')).longValue() : Long.MAX_VALUE
+        Path path = target instanceof Path ? (Path) target : org.apache.xolve.io.XolvePaths.of(target.toString())
+        boolean single = path.fileName != null && path.fileName.toString().endsWith(format.extension)
+        int parallel = opts.containsKey('parallel') ? ((Number) opts.remove('parallel')).intValue() : single ? 1 : Runtime.runtime.availableProcessors()
+        if (single && rowsPerFile != Long.MAX_VALUE) throw new IllegalArgumentException('rowsPerFile needs a directory to write to')
+        if (single && parallel > 1) throw new IllegalArgumentException('parallel needs a directory to write to')
+        if (single) {
+            if (path.parent != null) Files.createDirectories(path.parent)
+        } else {
+            Files.createDirectories(path)
+            Files.list(path).withCloseable { st -> st.filter { it.fileName.toString().endsWith(format.extension) }.toList() }.each { Files.delete(it) }
+        }
+        // a GROUP BY can't be split: each partition would write partial groups
+        List<Query> parts = single || parallel <= 1 || steps.any { it.kind == 'aggregate' } ? [this] : partitions(parallel)
+        if (parts.size() == 1) return parts[0].writeFiles(path, single, null, format, opts, rowsPerFile, backend)
+        long start = System.nanoTime()
+        def pool = java.util.concurrent.Executors.newFixedThreadPool(parts.size())
+        try {
+            def futures = parts.withIndex().collect { Query q, int p ->
+                pool.submit({ -> q.writeFiles(path, false, p, format, opts, rowsPerFile, backend) } as java.util.concurrent.Callable<WriteResult>)
+            }
+            List<WriteResult> results = futures.collect { it.get() }
+            new WriteResult(results.collectMany { it.files }, (long) results.sum { it.rows }, System.nanoTime() - start, results[0].profile)
+        } catch (java.util.concurrent.ExecutionException e) {
+            throw e.cause
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    /**
+     * The query over contiguous runs of its units (row groups, stripes), about equal in size: in
+     * order, so files written from them in order hold the rows in the query's order.
+     */
+    private List<Query> partitions(int n) {
+        List<List<Object>> units = []   // [file, unit, bytes]
+        for (Path f : files) {
+            long[] bytes = format.unitBytes(f)
+            List<Integer> allowed = rowGroups == null ? null : rowGroups[f]
+            for (int u = 0; u < bytes.length; u++) if (allowed == null || allowed.contains(u)) units << ([f, u, bytes[u]] as List<Object>)
+        }
+        if (units.size() < 2) return [this]
+        n = Math.min(n, units.size())
+        long total = (long) units.sum { (long) it[2] }
+        List<Map<Path, List<Integer>>> slices = []
+        Map<Path, List<Integer>> current = new LinkedHashMap<>()
+        long acc = 0
+        units.eachWithIndex { List<Object> unit, int k ->
+            ((List<Integer>) current.computeIfAbsent((Path) unit[0]) { [] }) << (int) unit[1]
+            acc += (long) unit[2]
+            int left = units.size() - k - 1
+            // close a slice at its share of the bytes, or when every remaining slice needs its own unit
+            if (slices.size() < n - 1 && (acc >= total * (slices.size() + 1) / n || left == n - 1 - slices.size())) {
+                slices << current
+                current = new LinkedHashMap<>()
+            }
+        }
+        if (current) slices << current
+        slices.collect { over(it) }
+    }
+
+    /** writes this query's rows to one file, or to files in a directory (partition: in their names) */
+    private WriteResult writeFiles(Path path, boolean single, Integer partition, WriteFormat format, Map<String, Object> opts,
+                                   long rowsPerFile, Backend backend) {
+        def nameOf = { int k ->
+            partition == null ? String.format('part-%05d%s', k, format.extension) : String.format('part-%05d-%05d%s', partition, k, format.extension)
+        }
+        new RootAllocator().withCloseable { BufferAllocator allocator ->
+            build(backend, allocator).withCloseable { Operator root ->
+                long start = System.nanoTime()
+                List<Path> files = []
+                long rows = 0
+                WriteFormat.BatchWriter writer = null
+                Path writing = null
+                def finish = {
+                    writer.close()
+                    rows += writer.rows
+                    files << place(writing, single ? path : path.resolve(nameOf(files.size())))
+                    writer = null
+                }
+                def open = {
+                    def finalName = single ? path : path.resolve(nameOf(files.size()))
+                    writing = org.apache.xolve.io.XolvePaths.isLocal(finalName) ? finalName.resolveSibling(".${finalName.fileName}.inprogress") : finalName
+                    writer = format.create(writing, root.outputFields, opts)
+                }
+                try {
+                    DeviceBatch b
+                    while ((b = root.next()) != null) {
+                        if (writer == null) open()
+                        writer.write(b)
+                        if (writer.rows >= rowsPerFile) finish()
+                    }
+                    if (writer == null && files.isEmpty() && (partition == null || partition == 0)) open()
+                    if (writer != null) finish()
+                } catch (Throwable t) {
+                    try { writer?.close() } catch (Throwable ignored) {}
+                    if (writing != null && writing.fileName.toString().endsWith('.inprogress')) Files.deleteIfExists(writing)
+                    throw t
+                }
+                new WriteResult(files, rows, System.nanoTime() - start, root)
+            }
+        }
+    }
+
+    WriteResult write(Object target, Backend backend) { write([:], target, backend) }
+
+    /** a finished file into its place: renamed (atomically where the file system can) from its temporary name */
+    private static Path place(Path written, Path target) {
+        if (written == target) return target
+        try {
+            Files.move(written, target, java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        } catch (java.nio.file.AtomicMoveNotSupportedException ignored) {
+            Files.move(written, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        }
+        target
     }
 
     Result execute(Backend backend = backend('auto'), int limit = Integer.MAX_VALUE) {

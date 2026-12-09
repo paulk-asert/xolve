@@ -142,6 +142,13 @@ Query.parquet('build/sales')
   zero is not kept. `TornadoExecutionPlan.withStrictFloatingPoint()` turns that off per plan;
   Xolve uses it by default, and on this hardware it costs nothing measurable. Transcendental
   functions are a separate question (§5a).
+* **A cast in `@CompileStatic` code can be a lock.** A cast from an interface to a class
+  (`(IntVector) v` for a `FieldVector v`) compiles to an `invokedynamic` cast (Groovy 4, 5 and 6
+  alike), not a `checkcast`. When several classes pass one such site, it looks up Groovy's
+  synchronized call-site cache on every call: about 50 ns a cast on one thread, and threads running
+  the same code queue on the lock (2M casts: 0.1 s on one thread, 1 s on four). After an
+  `instanceof` test, flow typing needs no cast at all, so per-value loops over vectors of several
+  types (the writers, §5v) test rather than cast.
 * **Dynamic Groovy is not IEEE for boxed floats.** `0.0f != -0.0f` is true dynamically (it uses
   `equals`/`compareTo`) and false statically. The generated kernels are `@CompileStatic`, so they
   follow IEEE/SQL; the test oracle had to do the same.
@@ -1535,6 +1542,66 @@ multi-column and non-INT keys; build sides too big to broadcast (a partitioned h
 spilling); building the table on the device; and the engines handing their joins over (Spark's
 `BroadcastHashJoinExec`, Calcite's `Join`, Flink's lookup joins).
 
+## 5v. Built: writing query results (Parquet and ORC)
+
+A query's results can be written as files as well as returned as rows or Arrow, so a pipeline
+step (a DolphinScheduler or Airflow task, say) can leave Parquet or ORC behind.
+
+```groovy
+query.write('out/revenue.parquet')                       // one file
+query.write('out/revenue', rowsPerFile: 1_000_000)       // a directory of part files
+query.write(XolvePaths.of('s3://reports/revenue'), compression: 'zstd')
+query.write('out/revenue', format: OrcFormat.INSTANCE)
+```
+
+`Query.write` pulls the query's batches and hands each to a `WriteFormat.BatchWriter`, which writes
+the batch's selected rows: the rows are never collected. Both formats write INT, BIGINT, FLOAT,
+DOUBLE, BOOLEAN and strings; a nullable column becomes an optional (Parquet) or nullable field.
+* **Parquet** (core, `ParquetBatchWriter`) goes through parquet-java's `ParquetWriter` with its own
+  `WriteSupport`: a record is a row index into the bound batch, and values go from the Arrow vectors
+  straight to the column writers, with no record objects. No Hadoop `Configuration` or file system:
+  any NIO path, so `XolvePaths` gives object stores (xolve-opendal) as well as local files. Options:
+  `compression` (snappy by default; zstd, gzip, lz4_raw, uncompressed), `rowGroupBytes`, `dictionary`.
+* **ORC** (xolve-orc, `OrcBatchWriter`) copies the selected rows column by column into ORC's
+  vectorized batches. ORC writes through Hadoop's `FileSystem`, so local files only (the raw local
+  file system, so no `.crc` files beside them). Options: `compression` (zstd by default, as ORC 2's),
+  `stripeBytes`.
+
+**Files appear whole.** A local file is written under a hidden temporary name and renamed into place
+(atomically where the file system can), so a reader never sees half a file, and a failed write
+leaves nothing behind; an object store's object appears only once its upload completes anyway. A
+directory's existing files of the format are replaced. A query with no rows still writes one file,
+so the schema is there.
+
+**A directory is written in parallel.** parquet-java writes a file one value call at a time on one
+thread, about 3.6M rows/s here, so one file can't go faster; separate files can. A directory write
+splits the query into contiguous runs of row groups (or stripes) of about equal size, as DataFusion's
+partitions do (§5n), and writes each with its own writer (`parallel`, default one per core) as
+`part-PPPPP-KKKKK` files (partition, then sequence with `rowsPerFile`), so the directory read back is
+in the query's order. A query ending in a GROUP BY is written by one writer: splitting it would write
+partial groups. `./gradlew writeBench` (the 4M-row sales data set, 7 columns, CPU):
+
+| | time | rows/s | size |
+|---|---|---|---|
+| scan alone (every column) | 57 ms | | |
+| one file, uncompressed | 1,111 ms | 3.6M | 39.0 MB |
+| one file, snappy | 1,110 ms | 3.6M | 38.9 MB |
+| one file, zstd | 1,238 ms | 3.2M | 30.4 MB |
+| a directory, snappy, 4 writers (4 source files) | **313 ms** | 12.8M | |
+
+Both scans read BIGINT (INT64, ORC's LONG) columns, on the host (kernels don't compute in
+int64 yet), so an aggregate's COUNT reads back.
+
+**Tests.** `WriteTest` writes every column of the sales data, computed and filtered columns, an
+aggregate, a join's string columns, an empty result, part files and parallel writers, and reads each
+back to the rows the query returns; parquet-java's own footer reader checks the schema, nullability
+and codec. `OrcWriteTest` does the same for ORC, with ORC's reader checking the schema;
+`OpenDalTest` writes part files and a single file straight to OpenDAL's memory service.
+
+**Not done:** partitioned output (a directory per key value, Hive-style), Iceberg tables (appending
+a snapshot), ORC to object stores, and a Parquet writer that bypasses parquet-java's record API
+(column by column from the Arrow buffers).
+
 ## 5. Engine integration: other routes
 
 * **Flink without the fork.** An `AbstractStreamOperator` + `BoundedOneInput` (the FLINK-41296
@@ -1542,7 +1609,7 @@ spilling); building the table on the device; and the engines handing their joins
   become `List<float[]>`, and runs the operator chain in `endInput`. §5b uses the fork's
   accelerator SPI instead.
 * **Substrait,** which Velox also consumes, would make the plan format engine-neutral (roadmap
-  item 19); Calcite's `RexNode` → IR is built (§5h).
+  item 18); Calcite's `RexNode` → IR is built (§5h).
 
 ## 6. Orchestration (the Hamilton / Airflow question)
 
@@ -1624,37 +1691,32 @@ builds on.
 11. **Object stores:** measuring against a real store, fetching column chunks in parallel (§5p),
    and ORC over OpenDAL paths (§5q).
 12. **Iceberg:** row-level deletes and field-id reads (§5m).
-13. **Writing files:** Parquet, then ORC, from a query's batches (Xolve reads but can't write: results
-   leave as rows or Arrow, and the DolphinScheduler and Airflow tasks write JSON). Apache Wayang 1.2
-   added a Java Parquet sink for the same reason.
-
-**Engines**
-14. **Spark:** partial aggregation inside the stage, so only a few rows cross Spark's row boundary
+13. **Spark:** partial aggregation inside the stage, so only a few rows cross Spark's row boundary
     (§5f), and a TornadoVM header-less wrap (upstream) for Arrow inputs Xolve didn't allocate.
-15. **Flink:** a columnar output from the accelerator operator, and CASE in the fork's IR (§5b).
-16. **Gluten:** a Xolve batch type with columnar aggregate and shuffle operators, so plans stay
+14. **Flink:** a columnar output from the accelerator operator, and CASE in the fork's IR (§5b).
+15. **Gluten:** a Xolve batch type with columnar aggregate and shuffle operators, so plans stay
     columnar through Gluten (§5k).
-17. **Beam:** real clusters, a `BoundedSource` split by row group, and expressions and aggregates
+16. **Beam:** real clusters, a `BoundedSource` split by row group, and expressions and aggregates
     pushed through Beam SQL's push-down interface (§5i).
-18. **DataFusion:** real partitions once DataFusion Java supports them (§5n), DataFusion in Rust
+17. **DataFusion:** real partitions once DataFusion Java supports them (§5n), DataFusion in Rust
     consuming the FFM stream directly, and the import direction with dictionary and nested types
     (§5l).
-19. **Substrait,** which Velox also consumes, to make the plan format engine-neutral.
-20. **Velox as a peer engine,** taking Xolve's batches through the Arrow C Data Interface (§5l), as
+18. **Substrait,** which Velox also consumes, to make the plan format engine-neutral.
+19. **Velox as a peer engine,** taking Xolve's batches through the Arrow C Data Interface (§5l), as
     DataFusion does (§5n).
-21. **Apache Sedona** (spatial): distance, bounding-box and point-in-polygon predicates are arithmetic
+20. **Apache Sedona** (spatial): distance, bounding-box and point-in-polygon predicates are arithmetic
    per row, which suits fused kernels and the GPU. First a spatial filter fused into a query under
    Sedona's Spark or Flink plans; spatial joins much later.
 
 **Analytics and AI**
-22. **Embeddings:** jitLLM `EmbeddingSession` → a `FixedSizeList<float>` device column → a GPU
+21. **Embeddings:** jitLLM `EmbeddingSession` → a `FixedSizeList<float>` device column → a GPU
     similarity kernel (vector search inside the query). More jitNN operators: ONNX sessions,
     scoring models (float outputs), fit as a query step; `Tensor.of(FloatArray...)` upstream (§5c).
-23. **Semantic filters:** an LLM's yes/no per row (jitLLM, or a local model as Wayang 1.2's semantic
+22. **Semantic filters:** an LLM's yes/no per row (jitLLM, or a local model as Wayang 1.2's semantic
    platform uses through Ollama) as a query step, run only on the rows the cheap fused filter keeps,
    as the `Enrich` operator (§2) already does for generated text.
-24. **Superset:** time columns (Superset's time grains) and joins (§5s).
-25. **Apache Ossie (incubating):** a semantic layer, the specification (formerly Open Semantic
+23. **Superset:** time columns (Superset's time grains) and joins (§5s).
+24. **Apache Ossie (incubating):** a semantic layer, the specification (formerly Open Semantic
     Interchange) for sharing metric, dimension and join definitions between BI tools, analytics and
     AI agents, so each doesn't redefine "revenue" (metric drift; ungrounded LLM answers). It is the
     Velox argument one layer up: engines shouldn't each rebuild execution, tools shouldn't each
@@ -1666,11 +1728,11 @@ builds on.
     0.3.0.dev0) and the format is still moving, so: a first integration against the spec and its
     converters, and a conversation with the podling. Xolve SQL would also need aggregate filters
     (`COUNT(*) FILTER (WHERE ...)`), which Ossie's own example uses.
-26. **Apache Burr (incubating)** for AI agents and LLM apps calling Xolve queries and jitLLM steps.
+25. **Apache Burr (incubating)** for AI agents and LLM apps calling Xolve queries and jitLLM steps.
 
 **Orchestration and platform**
-27. **A Groovy dataflow DAG** in process (the Hamilton question, §6).
-28. **DolphinScheduler:** a native Xolve task type (§5r).
-29. **Arrow Flight:** authentication and TLS, and `DoPut` (§5j).
-30. **TornadoVM on JDK 22+** (`-jdk22plus`, FFM final) for the main build, dropping
+26. **A Groovy dataflow DAG** in process (the Hamilton question, §6).
+27. **DolphinScheduler:** a native Xolve task type (§5r).
+28. **Arrow Flight:** authentication and TLS, and `DoPut` (§5j).
+29. **TornadoVM on JDK 22+** (`-jdk22plus`, FFM final) for the main build, dropping
     `--enable-preview` (the notebooks already use it, §5t).

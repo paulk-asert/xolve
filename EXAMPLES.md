@@ -234,6 +234,21 @@ with no Hadoop. Reads are ranged and footers cached: over the S3 protocol, 2 col
 2 requests and 175 KB of 393 KB.
 [§5p](DESIGN.md#5p-built-apache-opendal-for-object-stores-xolve-opendal)
 
+### Writing results
+
+```groovy
+query.write('out/revenue.parquet')                                  // one file
+query.write('out/revenue', rowsPerFile: 1_000_000)                  // part files, writers side by side
+query.write(XolvePaths.of('s3://reports/revenue'), compression: 'zstd')
+query.write('out/revenue', format: OrcFormat.INSTANCE)              // ORC (local files)
+```
+
+A query's batches go straight to Parquet or ORC, selected rows only, without being collected. A
+local file appears only when complete (written under a temporary name, then renamed); a directory
+is written by one writer per core over contiguous row groups, and reads back in the query's order.
+The 4M-row sales data set: 1.1 s with one writer, **313 ms** as four files written side by side.
+[§5v](DESIGN.md#5v-built-writing-query-results-parquet-and-orc)
+
 ## 5. Your tools
 
 ### Python, through Arrow Flight

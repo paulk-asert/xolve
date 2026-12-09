@@ -118,6 +118,17 @@ tasks.register('scanBench', JavaExec) {
     args runArgs
 }
 
+// Query.write throughput: Parquet with each compression, against the scan alone
+tasks.register('writeBench', JavaExec) {
+    group = 'application'
+    description = 'Benchmarks writing query results as Parquet'
+    mainClass = 'org.apache.xolve.WriteBench'
+    classpath = sourceSets.main.runtimeClasspath + configurations.compileClasspath
+    javaLauncher = java21
+    jvmArgs arrowOpens
+    args runArgs
+}
+
 // TornadoVM from Maven Central: kernels are JIT-compiled for the driver's devices.
 // -PjvmFlags="-Dxolve.dumpDir=build/kernels -Dxolve.minGpuCost=0 -Dtornado.printKernel=true"
 def jvmExtra = providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])

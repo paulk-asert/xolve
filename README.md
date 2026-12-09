@@ -59,6 +59,7 @@ is `metal` on macOS and `opencl` elsewhere; override with `-PtornadoDriver=cuda|
 ./gradlew runGpu -Pargs="bench fusionBatch=1048576"   # the same with 1M-row batches
 ./gradlew runCpu -Pargs="rows=100000 files=2 printKernel"   # show the generated kernels
 ./gradlew scanBench -Pargs="rows=1000000 files=4"           # Parquet scan: ColumnReader vs page decoder, prefetch, parallel
+./gradlew writeBench -Pargs="build/sales"                  # writing Parquet: each compression, one writer and writers side by side
 ```
 
 JVM options via `-PjvmFlags="..."`:

@@ -98,4 +98,19 @@ class OpenDalTest {
         assert Files.exists(dir.resolve('through-opendal/tx/part-00000.parquet')), 'written through OpenDAL to local disk'
         sameAnswers(remoteTx, remoteSales)
     }
+
+    @Test
+    void queryResultsWrittenToTheStore() {
+        Path out = XolvePaths.of('memory://written/')
+        def q = { Path p -> Query.parquet(p).filter('price > 100').project(id: 'id', revenue: 'price * qty', category: 'category') }
+        // a directory of part files, written straight to the store (no local file)
+        def w = q(sales).batchSize(4096).write(out.resolve('revenue'), rowsPerFile: 5000, new CpuBackend())
+        assert w.files.size() > 1
+        assert w.files.every { it.fileSystem.provider().scheme == 'memory' }
+        assert rows(Query.parquet(out.resolve('revenue'))) == rows(q(sales))
+        // and one file
+        def file = out.resolve('all.parquet')
+        q(sales).write(file, compression: 'zstd', new CpuBackend())
+        assert rows(Query.parquet(file)) == rows(q(sales))
+    }
 }

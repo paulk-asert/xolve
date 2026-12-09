@@ -9,7 +9,7 @@ import java.nio.file.Path
 
 /** Parquet: the units are row groups. */
 @CompileStatic
-class ParquetFormat implements ScanFormat {
+class ParquetFormat implements ScanFormat, WriteFormat {
     static final ParquetFormat INSTANCE = new ParquetFormat()
 
     String getName() { 'parquet' }
@@ -21,6 +21,10 @@ class ParquetFormat implements ScanFormat {
     }
 
     long[] unitBytes(Path file) { ParquetScan.rowGroupBytes(file) }
+
+    WriteFormat.BatchWriter create(Path file, Map<String, org.apache.arrow.vector.types.pojo.Field> fields, Map<String, Object> options) {
+        new ParquetBatchWriter(file, fields, options)
+    }
 
     private Object readResolve() { INSTANCE }
 }

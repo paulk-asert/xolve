@@ -42,7 +42,7 @@ import java.util.concurrent.Future
  *   ({@code -Dxolve.scan.prefetch=false} turns it off)</li>
  *   <li>the columns of a batch are decoded in parallel ({@code -Dxolve.scan.parallel=false})</li>
  * </ul>
- * Supports FLOAT, DOUBLE, INT32 and BINARY (UTF8) columns, which is enough for the initial version; S3/HDFS/GCS
+ * Supports FLOAT, DOUBLE, INT32, INT64 (on the host) and BINARY (UTF8) columns, which is enough for the initial version; S3/HDFS/GCS
  * would plug in as other {@code InputFile}s (or Apache OpenDAL).
  */
 @CompileStatic
@@ -161,6 +161,8 @@ class ParquetScan implements Scan {
             case PrimitiveType.PrimitiveTypeName.FLOAT: return DeviceColumn.float4(name, nullable)
             case PrimitiveType.PrimitiveTypeName.DOUBLE: return DeviceColumn.float8(name, nullable)
             case PrimitiveType.PrimitiveTypeName.INT32: return DeviceColumn.int32(name, nullable)
+            case PrimitiveType.PrimitiveTypeName.INT64:   // BIGINT: read on the host (kernels don't compute in int64 yet)
+                return new Field(name, new FieldType(nullable, new ArrowType.Int(64, true), null), null)
             case PrimitiveType.PrimitiveTypeName.BINARY:
                 if (t.logicalTypeAnnotation instanceof LogicalTypeAnnotation.StringLogicalTypeAnnotation) {
                     return new Field(name, new FieldType(nullable, ArrowType.Utf8.INSTANCE, null), null)
@@ -183,14 +185,18 @@ class ParquetScan implements Scan {
                 batch = new DeviceBatch(batchSize)
                 fields.each { name, f ->
                     if (DeviceColumn.supports(f.type)) batch.addDevice(new DeviceColumn(allocator, f, batchSize))
-                    else {
+                    else if (f.type instanceof ArrowType.Utf8) {
                         def v = (VarCharVector) f.createVector(allocator)
                         v.allocateNew(batchSize * 16L, batchSize)
+                        batch.addVector(v)
+                    } else {
+                        def v = (org.apache.arrow.vector.BigIntVector) f.createVector(allocator)
+                        v.allocateNew(batchSize)
                         batch.addVector(v)
                     }
                 }
             }
-            batch.columnNames.each { String c -> if (!batch.device(c)) ((VarCharVector) batch.vector(c)).reset() }
+            batch.columnNames.each { String c -> if (!batch.device(c) && batch.vector(c) instanceof VarCharVector) ((VarCharVector) batch.vector(c)).reset() }
             int n = 0
             while (n < batchSize) {
                 if (rowsLeftInGroup == 0 && !advanceRowGroup()) break
@@ -296,6 +302,12 @@ class ParquetScan implements Scan {
         } else if (dc != null) {
             for (int i = offset; i < offset + count; i++) {
                 if (r.currentDefinitionLevel == maxDef) dc.setInt(i, r.integer) else dc.setNull(i)
+                r.consume()
+            }
+        } else if (batch.vector(c) instanceof org.apache.arrow.vector.BigIntVector) {
+            def v = (org.apache.arrow.vector.BigIntVector) batch.vector(c)
+            for (int i = offset; i < offset + count; i++) {
+                if (r.currentDefinitionLevel == maxDef) v.set(i, r.long) else v.setNull(i)
                 r.consume()
             }
         } else {

@@ -1,0 +1,204 @@
+package org.apache.xolve.io
+
+import groovy.transform.CompileStatic
+import org.apache.arrow.vector.BigIntVector
+import org.apache.arrow.vector.BitVector
+import org.apache.arrow.vector.FieldVector
+import org.apache.arrow.vector.Float4Vector
+import org.apache.arrow.vector.Float8Vector
+import org.apache.arrow.vector.IntVector
+import org.apache.arrow.vector.VarCharVector
+import org.apache.arrow.vector.types.FloatingPointPrecision
+import org.apache.arrow.vector.types.pojo.ArrowType
+import org.apache.arrow.vector.types.pojo.Field
+import org.apache.hadoop.conf.Configuration
+import org.apache.parquet.conf.ParquetConfiguration
+import org.apache.parquet.conf.PlainParquetConfiguration
+import org.apache.parquet.hadoop.ParquetFileWriter
+import org.apache.parquet.hadoop.ParquetWriter
+import org.apache.parquet.hadoop.api.WriteSupport
+import org.apache.parquet.hadoop.metadata.CompressionCodecName
+import org.apache.parquet.io.LocalOutputFile
+import org.apache.parquet.io.OutputFile
+import org.apache.parquet.io.PositionOutputStream
+import org.apache.parquet.io.api.Binary
+import org.apache.parquet.io.api.RecordConsumer
+import org.apache.parquet.schema.LogicalTypeAnnotation
+import org.apache.parquet.schema.MessageType
+import org.apache.parquet.schema.PrimitiveType
+import org.apache.parquet.schema.Type
+import org.apache.parquet.schema.Types
+import org.apache.xolve.memory.DeviceBatch
+
+import java.nio.file.Files
+import java.nio.file.Path
+
+/**
+ * Writes batches as Parquet through parquet-java, without Hadoop's file system: values go from the
+ * Arrow vectors straight to Parquet's column writers (no record objects), selected rows only.
+ * INT, BIGINT, FLOAT, DOUBLE, BOOLEAN and strings; a nullable column becomes an optional field.
+ * Options: {@code compression} (snappy by default; zstd, gzip, lz4_raw, uncompressed) and
+ * {@code rowGroupBytes} (128 MB by default).
+ */
+@CompileStatic
+class ParquetBatchWriter implements WriteFormat.BatchWriter {
+    private final ParquetWriter<Integer> writer
+    private final BatchWriteSupport support
+    private long rows
+
+    ParquetBatchWriter(Path file, Map<String, Field> fields, Map<String, Object> options) {
+        def unknown = options.keySet() - ['compression', 'rowGroupBytes', 'dictionary']
+        if (unknown) throw new IllegalArgumentException("Parquet: unknown options $unknown (compression, rowGroupBytes, dictionary)")
+        def codec = CompressionCodecName.valueOf(((options.compression ?: 'snappy') as String).toUpperCase())
+        long rowGroup = options.rowGroupBytes == null ? 128L * 1024 * 1024 : ((Number) options.rowGroupBytes).longValue()
+        support = new BatchWriteSupport(schemaOf(fields), fields.keySet().toList())
+        def out = XolvePaths.isLocal(file) ? (OutputFile) new LocalOutputFile(file) : new PathOutputFile(file)
+        writer = new Builder(out, support)
+                .withConf(new PlainParquetConfiguration())
+                .withWriteMode(ParquetFileWriter.Mode.OVERWRITE)
+                .withCompressionCodec(codec)
+                .withRowGroupSize(rowGroup)
+                .withDictionaryEncoding(options.dictionary == null || options.dictionary as boolean)
+                .build()
+    }
+
+    static MessageType schemaOf(Map<String, Field> fields) {
+        def b = Types.buildMessage()
+        fields.each { String name, Field f ->
+            def rep = f.nullable ? Type.Repetition.OPTIONAL : Type.Repetition.REQUIRED
+            def t = f.type
+            if (t instanceof ArrowType.Int && ((ArrowType.Int) t).bitWidth == 32) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.INT32, rep).named(name))
+            else if (t instanceof ArrowType.Int && ((ArrowType.Int) t).bitWidth == 64) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.INT64, rep).named(name))
+            else if (t instanceof ArrowType.FloatingPoint && ((ArrowType.FloatingPoint) t).precision == FloatingPointPrecision.SINGLE) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.FLOAT, rep).named(name))
+            else if (t instanceof ArrowType.FloatingPoint && ((ArrowType.FloatingPoint) t).precision == FloatingPointPrecision.DOUBLE) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.DOUBLE, rep).named(name))
+            else if (t instanceof ArrowType.Bool) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.BOOLEAN, rep).named(name))
+            else if (t instanceof ArrowType.Utf8) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.BINARY, rep).as(LogicalTypeAnnotation.stringType()).named(name))
+            else throw new UnsupportedOperationException("Parquet: can't write column '$name' of type $t")
+        }
+        b.named('xolve')
+    }
+
+    void write(DeviceBatch batch) {
+        support.bind(batch)
+        for (int r = 0; r < batch.rowCount; r++) {
+            if (!batch.isSelected(r)) continue
+            writer.write(r)
+            rows++
+        }
+    }
+
+    long getRows() { rows }
+
+    void close() { writer.close() }
+
+    /** a record is a row index into the batch the support is bound to */
+    @CompileStatic
+    static class BatchWriteSupport extends WriteSupport<Integer> {
+        final MessageType schema
+        final List<String> names
+        private RecordConsumer consumer
+        private FieldVector[] vectors
+        private int[] kinds
+
+        private List<Object> vectorList
+
+        BatchWriteSupport(MessageType schema, List<String> names) { this.schema = schema; this.names = names }
+
+        WriteContext init(Configuration conf) { new WriteContext(schema, [:]) }
+
+        WriteContext init(ParquetConfiguration conf) { new WriteContext(schema, [:]) }
+
+        void prepareForWrite(RecordConsumer consumer) { this.consumer = consumer }
+
+        void bind(DeviceBatch batch) {
+            vectors = new FieldVector[names.size()]
+            kinds = new int[names.size()]
+            for (int c = 0; c < names.size(); c++) {
+                def v = batch.vector(names[c])
+                vectors[c] = v
+                kinds[c] = v instanceof IntVector ? 0 : v instanceof BigIntVector ? 1 : v instanceof Float4Vector ? 2 :
+                        v instanceof Float8Vector ? 3 : v instanceof BitVector ? 4 : v instanceof VarCharVector ? 5 : -1
+                if (kinds[c] < 0) throw new UnsupportedOperationException("Parquet: can't write column '${names[c]}' (${v.class.simpleName})")
+            }
+            vectorList = new ArrayList<Object>(Arrays.asList(vectors))
+        }
+
+        void write(Integer record) {
+            final int r = record.intValue()
+            // instanceof tests, not casts: under @CompileStatic a cast from an interface compiles to an
+            // invokedynamic whose cache is synchronized, and with several vector classes through one
+            // site every value would take that lock (writers on several threads queue on it); after an
+            // instanceof test, flow typing needs no cast at all
+            final RecordConsumer out = consumer
+            final List<Object> vs = vectorList
+            final List<String> ns = names
+            final int n = vs.size()
+            out.startMessage()
+            for (int c = 0; c < n; c++) {
+                Object v = vs.get(c)
+                if (v instanceof IntVector) {
+                    if (v.isNull(r)) continue
+                    out.startField(ns.get(c), c); out.addInteger(v.get(r))
+                } else if (v instanceof Float4Vector) {
+                    if (v.isNull(r)) continue
+                    out.startField(ns.get(c), c); out.addFloat(v.get(r))
+                } else if (v instanceof Float8Vector) {
+                    if (v.isNull(r)) continue
+                    out.startField(ns.get(c), c); out.addDouble(v.get(r))
+                } else if (v instanceof BigIntVector) {
+                    if (v.isNull(r)) continue
+                    out.startField(ns.get(c), c); out.addLong(v.get(r))
+                } else if (v instanceof BitVector) {
+                    if (v.isNull(r)) continue
+                    out.startField(ns.get(c), c); out.addBoolean(v.get(r) != 0)
+                } else if (v instanceof VarCharVector) {
+                    if (v.isNull(r)) continue
+                    out.startField(ns.get(c), c); out.addBinary(Binary.fromConstantByteArray(v.get(r)))
+                }
+                out.endField(ns.get(c), c)
+            }
+            out.endMessage()
+        }
+    }
+
+    @CompileStatic
+    static class Builder extends ParquetWriter.Builder<Integer, Builder> {
+        private final BatchWriteSupport support
+
+        Builder(OutputFile out, BatchWriteSupport support) { super(out); this.support = support }
+
+        protected Builder self() { this }
+
+        protected WriteSupport<Integer> getWriteSupport(Configuration conf) { support }
+
+        protected WriteSupport<Integer> getWriteSupport(ParquetConfiguration conf) { support }
+    }
+
+    /** an OutputFile over Files.newOutputStream: an object store's path (see XolvePaths) as well as a local one */
+    @CompileStatic
+    static class PathOutputFile implements OutputFile {
+        final Path file
+
+        PathOutputFile(Path file) { this.file = file }
+
+        PositionOutputStream create(long blockSizeHint) { createOrOverwrite(blockSizeHint) }
+
+        PositionOutputStream createOrOverwrite(long blockSizeHint) {
+            def out = new BufferedOutputStream(Files.newOutputStream(file), 1 << 20)
+            new PositionOutputStream() {
+                long pos
+                long getPos() { pos }
+                void write(int b) { out.write(b); pos++ }
+                void write(byte[] b, int off, int len) { out.write(b, off, len); pos += len }
+                void flush() { out.flush() }
+                void close() { out.close() }
+            }
+        }
+
+        boolean supportsBlockSize() { false }
+
+        long defaultBlockSize() { 0 }
+
+        String getPath() { file.toUri().toString() }
+    }
+}

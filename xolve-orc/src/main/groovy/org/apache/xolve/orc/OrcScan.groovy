@@ -100,6 +100,8 @@ class OrcScan implements Scan, org.apache.xolve.ops.FilterableScan {
     private static Field arrowField(String name, TypeDescription t) {
         switch (t.category) {
             case TypeDescription.Category.INT: return DeviceColumn.int32(name, true)
+            case TypeDescription.Category.LONG:   // BIGINT: on the host (kernels don't compute in int64 yet)
+                return new Field(name, new FieldType(true, new ArrowType.Int(64, true), null), null)
             case TypeDescription.Category.FLOAT: return DeviceColumn.float4(name, true)
             case TypeDescription.Category.DOUBLE: return DeviceColumn.float8(name, true)
             case TypeDescription.Category.STRING:
@@ -189,9 +191,13 @@ class OrcScan implements Scan, org.apache.xolve.ops.FilterableScan {
                 batch = new DeviceBatch(batchSize)
                 fields.each { String name, Field f ->
                     if (DeviceColumn.supports(f.type)) batch.addDevice(new DeviceColumn(allocator, f, batchSize))
-                    else {
+                    else if (f.type instanceof ArrowType.Utf8) {
                         def v = (VarCharVector) f.createVector(allocator)
                         v.allocateNew(batchSize * 16L, batchSize)
+                        batch.addVector(v)
+                    } else {
+                        def v = (org.apache.arrow.vector.BigIntVector) f.createVector(allocator)
+                        v.allocateNew(batchSize)
                         batch.addVector(v)
                     }
                 }
@@ -219,6 +225,16 @@ class OrcScan implements Scan, org.apache.xolve.ops.FilterableScan {
         boolean nulls = !cv.noNulls
         boolean repeating = cv.isRepeating
         DeviceColumn dc = batch.device(name)
+        if (dc == null && batch.vector(name) instanceof org.apache.arrow.vector.BigIntVector) {
+            def v = (org.apache.arrow.vector.BigIntVector) batch.vector(name)
+            long[] l = ((LongColumnVector) cv).vector
+            for (int i = 0; i < n; i++) {
+                int r = repeating ? 0 : i
+                if (nulls && cv.isNull[r]) v.setNull(i) else v.set(i, l[r])
+            }
+            v.valueCount = n
+            return
+        }
         if (dc == null) {
             def v = (VarCharVector) batch.vector(name)
             v.reset()
