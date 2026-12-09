@@ -64,6 +64,7 @@ class JoinTest {
             r.each { String k, Object v ->
                 if (v instanceof Integer) g.append(k, (int) v)
                 else if (v instanceof Float) g.append(k, (float) v)
+                else if (v instanceof Double) g.append(k, (double) v)
                 else if (v != null) g.append(k, v.toString())
             }
             writer.write(g)

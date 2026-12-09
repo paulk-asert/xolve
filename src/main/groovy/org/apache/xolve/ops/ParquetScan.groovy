@@ -46,7 +46,7 @@ import java.util.concurrent.Future
  * would plug in as other {@code InputFile}s (or Apache OpenDAL).
  */
 @CompileStatic
-class ParquetScan implements Scan {
+class ParquetScan implements Scan, FilterableScan {
     final List<Path> files
     /** the row groups to read, per file (by index); a file it doesn't name is read whole. Null: all */
     final Map<Path, List<Integer>> rowGroups
@@ -61,6 +61,12 @@ class ParquetScan implements Scan {
     static final boolean FAST_DECODER = System.getProperty('xolve.scan.decoder', 'fast') == 'fast'
     static final boolean PREFETCH = Boolean.parseBoolean(System.getProperty('xolve.scan.prefetch', 'true'))
     static final boolean PARALLEL = Boolean.parseBoolean(System.getProperty('xolve.scan.parallel', 'true'))
+
+    /** skip row groups the pushed filter's statistics rule out ({@code -Dxolve.parquet.prune=false} to compare) */
+    static final boolean PRUNE = Boolean.parseBoolean(System.getProperty('xolve.parquet.prune', 'true'))
+    /** after pushFilter: the row groups each file may have matching rows in */
+    private Map<Path, List<Integer>> kept
+    private String pruned = ''
 
     /** settable before the first batch; defaults from the system properties */
     boolean fastDecoder = FAST_DECODER, prefetch = PREFETCH, parallel = PARALLEL
@@ -126,10 +132,38 @@ class ParquetScan implements Scan {
                 hi = Math.max(hi, ((Number) stats.genericGetMax()).intValue())
             }
         }
-        [lo, hi] as int[]
+        lo > hi ? null : [lo, hi] as int[]   // nothing to read: no range
     }
 
-    private List<Integer> selectedGroups(Path f) { rowGroups == null ? null : rowGroups[f] }
+    /** the row groups to read of a file: those asked for, less those the filter ruled out (null: all) */
+    private List<Integer> selectedGroups(Path f) {
+        if (kept != null) return kept[f]
+        rowGroups == null ? null : rowGroups[f]
+    }
+
+    /**
+     * Row-group pruning: the footers' statistics (min, max, null counts) rule out row groups where no
+     * row can make the filter TRUE (see ParquetPruning). Before the first batch only.
+     */
+    void pushFilter(org.apache.xolve.expr.Expr filter) {
+        if (!PRUNE || filter == null) return
+        Map<Path, List<Integer>> keep = [:]
+        int total = 0, left = 0
+        for (Path f : files) {
+            def blocks = open(f).withCloseable { it.footer.blocks }
+            List<Integer> asked = rowGroups == null ? null : rowGroups[f]
+            List<Integer> groups = []
+            for (int i = 0; i < blocks.size(); i++) {
+                if (asked != null && !asked.contains(i)) continue
+                total++
+                if (org.apache.xolve.io.ParquetPruning.mayMatch(filter, blocks[i])) { groups << i; left++ }
+            }
+            keep[f] = groups
+        }
+        kept = keep
+        if (left < total) pruned = ", ${total - left} of $total row group(s) pruned"
+        if (left == 0) stats.detail = "all $total row group(s) pruned"
+    }
 
     /** the uncompressed size of each row group of a file, from its footer */
     static long[] rowGroupBytes(Path file) {
@@ -245,7 +279,7 @@ class ParquetScan implements Scan {
         }
         rowsLeftInGroup = g.pages.rowCount
         def counts = decodedBy.values().countBy { it }
-        stats.detail = counts.collect { k, v -> "$v col(s) by $k" }.join(', ') + (prefetch ? ', prefetch' : '') + (parallel ? ', parallel' : '')
+        stats.detail = counts.collect { k, v -> "$v col(s) by $k" }.join(', ') + (prefetch ? ', prefetch' : '') + (parallel ? ', parallel' : '') + pruned
         true
     }
 
@@ -265,6 +299,8 @@ class ParquetScan implements Scan {
                 reader = null
             }
             if (++fileIndex >= files.size()) return null
+            List<Integer> wanted = selectedGroups(files[fileIndex])
+            if (wanted != null && wanted.isEmpty()) continue   // every row group pruned: don't open it
             reader = open(files[fileIndex], codecs)
             reader.requestedSchema = projection
             groupIndex = 0

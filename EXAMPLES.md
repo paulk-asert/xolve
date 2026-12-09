@@ -35,6 +35,10 @@ Groovy kernel (`@GpuKernel`), compiled at run time and run on the CPU or, throug
 The Parquet scan decodes pages straight into buffers Arrow and TornadoVM share.
 
 * 4M rows: **55 ms** warm: 30 ms scan, 26 ms kernel.
+* A selective filter skips the row groups and files whose Parquet statistics rule it out:
+  `id < 100000` over 4M rows reads 1 of 12 row groups, 9 ms against 24 ms. NaN, signed zeros and
+  NULLs are handled so that pruning never changes an answer.
+  [§5w](DESIGN.md#5w-built-parquet-row-group-pruning)
 * Placement by cost: this kernel is cheap (cost 36 a row), so it stays on the CPU. A heavy one
   (15 transcendental functions a row) runs in 2.9 ms on the GPU against 68–75 ms on all CPU cores.
 * Exact: on random expressions with NULLs, zero divisors, nested CASE and three-valued logic, the

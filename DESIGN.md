@@ -1602,6 +1602,40 @@ and codec. `OrcWriteTest` does the same for ORC, with ORC's reader checking the 
 a snapshot), ORC to object stores, and a Parquet writer that bypasses parquet-java's record API
 (column by column from the Arrow buffers).
 
+## 5w. Built: Parquet row-group pruning
+
+A query's leading filter goes to the Parquet scan (`FilterableScan`, as ORC's does, §5q), which
+reads each file's footer and skips the row groups whose statistics (min, max, null count) rule the
+filter out; a file with nothing left is never opened. `ParquetPruning` analyses the filter for each
+row group as two flags, "some row may be TRUE" and "some row may be FALSE" (a NULL is neither), so
+AND, OR and NOT combine in three-valued logic, and a row group is skipped only when no row in it can
+make the filter TRUE. The scan still filters every row it returns, so pruning can only skip work:
+* comparisons of a column (or a cast of one) with a literal, `IS [NOT] NULL`, `x != x` and `x == x`
+  (DataFusion's NaN widening, §5n), AND, OR, NOT and constants; anything else is "may be either";
+* comparisons follow the kernels' types: INT with INT exactly, otherwise in the wider of float and
+  double. Conversions are monotonic, so a converted min and max still bound the converted values:
+  `n == 16777216.0` keeps the row group holding 16,777,217, which rounds to it in float;
+* NaN is left out of Parquet's min and max, so a float column may always hold one: `x != 5` is TRUE
+  for NaN, and in total order (Spark, §5e) NaN is above everything, so those never prune on a float
+  column. A NaN min or max (older writers) means the statistics are not used. -0.0 and 0.0 compare
+  equal, as in the kernels;
+* a row group whose column is all NULL makes a comparison neither TRUE nor FALSE, so it prunes.
+
+Join probes are left out of what goes to the scan (§5u). The fused aggregate's key range (§5d) comes
+from the row groups that are read. `-Dxolve.parquet.prune=false` turns pruning off; the profile
+says how many row groups were pruned.
+
+**Tests.** `ParquetPruningTest` builds row groups around each trap (a NaN beside a constant, only
+signed zeros, infinities, all NULL, INTs beyond float's exact range, only NaN) and runs 400 random
+filters (comparisons with INT, FLOAT and DOUBLE literals either way round, IEEE and total order, IS
+NULL, `x != x`, AND, OR, NOT) with pruning and without: the same rows every time, and more than a quarter of the
+filters prune something. With the NaN rule removed, both the trap tests and the random filters fail.
+On 4M rows in 12 row groups (ids ascending), `id < 100000 && price > 10` reads 1 row group (415K
+rows) and 1 of 4 files: 9 ms against 24 ms, with the same counts.
+
+**Not done:** Parquet's page indexes (column and offset indexes, to skip pages within a row group),
+bloom filters (for equality on high-cardinality columns), and statistics on strings.
+
 ## 5. Engine integration: other routes
 
 * **Flink without the fork.** An `AbstractStreamOperator` + `BoundedOneInput` (the FLINK-41296
@@ -1609,7 +1643,7 @@ a snapshot), ORC to object stores, and a Parquet writer that bypasses parquet-ja
   become `List<float[]>`, and runs the operator chain in `endInput`. §5b uses the fork's
   accelerator SPI instead.
 * **Substrait,** which Velox also consumes, would make the plan format engine-neutral (roadmap
-  item 18); Calcite's `RexNode` → IR is built (§5h).
+  item 17); Calcite's `RexNode` → IR is built (§5h).
 
 ## 6. Orchestration (the Hamilton / Airflow question)
 
@@ -1684,39 +1718,37 @@ builds on.
    memory pools and arbitration do. Joins make this urgent: a build side can outgrow memory.
 
 **Data**
-9. **Parquet row-group pruning** from footer statistics, as Iceberg (§5m) and ORC (§5q) already
-   prune.
-10. **Scanning on the device:** decoding pages on the GPU (cuDF does on NVIDIA), or the Flink SPI's
+9. **Scanning on the device:** decoding pages on the GPU (cuDF does on NVIDIA), or the Flink SPI's
    device-scan hook (§5b).
-11. **Object stores:** measuring against a real store, fetching column chunks in parallel (§5p),
+10. **Object stores:** measuring against a real store, fetching column chunks in parallel (§5p),
    and ORC over OpenDAL paths (§5q).
-12. **Iceberg:** row-level deletes and field-id reads (§5m).
-13. **Spark:** partial aggregation inside the stage, so only a few rows cross Spark's row boundary
+11. **Iceberg:** row-level deletes and field-id reads (§5m).
+12. **Spark:** partial aggregation inside the stage, so only a few rows cross Spark's row boundary
     (§5f), and a TornadoVM header-less wrap (upstream) for Arrow inputs Xolve didn't allocate.
-14. **Flink:** a columnar output from the accelerator operator, and CASE in the fork's IR (§5b).
-15. **Gluten:** a Xolve batch type with columnar aggregate and shuffle operators, so plans stay
+13. **Flink:** a columnar output from the accelerator operator, and CASE in the fork's IR (§5b).
+14. **Gluten:** a Xolve batch type with columnar aggregate and shuffle operators, so plans stay
     columnar through Gluten (§5k).
-16. **Beam:** real clusters, a `BoundedSource` split by row group, and expressions and aggregates
+15. **Beam:** real clusters, a `BoundedSource` split by row group, and expressions and aggregates
     pushed through Beam SQL's push-down interface (§5i).
-17. **DataFusion:** real partitions once DataFusion Java supports them (§5n), DataFusion in Rust
+16. **DataFusion:** real partitions once DataFusion Java supports them (§5n), DataFusion in Rust
     consuming the FFM stream directly, and the import direction with dictionary and nested types
     (§5l).
-18. **Substrait,** which Velox also consumes, to make the plan format engine-neutral.
-19. **Velox as a peer engine,** taking Xolve's batches through the Arrow C Data Interface (§5l), as
+17. **Substrait,** which Velox also consumes, to make the plan format engine-neutral.
+18. **Velox as a peer engine,** taking Xolve's batches through the Arrow C Data Interface (§5l), as
     DataFusion does (§5n).
-20. **Apache Sedona** (spatial): distance, bounding-box and point-in-polygon predicates are arithmetic
+19. **Apache Sedona** (spatial): distance, bounding-box and point-in-polygon predicates are arithmetic
    per row, which suits fused kernels and the GPU. First a spatial filter fused into a query under
    Sedona's Spark or Flink plans; spatial joins much later.
 
 **Analytics and AI**
-21. **Embeddings:** jitLLM `EmbeddingSession` → a `FixedSizeList<float>` device column → a GPU
+20. **Embeddings:** jitLLM `EmbeddingSession` → a `FixedSizeList<float>` device column → a GPU
     similarity kernel (vector search inside the query). More jitNN operators: ONNX sessions,
     scoring models (float outputs), fit as a query step; `Tensor.of(FloatArray...)` upstream (§5c).
-22. **Semantic filters:** an LLM's yes/no per row (jitLLM, or a local model as Wayang 1.2's semantic
+21. **Semantic filters:** an LLM's yes/no per row (jitLLM, or a local model as Wayang 1.2's semantic
    platform uses through Ollama) as a query step, run only on the rows the cheap fused filter keeps,
    as the `Enrich` operator (§2) already does for generated text.
-23. **Superset:** time columns (Superset's time grains) and joins (§5s).
-24. **Apache Ossie (incubating):** a semantic layer, the specification (formerly Open Semantic
+22. **Superset:** time columns (Superset's time grains) and joins (§5s).
+23. **Apache Ossie (incubating):** a semantic layer, the specification (formerly Open Semantic
     Interchange) for sharing metric, dimension and join definitions between BI tools, analytics and
     AI agents, so each doesn't redefine "revenue" (metric drift; ungrounded LLM answers). It is the
     Velox argument one layer up: engines shouldn't each rebuild execution, tools shouldn't each
@@ -1728,11 +1760,11 @@ builds on.
     0.3.0.dev0) and the format is still moving, so: a first integration against the spec and its
     converters, and a conversation with the podling. Xolve SQL would also need aggregate filters
     (`COUNT(*) FILTER (WHERE ...)`), which Ossie's own example uses.
-25. **Apache Burr (incubating)** for AI agents and LLM apps calling Xolve queries and jitLLM steps.
+24. **Apache Burr (incubating)** for AI agents and LLM apps calling Xolve queries and jitLLM steps.
 
 **Orchestration and platform**
-26. **A Groovy dataflow DAG** in process (the Hamilton question, §6).
-27. **DolphinScheduler:** a native Xolve task type (§5r).
-28. **Arrow Flight:** authentication and TLS, and `DoPut` (§5j).
-29. **TornadoVM on JDK 22+** (`-jdk22plus`, FFM final) for the main build, dropping
+25. **A Groovy dataflow DAG** in process (the Hamilton question, §6).
+26. **DolphinScheduler:** a native Xolve task type (§5r).
+27. **Arrow Flight:** authentication and TLS, and `DoPut` (§5j).
+28. **TornadoVM on JDK 22+** (`-jdk22plus`, FFM final) for the main build, dropping
     `--enable-preview` (the notebooks already use it, §5t).
