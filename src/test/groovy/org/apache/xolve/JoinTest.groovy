@@ -20,7 +20,8 @@ import static org.junit.jupiter.api.Assertions.*
 /**
  * Broadcast hash joins against a Groovy reference over the same rows: every join type, both
  * layouts of the build side (a dense key range as an array, sparse keys hashed), NULL keys and
- * NULL build values, fused into an aggregate and unfused, numeric and string build columns.
+ * NULL build values, fused into an aggregate and unfused, numeric and string build columns,
+ * and build sides whose keys repeat (one-to-many).
  */
 class JoinTest {
     @TempDir
@@ -203,13 +204,64 @@ class JoinTest {
         assertEquals(expected, r.rows.collectEntries { [it.name, ((Number) it.count).intValue()] })
     }
 
+    /** customers joined to their orders: each customer once per order, in small batches so a customer's orders span batches */
+    static Query oneToMany(String type, Query build) {
+        customersQ().batchSize(64).join(build, on: [cust_id: 'cust'], type: type, columns: [oid: 'id', amount: 'amount'])
+    }
+
     @Test
-    void duplicateBuildKeysAreRefused() {
-        def e = assertThrows(UnsupportedOperationException) {
-            Query.parquet(dir.resolve('customers.parquet'))
-                    .join(ordersQ(), on: [tier: 'region'], columns: ['amount']).execute(backend())
+    void oneToManyInnerJoinMultipliesRows() {
+        // per tier: sum and count of the orders over 500 of customers in tiers 0 and 1
+        Map<Integer, List<Number>> expected = [:]
+        def cs = byKey(customers, 'cust_id')
+        orders.each { o ->
+            def c = cs[o.cust]
+            if (c == null || (Integer) c.tier >= 2 || o.amount == null || (float) o.amount <= 500f) return
+            def acc = expected.computeIfAbsent((Integer) c.tier) { [0d, 0L] as List<Number> }
+            acc[0] = acc[0].doubleValue() + (float) o.amount
+            acc[1] = acc[1].longValue() + 1
         }
-        assertTrue(e.message.contains('more than once'), e.message)
+        def r = oneToMany('inner', ordersQ())
+                .filter('amount > 500 && tier < 2')
+                .aggregate(['tier'], sum('amount'), count())
+                .execute(backend())
+        def plan = r.profile.join('\n')
+        assertTrue(plan.contains('JoinExpand'), plan)
+        assertTrue(plan.contains("orders[${orders.count { it.cust != null }} rows, ${orders.findAll { it.cust != null }*.cust.toSet().size()} keys"), plan)
+        assertEquals(expected.keySet(), r.rows.collect { it.tier as Integer }.toSet())
+        r.rows.each { row ->
+            def e = expected[row.tier as Integer]
+            assertClose(e[0], (Number) row.sum_amount, "sum for tier ${row.tier}")
+            assertEquals(e[1].longValue(), ((Number) row.count).longValue(), "count for tier ${row.tier}")
+        }
+    }
+
+    @Test
+    void oneToManyLeftJoinKeepsCustomersWithoutOrders() {
+        // the build side is a query: region 0's orders, so many customers have none
+        def region0 = orders.findAll { it.region == 0 && it.cust != null }.groupBy { it.cust }
+        def expected = customers.collectMany { c ->
+            def os = region0[c.cust_id]
+            os ? os.collect { o -> [c.cust_id, c.name, o.id, o.amount] } : [[c.cust_id, c.name, null, null]]
+        }
+        def r = oneToMany('left', ordersQ().filter('region == 0')).execute(backend())
+        def actual = r.rows.collect { [it.cust_id as Integer, it.name, it.oid == null ? null : it.oid as Integer, it.amount] }
+        def order = { List a, List b -> a[0] <=> b[0] ?: a[2] <=> b[2] } as Comparator<List>
+        assertEquals(expected.sort(false, order), actual.sort(false, order))
+        assertTrue(expected.any { it[2] == null } && expected.size() > customers.size())
+    }
+
+    @Test
+    void semiAndAntiJoinsIgnoreRepeatedKeys() {
+        def ordered = orders*.cust.toSet()
+        long with = customers.count { ordered.contains(it.cust_id) }
+        def semi = customersQ().join(ordersQ().filter('region == 0 && id < 5000'), on: [cust_id: 'cust'], type: 'semi').execute(backend())
+        def anti = customersQ().join(ordersQ().filter('region == 0 && id < 5000'), on: [cust_id: 'cust'], type: 'anti').execute(backend())
+        def few = orders.findAll { it.region == 0 && (Integer) it.id < 5000 }*.cust.toSet()
+        assertEquals(customers.findAll { few.contains(it.cust_id) }*.cust_id, semi.rows*.cust_id)
+        assertEquals(customers.findAll { !few.contains(it.cust_id) }*.cust_id, anti.rows*.cust_id)
+        assertFalse(semi.profile.any { it.contains('JoinExpand') })
+        assertTrue(with > 0)
     }
 
     @Test
@@ -227,12 +279,13 @@ class JoinTest {
         data()
         def gpu = new TornadoBackend(minCostForGpu: 0)
         ['inner': { innerQuery(true) },
-         'hash' : { ordersQ().join(Query.parquet(dir.resolve('flagged.parquet')), on: 'acct').project(x: 'amount * risk').aggregate([], sum('x'), count()) }].each { name, Closure<Query> q ->
+         'hash' : { ordersQ().join(Query.parquet(dir.resolve('flagged.parquet')), on: 'acct').project(x: 'amount * risk').aggregate([], sum('x'), count()) },
+         'one-to-many': { oneToMany('inner', ordersQ()).filter('amount > 500').project(tier: 'tier', x: 'amount * 2').aggregate(['tier'], sum('x'), count()) }].each { name, Closure<Query> q ->
             def cpu = q().execute(new CpuBackend())
             def dev = q().execute(gpu)
             println "$name: ${dev.profile[0]}"
             assert cpu.rows == dev.rows: "$name: CPU ${cpu.rows} but device ${dev.rows}"
-            assert dev.profile[0].contains('on tornado'): dev.profile.join('\n')
+            assert dev.profile.join('\n').contains('on tornado'): dev.profile.join('\n')
         }
         println 'joins on the device agree with the CPU exactly'
     }

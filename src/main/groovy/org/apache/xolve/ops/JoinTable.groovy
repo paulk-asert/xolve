@@ -21,8 +21,12 @@ import uk.ac.manchester.tornado.api.types.arrays.IntArray
  * Two layouts, as Velox's hash table has: keys in a small range (at most 4 slots per row) index an
  * array directly ({@code array} mode); others go into an open-addressing table with linear probing
  * ({@code hash} mode), whose longest probe sequence is known once the table is built, so a kernel
- * probes with a loop of fixed length. Each key appears at most once (a dimension table): a build
- * side with duplicate keys is refused rather than multiplying rows.
+ * probes with a loop of fixed length.
+ * <p>
+ * A key may appear more than once (one-to-many): the build rows are then ordered by key, the table
+ * maps each distinct key to its first row, and {@link #count} says how many rows follow it. Kernels
+ * still probe for a match (filters, semi and anti joins); {@code JoinExpandOperator} multiplies the
+ * probe rows that bring build columns in.
  */
 @CompileStatic
 class JoinTable {
@@ -60,16 +64,27 @@ class JoinTable {
     /** array mode: the row of key (minKey + i), or -1; hash mode: (key, row) pairs, row -1 if empty */
     final IntArray table
     final Map<String, Column> columns
+    /** the distinct keys */
+    final int keys
     private final int[] hostTable
+    /** a key's first row -> its number of rows; null when every key is unique */
+    private final int[] counts
 
-    private JoinTable(String name, String key, int rows, String mode, int minKey, int range, int mask, int maxProbe,
-                      int[] slots, Map<String, Column> columns) {
-        this.name = name; this.key = key; this.rows = rows; this.mode = mode
+    private JoinTable(String name, String key, int rows, int keys, String mode, int minKey, int range, int mask, int maxProbe,
+                      int[] slots, int[] counts, Map<String, Column> columns) {
+        this.name = name; this.key = key; this.rows = rows; this.keys = keys; this.mode = mode
         this.minKey = minKey; this.range = range; this.mask = mask; this.maxProbe = maxProbe
         this.hostTable = slots
         this.table = IntArray.fromArray(slots)
+        this.counts = counts
         this.columns = columns
     }
+
+    /** every key once: a probe row matches at most one build row */
+    boolean isUnique() { counts == null }
+
+    /** the rows with the key whose first row is {@code row} (from {@link #rowOf}): rows row .. row + count - 1 */
+    int count(int row) { counts == null ? 1 : counts[row] }
 
     /**
      * Runs the build query and lays out its result. {@code wanted}: output name -> build column, the
@@ -91,12 +106,38 @@ class JoinTable {
         int n = data.size()
         int[] keys = new int[n]
         for (int r = 0; r < n; r++) keys[r] = ((Number) data[r][key]).intValue()
+        int[] sorted = keys.clone()
+        Arrays.sort(sorted)
+        boolean unique = true
+        for (int r = 1; r < n && unique; r++) unique = sorted[r] != sorted[r - 1]
+        int[] firstRows, distinct, counts = null
+        if (unique) {
+            distinct = keys
+            firstRows = new int[n]
+            for (int r = 0; r < n; r++) firstRows[r] = r
+        } else {
+            // one-to-many: the rows of a key together (in build order), each key pointing at its first
+            List<Map<String, Object>> ordered = new ArrayList<>(data)
+            ordered.sort(Comparator.comparingInt { Map<String, Object> m -> ((Number) m[key]).intValue() })   // stable
+            data = ordered
+            for (int r = 0; r < n; r++) keys[r] = ((Number) data[r][key]).intValue()
+            counts = new int[n]
+            List<Integer> starts = []
+            for (int r = 0; r < n; r++) {
+                if (r == 0 || keys[r] != keys[r - 1]) starts << r
+                counts[starts.last()]++
+            }
+            firstRows = starts as int[]
+            distinct = new int[firstRows.length]
+            for (int i = 0; i < firstRows.length; i++) distinct[i] = keys[firstRows[i]]
+        }
         Map<String, Column> columns = [:]
         wanted.each { String out, String c -> columns[out] = column(out, fields[c].type, data.collect { it[c] }) }
-        layout(name, key, keys, columns)
+        layout(name, key, distinct, firstRows, n, counts, columns)
     }
 
-    private static JoinTable layout(String name, String key, int[] keys, Map<String, Column> columns) {
+    /** keys[i] (distinct) -> row rowOf[i] */
+    private static JoinTable layout(String name, String key, int[] keys, int[] rowOf, int rows, int[] counts, Map<String, Column> columns) {
         int n = keys.length
         long min = Long.MAX_VALUE, max = Long.MIN_VALUE
         for (int k : keys) { min = Math.min(min, k); max = Math.max(max, k) }
@@ -108,10 +149,9 @@ class JoinTable {
             int base = n == 0 ? 0 : (int) min
             for (int r = 0; r < n; r++) {
                 int i = keys[r] - base
-                if (slots[i] >= 0) duplicate(name, keys[r])
-                slots[i] = r
+                slots[i] = rowOf[r]
             }
-            return new JoinTable(name, key, n, 'array', base, range, 0, 0, slots, columns)
+            return new JoinTable(name, key, rows, n, 'array', base, range, 0, 0, slots, counts, columns)
         }
         int capacity = Integer.highestOneBit(Math.max(2, n) * 2 - 1) * 2   // a power of two, at least twice the rows
         int mask = capacity - 1
@@ -122,15 +162,14 @@ class JoinTable {
             int s = slot(keys[r], mask)
             int probes = 1
             while (slots[s * 2 + 1] >= 0) {
-                if (slots[s * 2] == keys[r]) duplicate(name, keys[r])
                 s = (s + 1) & mask
                 probes++
             }
             slots[s * 2] = keys[r]
-            slots[s * 2 + 1] = r
+            slots[s * 2 + 1] = rowOf[r]
             longest = Math.max(longest, probes)
         }
-        new JoinTable(name, key, n, 'hash', 0, 0, mask, longest, slots, columns)
+        new JoinTable(name, key, rows, n, 'hash', 0, 0, mask, longest, slots, counts, columns)
     }
 
     /** the first slot for a key: the generated kernels compute exactly this */
@@ -138,11 +177,6 @@ class JoinTable {
         int h = key * HASH_MUL
         h = h ^ ((h >> 16) & 0xFFFF)
         h & mask
-    }
-
-    private static void duplicate(String name, int key) {
-        throw new UnsupportedOperationException("join: the build side ($name) has key $key more than once; " +
-                'only joins against unique keys (dimension tables) are supported')
     }
 
     private static Column column(String name, ArrowType type, List<Object> values) {
@@ -211,10 +245,11 @@ class JoinTable {
 
     /** what generated code depends on: changes the kernel class when the layout or the types change */
     String getSignature() {
-        "$name:$mode:$minKey:$range:$mask:$maxProbe:" + columns.collect { k, c -> "$k=${c.type}${c.valid != null ? '?' : ''}" }.join(',')
+        "$name:$mode:$minKey:$range:$mask:$maxProbe:${unique ? 1 : 'n'}:" + columns.collect { k, c -> "$k=${c.type}${c.valid != null ? '?' : ''}" }.join(',')
     }
 
     String toString() {
-        mode == 'array' ? "$name[$rows rows, array]" : "$name[$rows rows, hash, ≤$maxProbe probes]"
+        String size = unique ? "$rows rows" : "$rows rows, $keys keys"
+        mode == 'array' ? "$name[$size, array]" : "$name[$size, hash, ≤$maxProbe probes]"
     }
 }

@@ -145,8 +145,8 @@ class Query {
      * aggregation around it, on the CPU or the GPU. Options:
      * <ul>
      *   <li>{@code on}: the key, an INT column: {@code 'region'} (the same name on both sides) or
-     *   {@code [region: 'id']} (this side's column: the build side's). Keys must be unique on the
-     *   build side (a dimension table);</li>
+     *   {@code [region: 'id']} (this side's column: the build side's). Keys may repeat on the
+     *   build side (one-to-many): each probe row then comes out once per match;</li>
      *   <li>{@code type}: {@code inner} (the default), {@code left} (build columns NULL where nothing
      *   matches), {@code semi} or {@code anti} (rows with, or without, a match: NOT EXISTS semantics,
      *   so a NULL key is kept by an anti join);</li>
@@ -279,7 +279,11 @@ class Query {
                     Expr match = new JoinMatch(table, new Col(key))
                     if (step.type == 'inner' || step.type == 'semi') plan << ([kind: 'filter', expr: match] as Map<String, Object>)
                     if (step.type == 'anti') plan << ([kind: 'filter', expr: new Not(match)] as Map<String, Object>)
-                    if (wanted) {
+                    if (!table.unique && step.type in ['inner', 'left']) {
+                        // one-to-many: the probe rows multiply (a kernel has already dropped an inner join's misses)
+                        plan << ([kind: 'expand', table: table, key: key, columns: wanted.keySet().toList(), left: step.type == 'left'] as Map<String, Object>)
+                        current?.addAll(wanted.keySet())
+                    } else if (wanted) {
                         Map<String, Expr> exprs = wanted.collectEntries { String out, String c -> [out, new JoinValue(table, new Col(key), out)] } as Map<String, Expr>
                         plan << ([kind: 'extend', exprs: exprs] as Map<String, Object>)
                         current?.addAll(wanted.keySet())
@@ -311,7 +315,19 @@ class Query {
             changed = false
             for (int i = 0; i + 1 < plan.size() && !changed; i++) {
                 def a = plan[i], b = plan[i + 1]
-                if (a.kind == 'extend' && b.kind == 'filter') {
+                if (a.kind == 'expand' && b.kind == 'filter') {
+                    // conjuncts on probe columns alone run before the rows multiply
+                    def added = (List<String>) a.columns
+                    def parts = Rewrites.conjuncts((Expr) b.expr)
+                    def before = parts.findAll { Expr e -> !e.columns.any { it in added } }
+                    if (before) {
+                        def after = Rewrites.and(parts - before)
+                        plan[i] = [kind: 'filter', expr: Rewrites.and(before)] as Map<String, Object>
+                        plan[i + 1] = a
+                        if (after != null) plan.add(i + 2, [kind: 'filter', expr: after] as Map<String, Object>)
+                        changed = true
+                    }
+                } else if (a.kind == 'extend' && b.kind == 'filter') {
                     // a filter on build columns reads them straight from the build side, before the extend
                     plan[i] = [kind: 'filter', expr: Rewrites.substitute((Expr) b.expr, (Map<String, Expr>) a.exprs)] as Map<String, Object>
                     plan[i + 1] = a
@@ -437,6 +453,9 @@ class Query {
                     def kernelSide = ((Map<String, Expr>) step.exprs).findAll { String k, Expr e -> !host.containsKey(k) }
                     if (kernelSide) op = new ComputeOperator(op, null, passThrough(op) + kernelSide, backend, allocator)
                     if (host) op = new JoinColumnsOperator(op, host, allocator)
+                    break
+                case 'expand':
+                    op = new JoinExpandOperator(op, (JoinTable) step.table, (String) step.key, (List<String>) step.columns, (boolean) step.left, allocator)
                     break
                 case 'enrich':
                     op = new EnrichOperator(op, (String) step.output, (String) step.input, (BatchModel) step.model, allocator)

@@ -1504,9 +1504,8 @@ Query.parquet('orders')
   linear probing. The longest probe sequence is known once the table is built, so a kernel probes
   with a loop of fixed length (no `while` for the device compiler).
 
-Build columns are TornadoVM arrays (with a validity array if any value is NULL). Keys must be unique
-on the build side: a build side with a repeated key is refused, not multiplied out. Rows with a NULL
-key never match. `-Dxolve.join.maxBuildRows` (default 16M) refuses a build side too big to
+Build columns are TornadoVM arrays (with a validity array if any value is NULL). Rows with a NULL
+key never match. Keys may repeat (one-to-many, below). `-Dxolve.join.maxBuildRows` (default 16M) refuses a build side too big to
 broadcast, a first, blunt memory budget. The table is built once per `Query` and shared by its
 partitions (`Query.over`), so DataFusion's partitions (§5n) broadcast it, not rebuild it.
 
@@ -1531,14 +1530,41 @@ filter still run in kernels. A leading filter's join-free conjuncts still go to 
 statistics pruning (§5q, §5m). A build column with the same name as a probe column is refused
 (`columns: [newName: 'buildColumn']` renames).
 
+**One-to-many.** When a key repeats on the build side (customers joined to their orders), a probe
+row becomes several rows, which no expression can do. `JoinTable` then orders the build rows by key
+(keeping build order within a key), maps each distinct key to its first row, and records how many
+follow it. Kernels probe that table exactly as before, so semi and anti joins, and the inner join's
+filter, don't change. Where build columns come in, the planner adds an *expand* step, run by
+`JoinExpandOperator`: for each selected probe row it walks the key's rows and gathers (probe row,
+build row) pairs into a dense batch (`Compaction`'s raw-memory gathers: probe columns from the input,
+build columns from the build side as Arrow vectors with a trailing NULL row for a left join's
+misses), as device columns, so what follows runs as kernels again. A probe row with more matches
+than a batch holds carries over to the next call. The planner keeps work ahead of the
+multiplication: an inner join's misses are dropped by the kernel filter (`JoinMatch`) first, and a
+later filter's conjuncts on probe columns alone move ahead of the expand, while those on build
+columns stay after it:
+
+```
+HashAggregate[by [tier]: [sum_amount, count]]
+  FilterProject[filter (amount > 500)]                              9,992 rows   on cpu
+    JoinExpand[cust_id -> orders[47886 rows, 2100 keys, array]]    20,627 rows   900 probe rows in
+      FilterProject[filter (match(orders[...] on cust_id) AND (tier < 2))]   900 rows   on cpu
+        ParquetScan[1 file(s)]                                       1,800 rows
+```
+
+The expand is host code, and the operator after it is a `FilterProject` and `HashAggregate`, not a
+`FusedAggregate` (that one reads a scan).
+
 **Tests.** `JoinTest` checks every join type against a Groovy reference over the same rows: 50,000
 orders with NULL keys and keys missing from the build side, 1,800 customers (array mode) with NULL
 weights, 3,000 sparse account ids (hash mode), fused and unfused, numeric and string build columns,
-an aggregate as the build side, and the refusals. `testJoinGpu` (run by `testGpu`) runs the fused
-array and hash joins on the device: on Metal, the same answers as the CPU, exactly.
+an aggregate as the build side, the refusals, and one-to-many inner, left, semi and anti joins
+(customers to orders, in batches of 64 so a customer's orders span output batches; a left join's
+customers without orders). `testJoinGpu` (run by `testGpu`) runs the fused array and hash joins
+and a one-to-many join on the device: on Metal, the same answers as the CPU, exactly.
 
-**Not done:** non-unique build keys (one-to-many joins, where a probe row becomes several rows);
-multi-column and non-INT keys; build sides too big to broadcast (a partitioned hash join, and
+**Not done:** expanding on the device (a count, prefix sum and scatter); multi-column and non-INT
+keys; build sides too big to broadcast (a partitioned hash join, and
 spilling); building the table on the device; and the engines handing their joins over (Spark's
 `BroadcastHashJoinExec`, Calcite's `Join`, Flink's lookup joins).
 
@@ -1709,10 +1735,10 @@ builds on.
 6. **Drift-aware placement:** keep filters that use transcendental functions on the CPU unless
    approximate results are allowed explicitly (§5a), and `EXPLAIN` with reasons.
 
-7. **Joins beyond the broadcast hash join** (§5u): one-to-many joins (non-unique build keys),
-   multi-column and non-INT keys, the engines handing their joins over (Spark's
+7. **Joins beyond the broadcast hash join** (§5u): multi-column and non-INT keys, the engines handing their joins over (Spark's
    `BroadcastHashJoinExec`, Calcite's `Join`, Flink's lookup joins), building the table on the
-   device, and partitioned hash joins for build sides too big to broadcast.
+   device and expanding one-to-many matches there, and partitioned hash joins for build sides too
+   big to broadcast.
 8. **Memory budgets:** a budget per query, with operators reserving against it and a clear refusal
    when it runs out (`xolve.join.maxBuildRows` is the blunt first one), then spilling, as Velox's
    memory pools and arbitration do. Joins make this urgent: a build side can outgrow memory.
