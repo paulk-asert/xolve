@@ -1,0 +1,89 @@
+plugins {
+    id 'groovy'
+    id 'java-library'
+}
+
+// SQL for Xolve: Apache Calcite parses, validates and plans; Xolve translates the logical plan
+// (RelNode / RexNode) into its own Query and runs it
+def calciteVersion = '1.41.0'
+
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+dependencies {
+    api rootProject
+    api "org.apache.calcite:calcite-core:$calciteVersion"
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    implementation "org.apache.parquet:parquet-hadoop:$parquetVersion"
+    // parquet-hadoop's API types mention Hadoop's Configuration
+    compileOnly("org.apache.hadoop:hadoop-common:$hadoopVersion") { transitive = false }
+    implementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+configurations { tornadoRuntime }
+dependencies {
+    tornadoRuntime "io.github.beehive-lab:tornado-runtime:$tornadoVersion"
+    tornadoRuntime "io.github.beehive-lab:tornado-drivers-${rootProject.ext.tornadoDriver}:$tornadoVersion"
+}
+
+def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED', '--enable-preview']
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+}
+
+// SQL over the sales files: plans, results and where each kernel ran
+tasks.register('sqlDemo', JavaExec) {
+    group = 'application'
+    description = 'Runs SQL queries through Calcite and Xolve'
+    mainClass = 'org.apache.xolve.sql.SqlDemo'
+    // -Pcpu leaves TornadoVM out
+    classpath = sourceSets.test.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}
+
+// Xolve (core and SQL) for a Jupyter notebook on groovy-jupyter's Groovy kernel (Groovy 6, Java 25):
+// the jars a notebook adds to its session (notebooks/xolve-tour.ipynb). The kernel brings Groovy; Java 25 needs TornadoVM's jdk22plus API jar instead of the jdk21 one (compiled with Java 21's
+// preview features, which 25 won't load). SLF4J comes along too: the kernel has it, but doesn't share
+// it with notebook sessions
+configurations { notebookTornado }
+dependencies {
+    notebookTornado "io.github.beehive-lab:tornado-api:${tornadoVersion.replace('-jdk21', '-jdk22plus')}"
+    notebookTornado('org.slf4j:slf4j-nop:2.0.17') { transitive = false }   // slf4j-api comes with Xolve's own jars
+}
+tasks.register('notebookLib', Sync) {
+    group = 'distribution'
+    description = 'Copies Xolve and its jars for a Groovy notebook to build/notebook-lib'
+    from jar
+    from(configurations.runtimeClasspath) {
+        exclude { it.name ==~ /(groovy-(\d|macro|csv|ginq).*|slf4j-(simple|reload4j|log4j).*|tornado-.*)\.jar/ }
+    }
+    from configurations.notebookTornado
+    into rootProject.layout.buildDirectory.dir('notebook-lib')
+}
+
+// ...and TornadoVM's runtime and the platform's driver (jdk22plus builds), for notebooks/xolve-tour-gpu.ipynb
+configurations { notebookGpu }
+dependencies {
+    def tornado22 = tornadoVersion.replace('-jdk21', '-jdk22plus')
+    notebookGpu "io.github.beehive-lab:tornado-runtime:$tornado22"
+    notebookGpu "io.github.beehive-lab:tornado-drivers-${rootProject.ext.tornadoDriver}:$tornado22"
+}
+tasks.register('notebookLibGpu', Sync) {
+    group = 'distribution'
+    description = "Copies TornadoVM's runtime and driver for a Groovy notebook to build/notebook-lib-gpu"
+    dependsOn 'notebookLib'
+    // what the CPU set already has (TornadoVM's API, SLF4J...) stays there: one copy of each class
+    from(configurations.notebookGpu) {
+        exclude { it.name ==~ /(tornado-api-.*|slf4j-.*|groovy-.*)\.jar/ || new File(rootProject.layout.buildDirectory.dir('notebook-lib').get().asFile, it.name).exists() }
+    }
+    into rootProject.layout.buildDirectory.dir('notebook-lib-gpu')
+}

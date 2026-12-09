@@ -1,0 +1,64 @@
+pluginManagement {
+    // the Airflow Java SDK's Gradle plugin is published to Maven Central
+    repositories { gradlePluginPortal(); mavenCentral() }
+}
+
+plugins {
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
+}
+
+rootProject.name = 'xolve'
+
+// @GpuKernel AST transform (from github.com/paulk-asert/groovy-tornadovm); it must be compiled
+// before anything that uses it, including kernels generated at runtime
+include 'gpukernel'
+
+// optional jitLLM adapter for the BatchModel SPI (core has no model runtime dependency)
+include 'xolve-jitllm'
+
+// Xolve as an accelerator provider for Flink SQL: needs the gpu-offload Flink fork installed
+// locally as 2.3.0-gpu-offload (see xolve-flink/build.gradle), so it is only included when present
+if (new File(System.getProperty('user.home'), '.m2/repository/org/apache/flink/flink-table-runtime/2.3.0-gpu-offload').exists()) {
+    include 'xolve-flink'
+}
+
+// jitNN models inside queries: needs jitNN installed locally (ai.beestream:jitnn-*:0.1.0-SNAPSHOT) and JDK 25
+if (new File(System.getProperty('user.home'), '.m2/repository/ai/beestream/jitnn-core/0.1.0-SNAPSHOT').exists()) {
+    include 'xolve-jitnn'
+}
+
+// Xolve under Spark SQL (a ColumnarRule extension, Gluten-style)
+include 'xolve-spark'
+
+// the demo query as an Apache Airflow Dag, through Airflow 3.4's Java SDK
+include 'xolve-airflow'
+
+// SQL for Xolve through Apache Calcite
+include 'xolve-sql'
+
+// Xolve as an Apache Wayang platform (cross-platform optimizer)
+include 'xolve-wayang'
+
+// Xolve under Apache Beam (a pushdown transform and a Beam SQL table)
+include 'xolve-beam'
+
+// Xolve as an Arrow Flight service, for Python (pyarrow, Apache Hamilton)
+include 'xolve-flight'
+
+// Xolve as an Apache Gluten backend (needs the Gluten 1.8.0 binary release, downloaded and verified by the build)
+include 'xolve-gluten'
+
+// Apache Iceberg tables read by Xolve
+include 'xolve-iceberg'
+
+// Apache DataFusion Java as a peer engine over Xolve tables
+include 'xolve-datafusion'
+
+// Apache OpenDAL: data files on object stores (S3, GCS, Azure...) as java.nio.file.Paths
+include 'xolve-opendal'
+
+// Apache ORC files, read with ORC's own Java library
+include 'xolve-orc'
+
+// Apache DolphinScheduler: Xolve jobs as tasks of a DolphinScheduler workflow
+include 'xolve-dolphinscheduler'

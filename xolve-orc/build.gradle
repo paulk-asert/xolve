@@ -1,0 +1,39 @@
+plugins {
+    id 'groovy'
+}
+
+// Apache ORC, read with ORC's own Java library (orc-core), as DataFusion is used through DataFusion
+// Java: ORC decodes into its vectorized batches, Xolve copies them into its device-visible columns
+def orcVersion = '2.3.1'
+
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+dependencies {
+    // ORC reads through Hadoop's FileSystem: the shaded client, not core's minimal Hadoop (as xolve-iceberg)
+    implementation(rootProject) { exclude group: 'org.apache.hadoop' }
+    implementation(project(':xolve-sql')) { exclude group: 'org.apache.hadoop' }   // OrcTable
+    implementation "org.apache.hadoop:hadoop-client-api:$hadoopVersion"
+    runtimeOnly "org.apache.hadoop:hadoop-client-runtime:$hadoopVersion"
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    implementation "io.github.beehive-lab:tornado-api:$tornadoVersion"   // DeviceColumn's buffers
+    implementation("org.apache.orc:orc-core:$orcVersion") { exclude group: 'org.apache.hadoop' }
+    // the vectorized batches ORC decodes into (orc-core relies on it being provided)
+    implementation("org.apache.hive:hive-storage-api:2.8.1") { exclude group: 'org.apache.hadoop' }
+    runtimeOnly "com.google.protobuf:protobuf-java:3.25.8"   // ORC's file metadata (the version ORC 2.3.1 builds with)
+
+    // SalesData and TransactionData (the rows OrcData writes) live beside their Parquet writers in core
+    implementation("org.apache.parquet:parquet-hadoop:$parquetVersion") { exclude group: 'org.apache.hadoop' }
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--add-opens=java.base/java.lang=ALL-UNNAMED',
+                '--enable-native-access=ALL-UNNAMED', '--enable-preview', '-Darrow.allocation.manager.type=Unsafe']
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+}

@@ -1,0 +1,48 @@
+package org.apache.xolve.wayang
+
+import groovy.transform.CompileStatic
+import org.apache.wayang.basic.data.Record
+import org.apache.wayang.basic.operators.FilterOperator
+import org.apache.wayang.basic.operators.MapOperator
+import org.apache.wayang.basic.operators.ParquetSource
+import org.apache.wayang.basic.operators.ReduceByOperator
+import org.apache.wayang.core.mapping.Mapping
+import org.apache.wayang.core.mapping.OperatorPattern
+import org.apache.wayang.core.mapping.PlanTransformation
+import org.apache.wayang.core.mapping.ReplacementSubplanFactory
+import org.apache.wayang.core.mapping.SubplanPattern
+import org.apache.wayang.core.types.DataSetType
+
+/**
+ * Which logical operators Xolve offers to run. An offer is only an option: Wayang's optimizer
+ * picks among the offers of every platform by cost. Xolve offers an operator only if it has SQL text
+ * that parses; one that carries only a Java lambda stays elsewhere. (The text is validated, against
+ * the file's schema, when the stage is planned: an operator can't see its inputs at mapping time.)
+ */
+@CompileStatic
+class XolveMappings {
+    static final Collection<Mapping> ALL = [
+        mapping('source', new ParquetSource(null, null, new String[0]),
+                { ParquetSource op -> op.inputUrl?.endsWith('.parquet') },
+                { ParquetSource op -> new XolveParquetSource(op) }),
+        mapping('filter', new FilterOperator<Record>(null, DataSetType.createDefault(Record)),
+                { FilterOperator<Record> op -> XolveStage.expression(op.predicateDescriptor.sqlImplementation) },
+                { FilterOperator<Record> op -> new XolveFilterOperator(op) }),
+        mapping('map', new MapOperator<Record, Record>(null, Record, Record),
+                { MapOperator<Record, Record> op -> XolveStage.selectList(op.functionDescriptor.sqlImplementation?.field1) },
+                { MapOperator<Record, Record> op -> new XolveMapOperator(op) }),
+        mapping('reduceBy', new ReduceByOperator<Record, Object>(null, null, DataSetType.createDefault(Record)),
+                { ReduceByOperator<Record, Object> op -> XolveStage.aggregation(op.keyDescriptor?.sqlImplementation?.field1, op.reduceDescriptor?.sqlImplementation) },
+                { ReduceByOperator<Record, Object> op -> new XolveReduceByOperator(op) }),
+    ]
+
+    private static <T> Mapping mapping(String name, T prototype, Closure<Boolean> test, Closure factory) {
+        def pattern = new OperatorPattern(name, (org.apache.wayang.core.plan.wayangplan.Operator) prototype, false)
+                .withAdditionalTest({ Object op -> test.call(op) as boolean } as java.util.function.Predicate)
+        def replacement = new ReplacementSubplanFactory.OfSingleOperators({ Object op, Object epoch ->
+            ((org.apache.wayang.core.plan.wayangplan.OperatorBase) factory.call(op)).at((int) (Integer) epoch)
+        } as java.util.function.BiFunction)
+        def transformation = new PlanTransformation(SubplanPattern.createSingleton(pattern), replacement, XolvePlatform.INSTANCE)
+        return { -> [transformation] } as Mapping
+    }
+}

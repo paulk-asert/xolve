@@ -1,0 +1,144 @@
+plugins {
+    id 'groovy'
+    id 'scala'
+}
+
+// Xolve as an Apache Gluten backend: Gluten's plugin, rule injection and transitions, with Xolve
+// (a JVM engine: no Substrait, no JNI) as the backend instead of Velox or ClickHouse.
+//
+// Gluten isn't on Maven Central. Its binary release is one bundle jar (Gluten + the Velox backend +
+// Linux native libraries); a JVM-only Gluten jar is derived from it here: the Velox backend's
+// component registration, its classes and the native libraries left out.
+def sparkVersion = '4.2.0'      // what the Gluten 1.8.0 spark-4.2 bundle is built against
+def scalaVersion = '2.13.18'
+def sparkArrow = '19.0.0'
+def glutenVersion = '1.8.0'
+def glutenTar = "apache-gluten-$glutenVersion-bin-spark-4.2.tar.gz"
+def glutenBundle = "gluten-velox-bundle-spark4.2_2.13-linux_amd64-${glutenVersion}.jar"
+
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+configurations.configureEach {
+    resolutionStrategy.eachDependency {
+        if (it.requested.group == 'org.apache.arrow') it.useVersion sparkArrow
+    }
+}
+
+// the release tarball, checked against its published SHA-512
+def glutenDir = layout.buildDirectory.dir('gluten').get().asFile
+tasks.register('glutenRelease') {
+    description = "Downloads $glutenTar from downloads.apache.org and verifies its SHA-512"
+    def tar = new File(glutenDir, glutenTar)
+    outputs.file(tar)
+    onlyIf { !tar.exists() }
+    doLast {
+        glutenDir.mkdirs()
+        def base = "https://downloads.apache.org/gluten/$glutenVersion/$glutenTar"
+        new URL(base).withInputStream { i -> tar.withOutputStream { o -> o << i } }
+        String expected = new URL(base + '.sha512').text.trim().split(/\s+/)[0].toLowerCase()
+        String actual = java.security.MessageDigest.getInstance('SHA-512').digest(tar.bytes).encodeHex().toString()
+        if (actual != expected) { tar.delete(); throw new GradleException("$glutenTar: SHA-512 mismatch") }
+    }
+}
+
+def bundleJar = new File(glutenDir, glutenBundle)
+tasks.register('glutenBundle') {
+    description = 'Extracts the Gluten bundle jar from the release tarball'
+    dependsOn 'glutenRelease'
+    outputs.file(bundleJar)
+    onlyIf { !bundleJar.exists() }
+    doLast {
+        copy {
+            from tarTree(new File(glutenDir, glutenTar))
+            include "**/$glutenBundle"
+            eachFile { it.path = it.name }
+            includeEmptyDirs = false
+            into glutenDir
+        }
+    }
+}
+
+tasks.register('glutenJvmJar', Jar) {
+    description = 'A JVM-only Gluten jar: the release bundle without the Velox backend and native libraries'
+    dependsOn 'glutenBundle'
+    archiveFileName = "gluten-jvm-spark4.2_2.13-${glutenVersion}.jar"
+    destinationDirectory = glutenDir
+    from(zipTree(bundleJar)) {
+        exclude 'META-INF/gluten-components/org.apache.gluten.backendsapi.velox.VeloxBackend'
+        exclude 'org/apache/gluten/backendsapi/velox/**'
+        exclude 'linux/**', '**/*.so', '**/*.dylib'
+        exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA'
+    }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+def glutenJvm = files(layout.buildDirectory.file("gluten/gluten-jvm-spark4.2_2.13-${glutenVersion}.jar")).builtBy('glutenJvmJar')
+
+// Xolve's Spark integration (xolve-spark), compiled again against this Spark version: Catalyst's
+// internals aren't binary compatible across minor versions
+sourceSets {
+    main {
+        groovy { srcDir '../xolve-spark/src/main/groovy' }
+        scala { srcDir '../xolve-spark/src/main/scala' }
+    }
+    test {
+        // the comparison helpers (SparkSqlComparison), not xolve-spark's own test
+        groovy { srcDir '../xolve-spark/src/test/groovy'; exclude '**/SparkIntegrationTest.groovy' }
+    }
+}
+
+dependencies {
+    implementation(rootProject) {
+        exclude group: 'org.apache.parquet'
+        exclude group: 'org.apache.hadoop'
+    }
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.arrow:arrow-vector:$sparkArrow"
+    implementation "org.scala-lang:scala-library:$scalaVersion"
+    compileOnly "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    compileOnly "org.apache.spark:spark-sql_2.13:$sparkVersion"
+    compileOnly glutenJvm
+
+    testImplementation "org.apache.spark:spark-sql_2.13:$sparkVersion"
+    testImplementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    testImplementation glutenJvm
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+configurations { tornadoRuntime }
+dependencies {
+    tornadoRuntime "io.github.beehive-lab:tornado-runtime:$tornadoVersion"
+    tornadoRuntime "io.github.beehive-lab:tornado-drivers-${rootProject.ext.tornadoDriver}:$tornadoVersion"
+}
+
+tasks.named('compileScala') {
+    dependsOn 'compileGroovy'
+    classpath += files(tasks.named('compileGroovy').map { it.destinationDirectory })
+}
+tasks.named('compileGroovy') {
+    classpath -= files(tasks.named('compileScala').map { it.destinationDirectory })
+}
+
+def jvmFlags = ['java.lang', 'java.lang.invoke', 'java.lang.reflect', 'java.io', 'java.net', 'java.nio',
+                'java.util', 'java.util.concurrent', 'java.util.concurrent.atomic', 'sun.nio.ch', 'sun.nio.cs',
+                'sun.security.action', 'sun.util.calendar'].collect { "--add-opens=java.base/$it=ALL-UNNAMED".toString() } +
+        ['--enable-native-access=ALL-UNNAMED', '--enable-preview', '-Djdk.reflect.useDirectMethodHandle=false']
+def java21 = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+}
+
+// Spark SQL with Gluten's plugin and the Xolve backend, against the same Spark without offload
+tasks.register('glutenDemo', JavaExec) {
+    group = 'application'
+    description = 'Runs Spark SQL through Gluten with Xolve as the backend, compared with Spark alone'
+    mainClass = 'org.apache.xolve.gluten.GlutenSqlComparison'
+    classpath = sourceSets.test.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
+    javaLauncher = java21
+    jvmArgs(jvmFlags + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([]))
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}

@@ -1,0 +1,320 @@
+# Xolve by example
+
+A tour of what Xolve does, one runnable example per feature: a few lines of code, the command
+that runs it, and what it printed. Every number here is from a real run, on an Apple M4 Pro
+(Metal GPU, no fp64) in December 2026, and is reported in [DESIGN.md](DESIGN.md), which has the
+details, the caveats and the failures. [PITCH.md](PITCH.md) says why another Apache project might
+care; the [README](README.md) has every command. Wherever Xolve runs under another engine, its
+answers are checked against that engine running alone.
+
+1. [A query, fused](#1-a-query-fused)
+2. [The same brick under many engines](#2-the-same-brick-under-many-engines)
+3. [Analytics and AI in one query](#3-analytics-and-ai-in-one-query)
+4. [Your data, where it lives](#4-your-data-where-it-lives)
+5. [Your tools](#5-your-tools)
+6. [Your schedules](#6-your-schedules)
+7. [What's next](#7-whats-next)
+
+## 1. A query, fused
+
+### The Groovy DSL
+
+```groovy
+Query.parquet('build/sales')
+     .filter('price > 20 && qty != null')
+     .project(region: 'region',
+              revenue: 'price * qty * (1 + tax)',
+              discounted: 'qty >= 10 ? price * qty * 0.9 : price * qty',
+              oddRatio: 'sqrt(price) / (qty - 5)')          // x / 0 is NULL, as in SQL
+     .aggregate(['region'], sum('revenue'), avg('discounted'), count(), count('oddRatio'))
+     .execute()
+```
+
+`./gradlew runCpu` (or `runGpu`). The filter, the projections and the GROUP BY become one generated
+Groovy kernel (`@GpuKernel`), compiled at run time and run on the CPU or, through TornadoVM, the GPU.
+The Parquet scan decodes pages straight into buffers Arrow and TornadoVM share.
+
+* 4M rows: **55 ms** warm (it was about 450 ms before the scan work): 30 ms scan, 26 ms kernel.
+* Placement by cost: this kernel is cheap (cost 36 a row), so it stays on the CPU. A heavy one
+  (15 transcendental functions a row) runs in 2.9 ms on the GPU against 68–75 ms on all CPU cores.
+* Exact: on random expressions with NULLs, zero divisors, nested CASE and three-valued logic, the
+  Metal GPU matches the CPU **bit for bit** (306,103 rows over 200 expressions).
+
+[DESIGN.md §2–§4, §5d, §5f](DESIGN.md#2-what-xolve-does-today-all-measured-on-an-apple-m4-pro)
+
+### SQL, through Apache Calcite
+
+```groovy
+def sql = new XolveSql().table('sales', Path.of('build/sales'))
+println sql.execute('''
+    SELECT region, SUM(price * qty) / COUNT(*) AS avg_sale
+    FROM sales WHERE tax > 0
+    GROUP BY region HAVING COUNT(*) > 100
+    ORDER BY avg_sale DESC LIMIT 3''').table()
+```
+
+`./gradlew :xolve-sql:sqlDemo`. Calcite parses, validates and plans; Xolve runs the plan, fused,
+typed as Calcite types it. What Xolve can't run exactly (joins, string expressions, integer
+arithmetic) is **refused with the reason**, never approximated. Calcite's own row-at-a-time engine
+runs every test query too, and the answers agree.
+[§5h](DESIGN.md#5h-built-sql-through-apache-calcite-xolve-sql)
+
+## 2. The same brick under many engines
+
+### Apache Spark
+
+```properties
+spark.sql.extensions=org.apache.xolve.spark.XolveSparkExtensions
+spark.xolve.backend=gpu
+```
+
+A `ColumnarRule` hands Spark's Project/Filter (and the Parquet scan under them) to Xolve when Xolve
+can match Spark's semantics: ANSI division, NaN ordering, NULLs. Otherwise Spark keeps its plan.
+`./gradlew :xolve-spark:sparkDemo -Pargs="rows=10000000 runs=5"`: all 9 queries give rows identical
+to Spark alone. A heavy FLOAT polynomial runs on the Metal GPU. The honest result: for a single
+Project/Filter, Spark's whole-stage code generation is hard to beat (220 ms against Xolve's 300 ms,
+10M rows), because the boundary back to Spark's rows costs as much as Xolve's work.
+[§5e, §5f](DESIGN.md#5e-built-xolve-under-spark-sql-xolve-spark)
+
+### Apache Gluten
+
+```properties
+spark.plugins=org.apache.gluten.GlutenPlugin
+```
+
+Xolve as a Gluten 1.8 backend beside Velox and ClickHouse: a plain JVM `Backend`, with no Substrait
+and no JNI. `./gradlew :xolve-gluten:glutenDemo -Pargs="rows=10000000 backend=gpu"`: the heavy query
+runs as one `XolveScan[gpu]` node, 9,235,112 rows identical to Spark alone.
+[§5k](DESIGN.md#5k-built-xolve-as-an-apache-gluten-backend-xolve-gluten)
+
+### Apache Flink
+
+`table.exec.accelerator.enabled=true` (on the gpu-offload fork's accelerator SPI): Flink offers
+Xolve one Calc at a time. `./gradlew :xolve-flink:flinkDemo -Pargs="rows=2000000"`: a FLOAT polynomial
+runs on Metal, identical to Flink alone, 1.85M rows with NULLs; DOUBLE work is declined on a GPU
+without fp64, with the reason.
+[§5b](DESIGN.md#5b-built-xolve-as-a-flink-accelerator-provider-xolve-flink)
+
+### Apache Beam
+
+```groovy
+pipeline.apply(XolveRead.query('SELECT region, SUM(price * qty) AS revenue, AVG(price) AS p ' +
+        'FROM sales WHERE price > 20 GROUP BY region').table('sales', '/data/sales'))
+```
+
+Each file is a work item, Xolve computes partial aggregates per file, and Beam merges them. The
+same pipeline on three runners, 4M rows, GROUP BY with SUM, COUNT and AVG:
+
+| runner | Beam SQL alone | `XolveRead` |
+|---|---|---|
+| Direct | 27,955 ms | **111 ms** |
+| Flink 2.2 (embedded) | 17,233 ms | **593 ms** (492 ms of it is the job's fixed cost) |
+| Spark 4.0 (`local[4]`) | 4,517 ms | **159 ms** |
+
+[§5i](DESIGN.md#5i-built-xolve-under-apache-beam-xolve-beam)
+
+### Apache Wayang
+
+Wayang's cost-based optimizer places each operator on a platform; Xolve is one more platform and
+fuses its stages. `./gradlew :xolve-wayang:wayangDemo`, one 4M-row file: **82 ms** with Xolve offered,
+against 1,087 ms on Java alone, with the same groups. On 20,000 rows Wayang rightly keeps everything
+on Java. [§5g](DESIGN.md#5g-built-xolve-as-an-apache-wayang-platform-xolve-wayang)
+
+### Apache DataFusion (Java)
+
+```groovy
+def ctx = new SessionContext()
+XolveTables.registerParquet(ctx, 'sales', dir)                        // Xolve scans, in partitions
+XolveTables.register(ctx, 'revenue', { -> Query.parquet(dir).filter('price > 20 && qty != null')
+        .project(region: 'region', revenue: 'price * qty * (1 + tax)')
+        .aggregate(['region'], sum('revenue'), count()) } as Supplier<Query>)
+ctx.sql("SELECT n.name, r.sum_revenue FROM revenue r " +
+        "JOIN (VALUES (0, 'north'), (1, 'south')) AS n(region, name) ON r.region = n.region")
+```
+
+DataFusion plans the SQL and runs the joins and strings; Xolve runs whole fused queries as tables,
+with DataFusion's filters pushed down. DataFusion is the faster CPU engine for plain scans (10 ms
+against 22–29 ms); Xolve earns its place where it brings the GPU: on arithmetic-heavy work, 59 ms
+against DataFusion alone's 120 ms.
+[§5n](DESIGN.md#5n-built-apache-datafusion-java-as-a-peer-engine-xolve-datafusion)
+
+## 3. Analytics and AI in one query
+
+A small neural network (7 features, 12 `tanh` units, 109 weights) scores card transactions for
+fraud. Compiled into Xolve's expressions, it fuses with the features and the GROUP BY into one
+kernel; rendered as SQL, it runs in any engine.
+
+```groovy
+def model = FraudModel.load()                          // trained in 2 s: ./gradlew trainFraudModel
+model.byRegionQuery('build/fraud').execute(Query.backend('gpu'))
+// per region: transactions, amount, expected frauds (sum of scores), amount at risk (amount x score)
+```
+
+`./gradlew fraudDemo` and `./gradlew :xolve-flight:fraudPythonDemo`, 4M transactions, the same
+answers every way:
+
+| | time |
+|---|---|
+| **Xolve, one fused query, GPU, 1M-row batches** | **85 ms** |
+| Python does it all (pyarrow, numpy, pandas) | 301 ms |
+| Xolve, one fused query, CPU (default 64K-row batches; about 170–190 ms with 1M, measured in the GPU notebook) | 369 ms |
+| Xolve exports the inputs over Flight, numpy scores | 378 ms |
+| the model called per row in Java (a scoring UDF) | 1,636 ms |
+
+The same model in other engines: Flink SQL with the model's Calc in Xolve, **2.4×** faster than
+Flink alone (3,426 ms against 8,348 ms: Flink's own code evaluates `LN` 96 times a row, Xolve's
+kernel 4); Beam with `XolveRead`, 17–120× faster than Beam SQL alone. And the analytics next to the
+model show where it's wrong:
+
+```
+region    transactions   expected frauds   actual frauds   amount at risk
+islands        498,475            11,618          16,811        1,530,051
+```
+
+The data gives that region extra risk and the model has no region feature: comparing a model's
+expectations with outcomes, per segment, in the same query.
+[§5o](DESIGN.md#5o-built-analytics-and-ai-in-one-query-fraud-scoring)
+
+Models from libraries run inside queries too: jitNN's k-means predicts over the Arrow buffers
+without copying, **157 ms** for 4M rows on Metal.
+[§5c](DESIGN.md#5c-built-jitnn-models-inside-queries-xolve-jitnn)
+
+## 4. Your data, where it lives
+
+### Apache Iceberg
+
+```groovy
+def sales = XolveIceberg.load('/data/warehouse/sales')
+sales.query('region == 2 || region == 5').aggregate(['region'], sum('price'), count()).execute()
+new XolveSql().table('sales', sales.sqlTable())        // SQL; WHERE prunes files
+```
+
+Iceberg plans and prunes the files; Xolve scans them. `./gradlew :xolve-iceberg:icebergDemo`, 4M
+rows in 16 data files: **64 ms** against 1,025 ms for Iceberg's generic reader; `region IN (2, 5)`
+reads 4 of 16 files, **16 ms**. Time travel too. Row-level deletes are refused, with the reason,
+rather than read wrongly. [§5m](DESIGN.md#5m-built-apache-iceberg-tables-xolve-iceberg)
+
+### Apache ORC
+
+```groovy
+OrcFormat.query('/data/sales-orc').filter('id < 5000').execute()     // ORC skips 4 of 5 row groups
+new XolveSql().table('sales', new OrcTable(Path.of('/data/sales-orc')))
+```
+
+ORC files through ORC's own Java library, under the same queries as Parquet: fused kernels,
+partitions by stripe, SQL tables, and ORC's statistics used to skip stripes and row groups. A file
+full of NaN, ±0.0 and NULLs gives the same rows with and without that skipping, over 16 filters.
+[§5q](DESIGN.md#5q-built-apache-orc-through-orcs-java-library-xolve-orc)
+
+### Object stores, through Apache OpenDAL
+
+```groovy
+FileSystems.newFileSystem(URI.create('s3://sales/'), [endpoint: 'http://127.0.0.1:9000', region: 'us-east-1'])
+Query.parquet(XolvePaths.of('s3://sales/2026/')).filter('price > 20').execute()
+```
+
+OpenDAL as Java NIO file systems (S3, GCS, Azure), so a bucket works wherever Xolve takes a `Path`,
+with no Hadoop. Reads are ranged and footers cached: over the S3 protocol, 2 columns of 2 files took
+2 requests and 175 KB of 393 KB.
+[§5p](DESIGN.md#5p-built-apache-opendal-for-object-stores-xolve-opendal)
+
+## 5. Your tools
+
+### Python, through Arrow Flight
+
+```python
+from xolve_flight import Xolve
+x = Xolve("grpc://localhost:8815")
+df = x.query("SELECT region, SUM(price * qty) AS revenue FROM sales GROUP BY region").to_pandas()
+```
+
+`./gradlew :xolve-flight:pythonDemo`: a 3.6M-row result into Python in **77 ms** (47M rows/s). An
+Apache Hamilton dataflow runs its SQL-shaped nodes in Xolve and the rest in pandas.
+[§5j](DESIGN.md#5j-built-python-through-arrow-flight-xolve-flight)
+
+### Arrow Flight SQL and Apache Superset
+
+```python
+import adbc_driver_flightsql.dbapi as flight_sql                   # Apache Arrow ADBC
+with flight_sql.connect("grpc://localhost:32010") as conn, conn.cursor() as cur:
+    cur.execute("SELECT region, COUNT(*) AS n FROM tx GROUP BY region")
+    table = cur.fetch_arrow_table()
+```
+
+Xolve speaks Arrow Flight SQL, the protocol SQL tools use, and a small SQLAlchemy dialect over ADBC
+(`xolve://host:32010`) connects Apache Superset. Each Superset chart is one Xolve plan, and matches
+Xolve run directly within 1e-7:
+
+![The Superset dashboard over Xolve](docs/img/superset-fraud-dashboard.png)
+
+[§5s](DESIGN.md#5s-built-arrow-flight-sql-and-an-apache-superset-dashboard-over-xolve)
+
+### Jupyter notebooks, in Groovy
+
+[`notebooks/xolve-tour.ipynb`](notebooks/xolve-tour.ipynb) runs Xolve in Jupyter on the
+[groovy-jupyter](https://github.com/paulk-asert/groovy-jupyter) kernel (Groovy 6, JDK 25): a DSL
+query, SQL through Calcite (and a query Xolve refuses, with the reason), and the fraud model with the
+analytics around it. A query's rows (a `List` of `Map`s) show as a table, and the notebook draws the
+model's expected frauds against the labels:
+
+```groovy
+model.byRegionQuery(tx).execute(cpu).rows     // rendered as an HTML table by the kernel
+```
+
+[`notebooks/xolve-tour-gpu.ipynb`](notebooks/xolve-tour-gpu.ipynb) runs the fraud query on the GPU
+from the same kernel, with TornadoVM's runtime and Metal driver as jars (no TornadoVM install):
+4M transactions in **60 ms on the Apple M4 Pro's GPU against 187 ms on all CPU cores** (both with
+1M-row batches), the same counts, sums within 1.8e-6. Its chart shows why the batch size matters on
+both backends: 350 and 101 ms with Xolve's default of 64K-row batches.
+
+![The GPU notebook: the device, CPU and GPU timings, the same answers, the plan on TornadoVM](docs/img/xolve-notebook-gpu.png)
+
+Both are saved with their outputs, so GitHub shows them ([the CPU tour as a picture](docs/img/xolve-notebook-cpu.png)).
+To run them: `./gradlew :xolve-sql:notebookLibGpu` (Xolve's jars and TornadoVM's, which the first
+cell adds to the session), then open them with the Groovy kernel.
+[§5t](DESIGN.md#5t-built-xolve-in-jupyter-notebooks-groovy-jupyter)
+
+### Native code, through the Arrow C Data Interface
+
+```groovy
+CData.exportQuery(query, backend, streamAddress)      // an ArrowArrayStream for any native engine
+```
+
+Written with Java's FFM API alone: no JNI and no native library of Xolve's own. 4M rows to a plain C
+consumer, zero-copy, in **59 ms**, checked against Arrow Java's own importer and the C program.
+[§5l](DESIGN.md#5l-built-the-arrow-c-data-interface-through-ffm-orgapachexolvecdatacdata)
+
+## 6. Your schedules
+
+### Apache Airflow
+
+The demo as an Airflow 3.4 Dag through Airflow's Java SDK, declared in Groovy: `generate_sales`,
+`revenue_by_region`, `report`, each task a JVM, results passed through XCom.
+[xolve-airflow/README.md](xolve-airflow/README.md), [§6](DESIGN.md#6-orchestration-the-hamilton--airflow-question)
+
+### Apache DolphinScheduler
+
+The fraud workflow as three Shell tasks (generate, score, report), defined and run through
+DolphinScheduler's REST API, passing paths on as output parameters:
+
+```
+== score: SUCCESS in 2 s
+     FusedAggregate[filter (amount > 0), by region: ...]   16 batches   8 rows   930.0 ms  on cpu
+   ${setValue(scores=/data/xolve/scores/run-1796795344/scores.json)}
+== report: SUCCESS in 1 s
+   model expects 23,321 frauds, the labels show 24,420 (4.5% apart)
+   largest gap: islands, 44% more fraud than the model expects
+```
+
+`./gradlew :xolve-dolphinscheduler:dolphinDemo` (a standalone server in Docker).
+[§5r](DESIGN.md#5r-built-apache-dolphinscheduler-runs-xolve-workflows-xolve-dolphinscheduler)
+
+## 7. What's next
+
+The dashed items in the [overview diagram](docs/img/xolve-overview.svg), and [DESIGN.md §8](DESIGN.md#8-roadmap):
+
+* **Apache Ossie (incubating):** a semantic layer, where a metric request compiles to one fused
+  Xolve query.
+* **Apache Burr (incubating):** AI agents and LLM apps calling Xolve queries and jitLLM steps.
+* **Velox as a peer engine** through the Arrow C Data Interface, and a Groovy dataflow DAG for
+  in-process pipelines.

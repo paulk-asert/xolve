@@ -1,0 +1,58 @@
+plugins {
+    id 'groovy'
+}
+
+// Xolve as an Apache Wayang platform: Wayang's cross-platform optimizer decides, per operator,
+// whether a stage runs on Java streams, Spark... or Xolve, and Xolve fuses its stages into one Query.
+def wayangVersion = '1.2.0'
+
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+dependencies {
+    implementation rootProject
+    implementation project(':xolve-sql')
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    implementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    implementation "org.apache.wayang:wayang-core:$wayangVersion"
+    implementation "org.apache.wayang:wayang-basic:$wayangVersion"
+    // the Java streams platform: what Wayang runs the rest of a plan on, and the reference
+    implementation "org.apache.wayang:wayang-java:$wayangVersion"
+    // its Parquet source reads through Avro and a full Hadoop Configuration
+    runtimeOnly "org.apache.hadoop:hadoop-common:3.3.6"
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--add-opens=java.base/java.lang=ALL-UNNAMED',
+                '--enable-native-access=ALL-UNNAMED', '--enable-preview']
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+}
+
+// one Wayang plan, run with the Java platform only and with Xolve available; results compared
+tasks.register('wayangDemo', JavaExec) {
+    group = 'application'
+    description = 'Runs a Wayang plan on Java streams and with the Xolve platform, and compares'
+    mainClass = 'org.apache.xolve.wayang.WayangComparison'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}
+
+// SQL -> Calcite -> a Wayang plan with lambdas and SQL text; Wayang places it, results compared
+tasks.register('sqlOnWayang', JavaExec) {
+    group = 'application'
+    description = 'Runs SQL as Wayang plans, Java only vs Java + Xolve, checked against Xolve SQL'
+    mainClass = 'org.apache.xolve.wayang.SqlOnWayang'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}

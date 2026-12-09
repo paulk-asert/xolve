@@ -1,0 +1,37 @@
+plugins {
+    id 'groovy'
+}
+
+// Apache OpenDAL's Java binding (JNI over OpenDAL's Rust core): one jar of classes, plus a jar of
+// native code per platform, picked here like os-maven-plugin's classifiers
+def opendalVersion = '0.51.0'
+def osName = System.getProperty('os.name').toLowerCase()
+def os = osName.contains('mac') ? 'osx' : osName.contains('win') ? 'windows' : 'linux'
+def arch = System.getProperty('os.arch') in ['aarch64', 'arm64'] ? 'aarch_64' : 'x86_64'
+
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+dependencies {
+    implementation rootProject
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.opendal:opendal:$opendalVersion"
+    runtimeOnly "org.apache.opendal:opendal:$opendalVersion:$os-$arch"
+
+    testImplementation project(':xolve-sql')
+    testImplementation "org.apache.parquet:parquet-hadoop:$parquetVersion"
+    testImplementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED', '--enable-preview',
+                '-Darrow.allocation.manager.type=Unsafe']
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+    // the MinIO test runs when an endpoint is given: -Dxolve.minio=http://localhost:9000
+    systemProperties System.properties.findAll { it.key.toString().startsWith('xolve.') }
+}

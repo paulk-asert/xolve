@@ -1,0 +1,80 @@
+package org.apache.xolve.sql
+
+import groovy.transform.CompileStatic
+import org.apache.arrow.memory.BufferAllocator
+import org.apache.arrow.memory.RootAllocator
+import org.apache.arrow.vector.util.Text
+import org.apache.calcite.DataContext
+import org.apache.calcite.jdbc.JavaTypeFactoryImpl
+import org.apache.calcite.linq4j.Enumerable
+import org.apache.calcite.linq4j.Linq4j
+import org.apache.calcite.schema.ScannableTable
+import org.apache.calcite.schema.Statistic
+import org.apache.calcite.schema.Statistics
+import org.apache.calcite.schema.impl.AbstractTable
+import org.apache.xolve.io.ScanFormat
+import org.apache.xolve.memory.DeviceBatch
+
+import java.nio.file.Path
+
+/**
+ * Files of one format (Parquet's or ORC's) as a Calcite table. Subclasses give the row type and row
+ * count from the format's metadata; Calcite only plans against it, and Xolve scans the files with
+ * the format's scan.
+ */
+@CompileStatic
+abstract class FileTable extends AbstractTable implements ScannableTable {
+    final Path path
+    final List<Path> files
+
+    FileTable(Path path, List<Path> files) {
+        this.path = path
+        this.files = files
+        if (!files) throw new IllegalArgumentException("no ${format.name} files at $path")
+    }
+
+    abstract ScanFormat getFormat()
+
+    /** the number of rows, from the files' metadata */
+    abstract long getRows()
+
+    Statistic getStatistic() { Statistics.of((double) rows, null) }
+
+    /**
+     * The files a scan with this filter needs to read (the filter is still applied to every row):
+     * all of them here; a table format with partitions and column statistics can prune.
+     */
+    List<Path> filesFor(org.apache.xolve.expr.Expr filter) { files }
+
+    /** what filesFor did, for EXPLAIN */
+    String describePruning(org.apache.xolve.expr.Expr filter) { "${files.size()} file(s)" }
+
+    /**
+     * Row at a time, for Calcite's own (Enumerable) execution: not how Xolve runs a query, but an
+     * independent implementation to check Xolve's answers against.
+     */
+    Enumerable<Object[]> scan(DataContext root) {
+        List<String> columns = getRowType(new JavaTypeFactoryImpl()).fieldNames
+        List<Object[]> out = []
+        new RootAllocator().withCloseable { BufferAllocator allocator ->
+            def scan = format.open(files, columns, allocator, 64 * 1024, null)
+            try {
+                DeviceBatch b
+                while ((b = scan.next()) != null) {
+                    def vectors = columns.collect { b.vector(it) }
+                    for (int r = 0; r < b.rowCount; r++) {
+                        Object[] row = new Object[vectors.size()]
+                        for (int c = 0; c < row.length; c++) {
+                            def o = vectors[c].getObject(r)
+                            row[c] = o instanceof Text ? o.toString() : o
+                        }
+                        out << row
+                    }
+                }
+            } finally {
+                scan.close()
+            }
+        }
+        Linq4j.asEnumerable(out)
+    }
+}

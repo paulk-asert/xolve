@@ -1,0 +1,5 @@
+org.apache.xolve.opendal.OpenDalFileSystemProvider$S3
+org.apache.xolve.opendal.OpenDalFileSystemProvider$Gcs
+org.apache.xolve.opendal.OpenDalFileSystemProvider$Azblob
+org.apache.xolve.opendal.OpenDalFileSystemProvider$Memory
+org.apache.xolve.opendal.OpenDalFileSystemProvider$Fs

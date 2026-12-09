@@ -1,0 +1,161 @@
+# Generates xolve-overview.svg: python3 docs/img/make-overview.py docs/img/xolve-overview.svg
+# Solid shapes are built in this repo; dashed ones are on the roadmap (DESIGN.md section 8).
+import sys
+
+out = sys.argv[1]
+bw, bh, d = 178, 52, 16          # brick width, height, depth offset
+gap = 18                          # vertical gap between bricks
+step = bw + 46                    # column pitch
+x0 = 40
+XOLVE = ('#0f766e', '#14b8a6', '#0b5952')   # front, top, side
+
+# name, colours, bricks top to bottom (None = the Xolve brick), roadmap?, note under the name, extra dashed brick above
+columns = [
+    ('Apache Spark', ('#ea580c', '#fb923c', '#b84509'), ['SPARK SQL', 'CATALYST', 'GLUTEN · OWN RULE', None, 'EXECUTORS'], False,
+     None, None),
+    ('Apache Flink', ('#be185d', '#f472b6', '#8c1145'), ['FLINK SQL', 'CALCITE PLANNER', 'ACCELERATOR SPI', None, 'TASK MANAGERS'], False, None, None),
+    ('Apache Beam', ('#b45309', '#f59e0b', '#7c3a06'), ['BEAM SQL', 'BEAM PLANNER', 'XOLVE TABLE / READ', None, 'FLINK · SPARK · DIRECT'], False,
+     None, None),
+    ('Apache Wayang', ('#7c3aed', '#a78bfa', '#5b21b6'), ['WAYANG PLAN', 'COST OPTIMIZER', 'EXECUTION STAGE', None, 'JAVA STREAMS'], False, None, None),
+    ('Xolve SQL', ('#2563eb', '#60a5fa', '#1d4ed8'), ['SQL', 'APACHE CALCITE', 'XOLVE QUERY', None, 'JVM'], False, None, None),
+    ('Apache Groovy', ('#4d7c0f', '#84cc16', '#365a0b'), ['GROOVY DSL', 'SIMPLIFIER', 'FUSED PIPELINE', None, 'JVM'], False, None,
+     'GROOVY DATAFLOW DAG'),
+    ('Python', ('#475569', '#94a3b8', '#334155'), ['APACHE HAMILTON', 'PYARROW', 'ARROW FLIGHT', None, 'FLIGHT SERVICE'], False, None, None),
+]
+
+n = len(columns)
+dots_w = 4 * 22 + 10
+content_w = (n - 1) * step + bw + d + dots_w
+W = x0 * 2 + content_w
+
+y = 30
+svg = []
+
+
+def text(x, y, s, size=14, weight=700, fill='#ffffff', anchor='middle', extra=''):
+    return f'<text x="{x}" y="{y}" text-anchor="{anchor}" font-size="{size}" font-weight="{weight}" fill="{fill}"{extra}>{s}</text>'
+
+
+def brick(x, y, colors, label, dashed=False, big=False):
+    front, top, side = colors
+    s = []
+    pts_top = f'{x},{y} {x+d},{y-d*0.6} {x+bw+d},{y-d*0.6} {x+bw},{y}'
+    pts_side = f'{x+bw},{y} {x+bw+d},{y-d*0.6} {x+bw+d},{y+bh-d*0.6} {x+bw},{y+bh}'
+    if dashed:
+        dash = f'fill="#ffffff" stroke="{front}" stroke-width="1.6" stroke-dasharray="6 4"'
+        s.append(f'<polygon points="{pts_top}" {dash}/>')
+        s.append(f'<polygon points="{pts_side}" {dash}/>')
+        s.append(f'<rect x="{x}" y="{y}" width="{bw}" height="{bh}" {dash}/>')
+        fill = front
+    else:
+        s.append(f'<polygon points="{pts_top}" fill="{top}"/>')
+        s.append(f'<polygon points="{pts_side}" fill="{side}"/>')
+        s.append(f'<rect x="{x}" y="{y}" width="{bw}" height="{bh}" fill="{front}"/>')
+        fill = '#ffffff'
+    size = 19 if big else (12.5 if len(label) > 15 else 14)
+    s.append(text(x + bw / 2, y + bh / 2 + size * 0.36, label, size, 800 if big else 700, fill, extra=' letter-spacing="0.5"'))
+    return '\n'.join(s)
+
+
+def band(y, h, title, chips, fill, stroke, ink):
+    """a full-width band with a title on the left and chips: (label, dashed)"""
+    s = [f'<rect x="{x0}" y="{y}" width="{content_w}" height="{h}" rx="8" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>',
+         text(x0 + 18, y + h / 2 + 5, title, 15, 800, ink, 'start')]
+    cx = x0 + 300
+    for label, dashed in chips:
+        w = 22 + sum(9.6 if c.isupper() else 7.4 for c in label)
+        style = f'fill="#ffffff" stroke="{stroke}" stroke-width="1.4"' + (' stroke-dasharray="6 4"' if dashed else '')
+        s.append(f'<rect x="{cx}" y="{y + 8}" width="{w}" height="{h - 16}" rx="6" {style}/>')
+        s.append(text(cx + w / 2, y + h / 2 + 5, label, 13.5, 700 if not dashed else 600, ink))
+        cx += w + 14
+    return '\n'.join(s)
+
+
+# ---- above every stack
+svg.append(band(y, 46, 'YOUR APPLICATIONS', [('APACHE SUPERSET: dashboards over Arrow Flight SQL', False),
+                                             ('NOTEBOOKS: Jupyter (groovy-jupyter)', False),
+                                             ('APACHE BURR: AI agents and LLM apps', True)],
+                '#f8fafc', '#64748b', '#334155'))
+y += 58
+# a semantic layer the applications and agents ask, which asks the engines (DESIGN.md section 8)
+svg.append(band(y, 46, 'SEMANTIC LAYER', [('APACHE OSSIE (incubating): one definition of each metric, for BI and AI agents', True)],
+                '#fffbeb', '#d97706', '#92400e'))
+y += 58
+svg.append(band(y, 46, 'ORCHESTRATION', [('APACHE AIRFLOW (Java SDK): schedules whole jobs', False),
+                                         ('APACHE DOLPHINSCHEDULER: Shell tasks', False)],
+                '#e0f2fe', '#0284c7', '#075985'))
+y += 46 + 62
+
+# ---- the stacks
+extra_y = y + 34                  # the optional dashed brick above a column
+top_y = extra_y + bh + gap + 6
+for i, (name, colors, layers, roadmap, note, extra) in enumerate(columns):
+    x = x0 + i * step + (dots_w if i == n - 1 else 0)
+    title_fill = '#64748b' if roadmap else '#1f2937'
+    svg.append(text(x + bw / 2 + d / 2, y + 6, name + (' (roadmap)' if roadmap else ''), 17, 700, title_fill))
+    if note:
+        nw = sum(8.0 if c.isupper() else 6.6 for c in note) + 18
+        svg.append(f'<rect x="{x + bw/2 + d/2 - nw/2}" y="{y + 14}" width="{nw}" height="22" rx="5" fill="#ffffff" '
+                   f'stroke="{colors[0]}" stroke-width="1.2" stroke-dasharray="5 3"/>')
+        svg.append(text(x + bw / 2 + d / 2, y + 30, note, 12, 600, colors[0]))
+    if extra:
+        svg.append(brick(x, extra_y, colors, extra, dashed=True))
+    for j, label in enumerate(layers):
+        by = top_y + j * (bh + gap)
+        if label is None:
+            svg.append(brick(x, by, XOLVE, 'Xolve', big=True))
+        else:
+            svg.append(brick(x, by, colors, label, dashed=roadmap))
+
+xolve_y = top_y + 3 * (bh + gap)
+dots_x = x0 + (n - 1) * step - 32
+for k in range(4):
+    svg.append(f'<circle cx="{dots_x + 18 + k * 22}" cy="{xolve_y + bh / 2}" r="7" fill="#5eead4"/>')
+y = top_y + 5 * (bh + gap) + 14
+
+# ---- under every Xolve brick
+svg.append(f'<rect x="{x0}" y="{y}" width="{content_w}" height="44" rx="8" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>')
+svg.append(text(x0 + 18, y + 27, 'UNDER EVERY XOLVE BRICK', 15, 800, '#0f5f59', 'start'))
+svg.append(text(x0 + 300, y + 27, 'Arrow columns shared with TornadoVM · generated Groovy kernels · GPU or CPU',
+                14, 600, '#0f5f59', 'start'))
+# the C Data export (built) and the native engines that would use it (roadmap), right-aligned
+cx = x0 + content_w - 10
+for label, dashed in [('PEER: VELOX', True), ('PEER: DATAFUSION (Java)', False), ('ARROW C DATA via FFM', False)]:
+    w = sum(9.2 if c.isupper() else 7.2 for c in label) + 20
+    cx -= w
+    style = 'fill="#ffffff" stroke="#0f766e" stroke-width="1.4"' + (' stroke-dasharray="6 4"' if dashed else '')
+    svg.append(f'<rect x="{cx}" y="{y + 8}" width="{w}" height="28" rx="6" {style}/>')
+    svg.append(text(cx + w / 2, y + 27, label, 13, 700 if not dashed else 600, '#0f5f59'))
+    cx -= 10
+y += 56
+# ---- models run inside Xolve's step: analytics and AI in one query (DESIGN.md 5o, 5c)
+svg.append(band(y, 46, 'MODELS IN THE QUERY', [('NEURAL NET compiled into the fused kernel: fraud scoring, same model in every engine', False),
+                                                ('JITNN: k-means on the GPU', False),
+                                                ('JITLLM: LLMs · embeddings · vector search', True)],
+                '#fdf4ff', '#a21caf', '#701a75'))
+y += 58
+svg.append(band(y, 46, 'STORAGE', [('APACHE PARQUET', False), ('APACHE ORC', False), ('APACHE ICEBERG tables', False),
+                                   ('APACHE OPENDAL: S3 · GCS · Azure', False)],
+                '#fafaf9', '#78716c', '#44403c'))
+y += 46 + 44
+
+# ---- legend and wordmark
+lx = x0
+svg.append(f'<rect x="{lx}" y="{y - 14}" width="34" height="20" fill="#0f766e"/>')
+svg.append(text(lx + 44, y + 1, 'built in this repo', 14, 600, '#334155', 'start'))
+svg.append(f'<rect x="{lx + 190}" y="{y - 14}" width="34" height="20" fill="#ffffff" stroke="#0f766e" stroke-width="1.6" stroke-dasharray="6 4"/>')
+svg.append(text(lx + 234, y + 1, 'roadmap', 14, 600, '#334155', 'start'))
+wx = x0 + content_w - 400
+svg.append(f'<g transform="translate({wx},{y + 4})">'
+           f'<circle cx="26" cy="-12" r="22" fill="none" stroke="#0f766e" stroke-width="3"/>'
+           f'<circle cx="26" cy="-12" r="9" fill="#14b8a6"/>'
+           f'<ellipse cx="26" cy="-12" rx="34" ry="12" fill="none" stroke="#0f766e" stroke-width="2" transform="rotate(-30 26 -12)"/>'
+           f'<text x="70" y="0" font-size="44" font-weight="800" fill="#0f3d3a">Xolve</text>'
+           f'<text x="200" y="-6" font-size="15" fill="#475569">a JVM-native composable</text>'
+           f'<text x="200" y="12" font-size="15" fill="#475569">execution engine</text></g>')
+H = y + 40
+
+head = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W:.0f}" height="{H:.0f}" viewBox="0 0 {W:.0f} {H:.0f}" font-family="Helvetica, Arial, sans-serif">',
+        f'<rect width="{W:.0f}" height="{H:.0f}" fill="#ffffff"/>']
+open(out, 'w').write('\n'.join(head + svg + ['</svg>']))
+print('written', out, f'{W:.0f}x{H:.0f}')

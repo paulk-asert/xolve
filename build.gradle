@@ -1,0 +1,197 @@
+plugins {
+    id 'groovy'
+}
+
+group = 'org.apache.xolve'
+version = '0.1.0-SNAPSHOT'
+
+// TornadoVM 8.2.0 comes from Maven Central as ordinary jars: API, runtime and one driver (no SDK,
+// no launcher). -PtornadoDriver=metal|opencl|cuda picks the driver (metal on macOS, else opencl).
+// The SDK route is still there: -PtornadoHome=/path/to/sdk adds runGpuSdk/testGpuSdk.
+def tornadoDriver = providers.gradleProperty('tornadoDriver')
+    .getOrElse(System.getProperty('os.name').toLowerCase().contains('mac') ? 'metal' : 'opencl')
+ext.tornadoDriver = tornadoDriver
+def tornadoHome = providers.gradleProperty('tornadoHome').orElse(providers.environmentVariable('TORNADOVM_HOME'))
+
+configurations {
+    tornadoRuntime
+}
+
+repositories {
+    mavenCentral()
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+dependencies {
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.groovy:groovy-json:$groovyVersion"   // FraudModel weights
+    implementation project(':gpukernel')
+
+    // memory spine and storage format
+    implementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    implementation "org.apache.arrow:arrow-memory-unsafe:$arrowVersion"
+    implementation "org.apache.parquet:parquet-hadoop:$parquetVersion"
+    // parquet-hadoop still needs Configuration and friends on the class path, not a cluster
+    implementation("org.apache.hadoop:hadoop-common:$hadoopVersion") { transitive = false }
+    runtimeOnly("org.apache.hadoop:hadoop-mapreduce-client-core:$hadoopVersion") { transitive = false }
+    runtimeOnly 'com.fasterxml.woodstox:woodstox-core:7.1.1'
+    runtimeOnly 'org.apache.commons:commons-configuration2:2.12.0'
+    runtimeOnly 'commons-collections:commons-collections:3.2.2'
+    runtimeOnly 'org.apache.commons:commons-collections4:4.5.0'   // compression codecs go through Configuration
+    runtimeOnly 'org.apache.hadoop.thirdparty:hadoop-shaded-guava:1.4.0'
+    runtimeOnly 'org.slf4j:slf4j-simple:2.0.17'
+
+    // the API types (FloatArray, TaskGraph...) are all the CPU backend needs; the GPU tasks add
+    // the runtime and a driver
+    compileOnly "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    testImplementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    tornadoRuntime "io.github.beehive-lab:tornado-runtime:$tornadoVersion"
+    tornadoRuntime "io.github.beehive-lab:tornado-drivers-$tornadoDriver:$tornadoVersion"
+
+    // Arrow Java's own C Data importer (JNI-based): an independent consumer to check the FFM export against
+    testImplementation "org.apache.arrow:arrow-c-data:$arrowVersion"
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+// Arrow needs java.nio opened; the jdk21 TornadoVM SDK is built with the FFM API as a preview feature
+def arrowOpens = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED', '--enable-preview']
+
+// a plain C consumer of the Arrow C Data/Stream interfaces, for CDataTest (needs a C compiler: clang or cc)
+def cdataConsumer = layout.buildDirectory.file(org.gradle.internal.os.OperatingSystem.current().macOsX
+        ? 'native/libxolve_cdata_consumer.dylib' : 'native/libxolve_cdata_consumer.so').get().asFile
+tasks.register('cdataConsumer', Exec) {
+    description = 'Compiles the C consumer used to test the FFM Arrow C Data export'
+    inputs.file('src/test/c/xolve_cdata_consumer.c')
+    outputs.file(cdataConsumer)
+    doFirst { cdataConsumer.parentFile.mkdirs() }
+    commandLine 'cc', '-shared', '-fPIC', '-O2', '-o', cdataConsumer.absolutePath, 'src/test/c/xolve_cdata_consumer.c'
+}
+
+// the C Stream export to the C consumer, timed: -Pargs="rows=1000000 files=4"
+tasks.register('cdataBench', JavaExec) {
+    group = 'application'
+    description = 'Times query results handed to a C consumer through the FFM C Stream export'
+    dependsOn 'cdataConsumer'
+    mainClass = 'org.apache.xolve.CDataBench'
+    classpath = sourceSets.test.runtimeClasspath + configurations.compileClasspath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs arrowOpens
+    systemProperty 'xolve.cdata.consumer', cdataConsumer.absolutePath
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs arrowOpens
+    dependsOn 'cdataConsumer'
+    systemProperty 'xolve.cdata.consumer', cdataConsumer.absolutePath
+}
+
+def java21 = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+def runArgs = providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+
+// plain JVM: every kernel runs on the CPU backend
+tasks.register('runCpu', JavaExec) {
+    group = 'application'
+    description = 'Runs the Xolve demo on the CPU backend'
+    mainClass = 'org.apache.xolve.XolveDemo'
+    classpath = sourceSets.main.runtimeClasspath + configurations.compileClasspath
+    javaLauncher = java21
+    jvmArgs arrowOpens
+    args(['cpu'] + runArgs)
+}
+
+// Parquet scan throughput: ColumnReader vs the page decoder, prefetch, parallel columns
+tasks.register('scanBench', JavaExec) {
+    group = 'application'
+    description = 'Benchmarks the Parquet scan configurations'
+    mainClass = 'org.apache.xolve.ScanBench'
+    classpath = sourceSets.main.runtimeClasspath + configurations.compileClasspath
+    javaLauncher = java21
+    jvmArgs arrowOpens
+    args runArgs
+}
+
+// TornadoVM from Maven Central: kernels are JIT-compiled for the driver's devices.
+// -PjvmFlags="-Dxolve.dumpDir=build/kernels -Dxolve.minGpuCost=0 -Dtornado.printKernel=true"
+def jvmExtra = providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])
+
+tasks.register('runGpu', JavaExec) {
+    group = 'application'
+    description = "Runs the Xolve demo with kernels offloaded through TornadoVM ($tornadoDriver)"
+    mainClass = 'org.apache.xolve.XolveDemo'
+    classpath = sourceSets.main.runtimeClasspath + configurations.compileClasspath + configurations.tornadoRuntime
+    javaLauncher = java21
+    jvmArgs(arrowOpens + jvmExtra)
+    args(['gpu'] + runArgs)
+}
+
+// the randomized kernel-vs-reference checks from the unit tests, on the device
+tasks.register('testGpu', JavaExec) {
+    group = 'verification'
+    description = "Checks generated kernels against the reference evaluator on TornadoVM ($tornadoDriver)"
+    mainClass = 'org.apache.xolve.KernelSemanticsTest'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = java21
+    jvmArgs(arrowOpens + jvmExtra)
+    finalizedBy 'testFusionGpu'
+}
+
+tasks.register('testFusionGpu', JavaExec) {
+    group = 'verification'
+    description = "Checks the fused aggregation pipeline on TornadoVM ($tornadoDriver) against the CPU, exactly"
+    mainClass = 'org.apache.xolve.FusionTest'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = java21
+    jvmArgs(arrowOpens + jvmExtra)
+}
+
+// the same through an unpacked TornadoVM SDK and its tornado launcher (adds --printKernel etc.)
+if (tornadoHome.present) {
+    def tornadoExec = { String taskName, String main, Closure<FileCollection> cp, List<String> extra ->
+        tasks.register(taskName, Exec) {
+            group = 'application'
+            description = "$main through the TornadoVM SDK at ${tornadoHome.get()}"
+            dependsOn 'classes', 'testClasses'
+            doFirst {
+                def flags = providers.gradleProperty('tornadoFlags').getOrElse('').tokenize()
+                environment 'JAVA_HOME', java21.get().metadata.installationPath.asFile.path
+                environment 'TORNADOVM_HOME', tornadoHome.get()
+                def jvm = ([arrowOpens[0], arrowOpens[1]] + jvmExtra).join(' ')
+                commandLine(["${tornadoHome.get()}/bin/tornado", *flags, "--jvm=$jvm",
+                             '--classpath', cp().files.join(File.pathSeparator), main, *extra])
+            }
+        }
+    }
+    def noApi = { FileCollection fc -> fc.filter { !it.name.startsWith('tornado-') } }
+    tornadoExec('runGpuSdk', 'org.apache.xolve.XolveDemo', { noApi(sourceSets.main.runtimeClasspath) }, ['gpu'] + runArgs)
+    tornadoExec('testGpuSdk', 'org.apache.xolve.KernelSemanticsTest', { noApi(sourceSets.test.runtimeClasspath) }, [])
+}
+
+// trains the fraud-scoring network of the analytics + AI demo and writes its weights (src/main/resources)
+tasks.register('trainFraudModel', JavaExec) {
+    group = 'application'
+    description = 'Trains FraudModel and writes fraud-mlp.json'
+    mainClass = 'org.apache.xolve.ai.FraudModelTrainer'
+    classpath = sourceSets.main.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([file('src/main/resources/org/apache/xolve/ai/fraud-mlp.json').path])
+}
+
+// analytics + AI: a fraud-scoring network compiled into a Xolve query, against per-row model calls;
+// -Pcpu leaves TornadoVM out. -Pargs="rows=1000000 files=4 runs=5 backends=cpu,gpu"
+tasks.register('fraudDemo', JavaExec) {
+    group = 'application'
+    description = 'Fraud scoring and analytics in one Xolve query, against per-row model calls'
+    mainClass = 'org.apache.xolve.ai.FraudDemo'
+    classpath = sourceSets.main.runtimeClasspath + configurations.compileClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
+    javaLauncher = java21
+    jvmArgs(arrowOpens + jvmExtra)
+    args runArgs
+}

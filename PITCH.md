@@ -1,0 +1,117 @@
+# Xolve: the pitch
+
+*For other Apache projects. [EXAMPLES.md](EXAMPLES.md) shows each feature in a runnable example;
+the design and measurements behind each claim are in [DESIGN.md](DESIGN.md); how to run everything
+is in the [README](README.md).*
+
+## The pitch
+
+**Xolve is a shared execution layer for the ASF's JVM data projects. It is to the JVM roughly
+what Velox is to C++, without leaving the JVM.**
+
+Spark, Flink, Beam, Wayang, the Calcite-based engines and many more each rebuild the same inner
+layer: decoding Parquet, evaluating expressions over batches, filtering, projecting and
+aggregating. Each project carries that work, and many of these hot paths still go a row at a
+time. Velox's answer was to build it once in C++ and plug it in everywhere. Xolve does the same
+in Groovy and Java on Arrow, with GPU offload through TornadoVM. Your project keeps its planner,
+its API and its users; Xolve sits underneath and does the numeric work.
+
+![Xolve under Spark, Flink, Beam, Wayang, its own SQL front end, Groovy and Python, with models in the query](docs/img/xolve-overview.svg)
+
+## Why not just use the projects directly?
+
+Xolve doesn't replace any project; it sits under them. So the real question for each project
+is: what's the alternative for its execution core?
+
+**1. Keep your own evaluator.** That is what we measured against, on 4M rows on one laptop:
+
+| Path | Without Xolve | With Xolve |
+|---|---|---|
+| Beam SQL | 4.5–28 s | 111 ms (Direct runner) |
+| Wayang Java platform | 1,087 ms | 82 ms |
+| Iceberg scan + query | 1,025 ms | 64 ms (16 ms with partition pruning) |
+| Parquet scan | | 6–8× faster (decodes pages straight into Arrow) |
+| Into Python over Arrow Flight | | 3.6M rows in 77 ms |
+
+The baselines are mostly the projects' generic paths, so this is room left on the table, not a
+criticism of the projects.
+
+**2. Adopt a native engine** (Velox through Gluten, or DataFusion through JNI). That's a fair
+choice, but it brings costs:
+
+- a C++ or Rust toolchain and a per-platform native build matrix;
+- a JNI boundary, plus conversions between rows and columns;
+- debugging across two languages;
+- for Velox, governance outside the ASF.
+
+Xolve is plain jars: you debug it in your IDE, profile it with the JVM's tools, and it runs
+wherever the JVM runs. On the GPU, the kernels are generated Groovy compiled by TornadoVM, not
+CUDA C++.
+
+**3. Each project builds its own vectorized engine.** That repeats the duplication Velox exists
+to end. A shared layer means a Parquet decoding improvement or a new GPU backend reaches every
+project at once.
+
+**Analytics and AI in one step.** A trained fraud-scoring network compiles into the same fused
+kernel as the filter, the features and the GROUP BY, and the same model runs under the Groovy DSL,
+Xolve SQL, Spark and DataFusion, each checked against that engine alone. For 4M transactions on
+one laptop GPU: 85 ms, against 301 ms for Python doing it with numpy and 1.7 s for calling the
+model per row in the JVM. Flink SQL with the model's step in Xolve: 2.4× faster than Flink alone.
+Beam with `XolveRead`: 17–120× faster than Beam SQL alone, depending on the runner. And because the analytics sit next to the model, the same query shows
+where the model is wrong: in one region it expects 11,600 frauds and the labels show 16,800.
+
+**Correctness is designed in, not assumed.** When Xolve can't run something exactly (strings,
+some null semantics, a type it doesn't support), it refuses and the host engine runs it instead.
+It doesn't return an approximate answer. Every integration is tested against the host engine
+running alone. That testing caught real bugs: buffer reuse breaking consumers that hold on to
+earlier batches, and NaN and -0.0 ordering in DataFusion pushdown.
+
+## What it means for each project (all built and tested in the prototype)
+
+- **Beam:** `XolveRead` and a Beam SQL table provider. The same pipeline runs on the Direct,
+  Flink and Spark runners.
+- **Flink:** a planner rule hands supported steps of a query to Xolve.
+- **Spark:** an optimizer rule, and a backend for Gluten.
+- **Wayang:** a Xolve platform that Wayang's cost-based optimizer can pick.
+- **Calcite:** a front end where Calcite does parsing and typing and Xolve executes.
+- **Iceberg:** Xolve executes over Iceberg tables, with partition pruning and time travel.
+- **Arrow:** a pure-Java (FFM) Arrow C Data exporter, Flight into Python (pyarrow, pandas,
+  Hamilton), and Arrow Flight SQL, so ADBC and other SQL tools can query Xolve.
+- **Superset:** a dashboard over Xolve through Flight SQL, ADBC and a small SQLAlchemy dialect. Its
+  charts are the fraud model's analytics, and each Superset query is one Xolve plan
+  ([screenshot](docs/img/superset-fraud-dashboard.png)).
+- **Airflow:** Xolve jobs as tasks in Airflow's new Java SDK.
+- **DataFusion:** a peer, not a rival. DataFusion's SQL runs over Xolve tables, with filter
+  pushdown.
+- **Groovy:** a DSL that compiles to fused kernels.
+
+## Where it stands
+
+Say this up front; ASF reviewers will find it anyway.
+
+- **It's a prototype:** single node, and numeric columns only (int, float, double). There are no
+  joins, and string support is limited.
+- **It doesn't win everywhere on CPU.** DataFusion alone is faster on plain scans (10 ms vs
+  22–29 ms, with Xolve's scan split into parallel partitions). Through Gluten, Spark plus Xolve was slower
+  than Spark alone (376 ms vs 257 ms) because rows cross back and forth.
+- **The GPU wins only on arithmetic-heavy work, and depend on batch size.** On a query with heavy
+  math, DataFusion over Xolve was 2× faster than DataFusion alone, but only with 1M-row batches.
+- **Precision:** the GPU computes in float, so sums differ from double results around the 1e-6
+  relative level.
+- **One machine:** all numbers come from one Apple laptop (Metal). We haven't measured CUDA or a
+  cluster.
+
+Across every integration, the lesson was the same: **performance is decided by how many rows
+cross between engines.** Xolve pays off when it runs a whole fused stage and hands back results,
+and it pays least when it only scans.
+
+## The ask
+
+1. **Tell us where your execution core hurts.** We want a slow path in your project to wire Xolve
+   under, and we'll measure it with you.
+2. **Help define the operator contract:** Arrow in and out, refuse rather than approximate, and a
+   cost model the host can query. The integration code should end up in your project, not ours.
+3. **Bring contributors** for faster parallel scans, joins, strings, CUDA backends and ORC.
+
+*Velox showed that engines shouldn't each rebuild execution; Xolve offers that for the ASF's JVM
+projects, in the language you already ship, under ASF governance.*

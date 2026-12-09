@@ -1,0 +1,209 @@
+package org.apache.xolve.sql
+
+import groovy.transform.CompileStatic
+import groovy.transform.TupleConstructor
+import org.apache.calcite.rel.type.RelDataType
+import org.apache.calcite.rex.RexBuilder
+import org.apache.calcite.rex.RexCall
+import org.apache.calcite.rex.RexInputRef
+import org.apache.calcite.rex.RexLiteral
+import org.apache.calcite.rex.RexNode
+import org.apache.calcite.rex.RexUtil
+import org.apache.calcite.sql.SqlKind
+import org.apache.calcite.sql.type.SqlTypeName
+import org.apache.xolve.expr.*
+
+/**
+ * Calcite's scalar expressions (RexNode) to Xolve's IR, typed as Calcite types them:
+ * <ul>
+ *   <li>REAL is float, DOUBLE and FLOAT are double (as in Calcite), INTEGER is int, BOOLEAN a predicate</li>
+ *   <li>each call is computed in its Calcite result type: operands get explicit casts, and literals
+ *   (DECIMAL ones included) become literals of that type</li>
+ *   <li>comparisons are exact for INTEGER with INTEGER, else in the wider of float and double; a
+ *   DECIMAL or DOUBLE operand makes it double, so {@code price > 20.1} compares exactly</li>
+ *   <li>division of floating point values is IEEE (x / 0 is Infinity or NaN), as Calcite computes it</li>
+ * </ul>
+ * Refused, with the reason: arithmetic typed INTEGER, BIGINT or DECIMAL (Xolve computes in
+ * floating point), casts to integers from floating point, strings beyond a bare column, and
+ * operators with no kernel equivalent.
+ */
+@CompileStatic
+class RexToXolve {
+    static class Refused extends RuntimeException {
+        Refused(String message) { super(message) }
+    }
+
+    /** an expression and the type it computes in: int, float, double, bool, decimal (literals only) or string */
+    @TupleConstructor
+    static class Typed {
+        Expr expr
+        String type
+    }
+
+    static final Map<String, String> FUNCTIONS = [SQRT: 'sqrt', ABS: 'abs', EXP: 'exp', LN: 'ln', POWER: 'pow',
+                                                 FLOOR: 'floor', CEIL: 'ceil', CEILING: 'ceil', SIN: 'sin', COS: 'cos',
+                                                 TAN: 'tan', ASIN: 'asin', ACOS: 'acos', ATAN: 'atan', SIGN: 'sign',
+                                                 TANH: 'tanh', GREATEST: 'greatest', LEAST: 'least']
+
+    private final List<String> names
+    private final RexBuilder rexBuilder
+
+    /** @param names the Xolve column name of each input field, by position */
+    RexToXolve(List<String> names, RexBuilder rexBuilder) {
+        this.names = names
+        this.rexBuilder = rexBuilder
+    }
+
+    static String kernelType(RelDataType t) {
+        switch (t.sqlTypeName) {
+            case SqlTypeName.INTEGER:
+            case SqlTypeName.SMALLINT:
+            case SqlTypeName.TINYINT: return 'int'
+            case SqlTypeName.REAL: return 'float'
+            case SqlTypeName.FLOAT:
+            case SqlTypeName.DOUBLE: return 'double'
+            case SqlTypeName.DECIMAL: return 'decimal'
+            case SqlTypeName.BIGINT: return 'bigint'
+            case SqlTypeName.BOOLEAN: return 'bool'
+            case SqlTypeName.CHAR:
+            case SqlTypeName.VARCHAR: return 'string'
+            case SqlTypeName.NULL: return 'null'
+            default: return t.sqlTypeName.name().toLowerCase()
+        }
+    }
+
+    Typed translate(RexNode node) {
+        switch (node) {
+            case RexInputRef:
+                def ref = (RexInputRef) node
+                return new Typed(new Col(names[ref.index]), kernelType(ref.type))
+            case RexLiteral: return literal((RexLiteral) node)
+            case RexCall: return call((RexCall) node)
+        }
+        throw new Refused("${node.class.simpleName} $node")
+    }
+
+    /** a predicate (filter, CASE condition): BOOLEAN-typed */
+    Expr predicate(RexNode node) {
+        def t = translate(node)
+        if (t.type != 'bool') throw new Refused("$node is not a predicate")
+        t.expr
+    }
+
+    private Typed literal(RexLiteral l) {
+        String type = kernelType(l.type)
+        if (l.null) return new Typed(type == 'bool' ? (Expr) new PredLit(null) : new Lit(null, numeric(type) ? type : 'float'), type)
+        switch (type) {
+            case 'bool': return new Typed(new PredLit(l.getValueAs(Boolean)), 'bool')
+            case 'int': return new Typed(new Lit(l.getValueAs(Integer), 'int'), 'int')
+            case 'bigint':
+                long v = l.getValueAs(Long)
+                if (v < Integer.MIN_VALUE || v > Integer.MAX_VALUE) throw new Refused("BIGINT literal $v")
+                return new Typed(new Lit((int) v, 'int'), 'int')
+            case 'float': return new Typed(new Lit(l.getValueAs(Float), 'float'), 'float')
+            case 'double': return new Typed(new Lit(l.getValueAs(Double), 'double'), 'double')
+            // the exact value is kept until the context says which type it is used in
+            case 'decimal': return new Typed(new Lit(l.getValueAs(BigDecimal), 'double'), 'decimal')
+        }
+        throw new Refused("literal $l of type ${l.type}")
+    }
+
+    private Typed call(RexCall c) {
+        SqlKind kind = c.kind
+        String type = kernelType(c.type)
+        switch (kind) {
+            case SqlKind.SEARCH: return translate(RexUtil.expandSearch(rexBuilder, null, c))
+            case SqlKind.PLUS: return arith('+', c, type)
+            case SqlKind.MINUS: return arith('-', c, type)
+            case SqlKind.TIMES: return arith('*', c, type)
+            case SqlKind.DIVIDE: return arith('/ieee', c, type)
+            case SqlKind.MINUS_PREFIX:
+                approximate(type, c)
+                return new Typed(new Arith('-', new Lit(0, type), as(translate(c.operands[0]), type, c)), type)
+            case SqlKind.PLUS_PREFIX: return translate(c.operands[0])
+            case SqlKind.GREATER_THAN: return cmp('>', c)
+            case SqlKind.GREATER_THAN_OR_EQUAL: return cmp('>=', c)
+            case SqlKind.LESS_THAN: return cmp('<', c)
+            case SqlKind.LESS_THAN_OR_EQUAL: return cmp('<=', c)
+            case SqlKind.EQUALS: return cmp('==', c)
+            case SqlKind.NOT_EQUALS: return cmp('!=', c)
+            case SqlKind.AND:
+            case SqlKind.OR:
+                String op = kind == SqlKind.AND ? 'and' : 'or'
+                Expr e = predicate(c.operands[0])
+                for (int i = 1; i < c.operands.size(); i++) e = new Logic(op, e, predicate(c.operands[i]))
+                return new Typed(e, 'bool')
+            case SqlKind.NOT: return new Typed(new Not(predicate(c.operands[0])), 'bool')
+            case SqlKind.IS_NULL:
+            case SqlKind.IS_NOT_NULL:
+                def operand = translate(c.operands[0])
+                // kernels read numeric columns only (a string column's validity isn't device memory yet)
+                if (operand.type == 'string') throw new Refused("IS NULL on a string column: $c")
+                return new Typed(new IsNull(operand.expr, kind == SqlKind.IS_NOT_NULL), 'bool')
+            case SqlKind.CAST: return cast(c, type)
+            case SqlKind.CASE: return caseWhen(c, type)
+        }
+        String function = FUNCTIONS[c.operator.name.toUpperCase()]
+        if (function != null) {
+            approximate(type, c)
+            return new Typed(new Call(function, c.operands.collect { as(translate(it), type, c) }, type), type)
+        }
+        throw new Refused("${c.operator.name} ($kind) has no Xolve kernel equivalent")
+    }
+
+    private Typed arith(String op, RexCall c, String type) {
+        approximate(type, c)
+        new Typed(new Arith(op, as(translate(c.operands[0]), type, c), as(translate(c.operands[1]), type, c)), type)
+    }
+
+    private Typed cmp(String op, RexCall c) {
+        def l = translate(c.operands[0]), r = translate(c.operands[1])
+        [l, r].each { Typed t -> if (t.type == 'string') throw new Refused("string comparison $c") }
+        String type = l.type == 'int' && r.type == 'int' ? 'int'
+                : [l.type, r.type].any { it in ['double', 'decimal', 'bigint'] } ? 'double' : 'float'
+        new Typed(new Cmp(op, as(l, type, c), as(r, type, c)), 'bool')
+    }
+
+    private Typed cast(RexCall c, String type) {
+        def operand = translate(c.operands[0])
+        if (operand.type == type) return operand
+        if (type == 'int' && operand.type != 'int') throw new Refused("CAST to an integer from ${operand.type}: $c")
+        if (!(type in ['float', 'double', 'int'])) throw new Refused("CAST to ${c.type}: $c")
+        new Typed(as(operand, type, c), type)
+    }
+
+    private Typed caseWhen(RexCall c, String type) {
+        List<Expr> conditions = [], values = []
+        int n = c.operands.size()
+        for (int i = 0; i + 1 < n; i += 2) {
+            conditions << predicate(c.operands[i])
+            values << value(translate(c.operands[i + 1]), type, c)
+        }
+        Expr otherwise = n % 2 == 1 ? value(translate(c.operands[n - 1]), type, c) : null
+        new Typed(new Case(conditions, values, otherwise), type)
+    }
+
+    private Expr value(Typed t, String type, RexCall c) {
+        type == 'bool' ? t.expr : as(t, type, c)
+    }
+
+    private static void approximate(String type, RexCall c) {
+        if (type in ['int', 'bigint']) throw new Refused("integer arithmetic (${c.type}): Xolve's kernels compute in floating point: $c")
+        if (type == 'decimal') throw new Refused("DECIMAL arithmetic: $c")
+        if (!numeric(type)) throw new Refused("$type arithmetic: $c")
+    }
+
+    private static boolean numeric(String type) { type in ['int', 'float', 'double'] }
+
+    /** t computed in (or converted to) type */
+    private static Expr as(Typed t, String type, RexCall where) {
+        if (t.type == 'string' || t.type == 'bool') throw new Refused("${t.type} operand in $where")
+        if (t.expr instanceof Lit) {
+            def l = (Lit) t.expr
+            return new Lit(l.value, type)
+        }
+        if (t.type == type) return t.expr
+        if (t.type == 'decimal') throw new Refused("DECIMAL operand in $where")
+        new Cast(t.expr, type)
+    }
+}

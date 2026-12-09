@@ -1,0 +1,13 @@
+plugins { id 'groovy' }
+
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+dependencies {
+    implementation rootProject
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    // jitLLM: pure-Java LLM inference on TornadoVM (Beehive Lab, Apache-2.0). Running it needs a GGUF
+    // model and the TornadoVM runtime; compiling against it does not.
+    implementation 'io.github.beehive-lab:jitllm:3.1.0-jdk21'
+}

@@ -1,0 +1,65 @@
+plugins {
+    id 'groovy'
+}
+
+// Apache DataFusion Java as a peer engine: DataFusion's SQL over Xolve tables (Xolve scans and runs
+// what it can, fused; DataFusion does joins, strings and the rest), all in one JVM
+def datafusionVersion = '56.0.0'     // DataFusion 56; bundles native libraries (JNI) for Linux and macOS
+
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+// datafusion-java is built with Arrow 19; keep every Arrow artifact on Xolve's 20 (c-data and memory too)
+configurations.configureEach {
+    resolutionStrategy.eachDependency { if (it.requested.group == 'org.apache.arrow') it.useVersion arrowVersion }
+}
+
+dependencies {
+    implementation rootProject
+    implementation project(':xolve-sql')
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    implementation "org.apache.parquet:parquet-hadoop:$parquetVersion"
+    compileOnly("org.apache.hadoop:hadoop-common:$hadoopVersion") { transitive = false }
+    implementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    implementation "org.apache.datafusion:datafusion-java:$datafusionVersion"
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED', '--enable-preview',
+                '-Darrow.allocation.manager.type=Unsafe']
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+}
+
+configurations { tornadoRuntime }
+dependencies {
+    tornadoRuntime "io.github.beehive-lab:tornado-runtime:$tornadoVersion"
+    tornadoRuntime "io.github.beehive-lab:tornado-drivers-${rootProject.ext.tornadoDriver}:$tornadoVersion"
+}
+
+// DataFusion alone against DataFusion over Xolve tables; -Pcpu leaves TornadoVM out
+tasks.register('datafusionDemo', JavaExec) {
+    group = 'application'
+    description = 'DataFusion alone against DataFusion over Xolve tables'
+    mainClass = 'org.apache.xolve.datafusion.DataFusionDemo'
+    classpath = sourceSets.test.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}
+
+// where the time goes when DataFusion reads a Xolve scan
+tasks.register('scanProfile', JavaExec) {
+    group = 'application'
+    mainClass = 'org.apache.xolve.datafusion.ScanProfile'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}

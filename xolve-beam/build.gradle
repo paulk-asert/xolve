@@ -1,0 +1,81 @@
+plugins {
+    id 'groovy'
+}
+
+// Xolve under Apache Beam: Beam pipelines on any runner, with SQL pushed into Xolve
+def beamVersion = '2.78.0'
+
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+dependencies {
+    implementation rootProject
+    implementation project(':xolve-sql')
+    // parquet-hadoop's API types mention Hadoop's Configuration
+    compileOnly("org.apache.hadoop:hadoop-common:$hadoopVersion") { transitive = false }
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    implementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    implementation "org.apache.beam:beam-sdks-java-core:$beamVersion"
+    implementation "org.apache.beam:beam-sdks-java-extensions-sql:$beamVersion"
+    runtimeOnly "org.apache.beam:beam-runners-direct-java:$beamVersion"
+    // Beam's Flink runner (Flink 2.2), run as an embedded local cluster: --runner=FlinkRunner --flinkMaster=[local]
+    testRuntimeOnly "org.apache.beam:beam-runners-flink-2.2:$beamVersion"
+    // Beam's Spark runner (Spark 4.0, Scala 2.13), with Spark itself, local[4]: --runner=SparkRunner
+    testRuntimeOnly "org.apache.beam:beam-runners-spark-4:$beamVersion"
+    testRuntimeOnly "org.apache.spark:spark-core_2.13:4.0.2"
+    testRuntimeOnly "org.apache.spark:spark-streaming_2.13:4.0.2"
+    // Spark logs in through Hadoop's UserGroupInformation; Xolve itself carries only a minimal Hadoop
+    testRuntimeOnly("org.apache.hadoop:hadoop-auth:$hadoopVersion") { transitive = false }
+
+    // Beam's own Parquet table for Beam SQL: the independent oracle (Beam reads and computes everything)
+    testRuntimeOnly "org.apache.beam:beam-sdks-java-io-parquet:$beamVersion"
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+// Arrow, TornadoVM (FFM preview) and what Flink 2 needs opened on JDK 17+
+// Spark 4.0 asks for org.lz4:lz4-java 1.8.0, Flink 2.2 for its successor at.yawk.lz4:lz4-java
+// 1.10.3: the same net.jpountz classes, so take the newer
+configurations.configureEach {
+    resolutionStrategy.capabilitiesResolution.withCapability('org.lz4:lz4-java') { selectHighestVersion() }
+}
+
+def jvmFlags = ['java.nio', 'java.lang', 'java.lang.invoke', 'java.lang.reflect', 'java.io', 'java.net', 'java.util',
+                'java.util.concurrent', 'java.util.concurrent.atomic', 'java.text', 'java.time', 'sun.nio.ch', 'sun.nio.cs',
+                'sun.security.action', 'sun.util.calendar'].collect { "--add-opens=java.base/$it=ALL-UNNAMED".toString() } +
+        ['--enable-native-access=ALL-UNNAMED', '--enable-preview']
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+}
+
+configurations { tornadoRuntime }
+dependencies {
+    tornadoRuntime "io.github.beehive-lab:tornado-runtime:$tornadoVersion"
+    tornadoRuntime "io.github.beehive-lab:tornado-drivers-${rootProject.ext.tornadoDriver}:$tornadoVersion"
+}
+
+// one query four ways on Beam's Direct runner; -Pcpu leaves TornadoVM out
+tasks.register('beamDemo', JavaExec) {
+    group = 'application'
+    description = 'Beam SQL alone vs Beam SQL over Xolve tables vs XolveRead vs Xolve SQL directly'
+    mainClass = 'org.apache.xolve.beam.BeamDemo'
+    classpath = sourceSets.test.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}
+
+// the analytics + AI demo in Beam: Beam SQL alone vs XolveRead, on the Direct, Flink and Spark runners
+tasks.register('beamFraudDemo', JavaExec) {
+    group = 'application'
+    description = 'Fraud scoring in Beam: Beam SQL alone vs XolveRead, per runner'
+    mainClass = 'org.apache.xolve.beam.BeamFraudDemo'
+    classpath = sourceSets.test.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}

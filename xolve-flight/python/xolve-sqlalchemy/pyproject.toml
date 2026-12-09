@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xolve-sqlalchemy"
+version = "0.1.0"
+description = "SQLAlchemy dialect (and Apache Superset engine spec) for Xolve over Arrow Flight SQL, through ADBC"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+dependencies = ["adbc-driver-flightsql>=1.4", "adbc-driver-manager>=1.4", "pyarrow>=14", "sqlalchemy>=1.4,<3"]
+
+[project.entry-points."sqlalchemy.dialects"]
+xolve = "xolve_sqlalchemy.dialect:XolveDialect"
+
+[project.entry-points."superset.db_engine_specs"]
+xolve = "xolve_sqlalchemy.superset:XolveEngineSpec"
+
+[tool.setuptools]
+packages = ["xolve_sqlalchemy"]

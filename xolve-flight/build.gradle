@@ -1,0 +1,118 @@
+plugins {
+    id 'groovy'
+}
+
+// Xolve as an Arrow Flight service: SQL in, Arrow record batches out, for Python (pyarrow, Apache
+// Hamilton) or any other Flight client
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+dependencies {
+    implementation rootProject
+    implementation project(':xolve-sql')
+    // parquet-hadoop's API types mention Hadoop's Configuration
+    compileOnly("org.apache.hadoop:hadoop-common:$hadoopVersion") { transitive = false }
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    implementation "org.apache.arrow:flight-core:$arrowVersion"
+    implementation "org.apache.arrow:flight-sql:$arrowVersion"   // Arrow Flight SQL: for SQL tools (Superset through ADBC, JDBC, DBeaver)
+    implementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+
+    testImplementation "org.apache.groovy:groovy-json:$groovyVersion"   // SupersetDemo
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED', '--enable-preview',
+                '-Darrow.allocation.manager.type=Unsafe']   // Flight also brings the Netty allocator
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+}
+
+configurations { tornadoRuntime }
+dependencies {
+    tornadoRuntime "io.github.beehive-lab:tornado-runtime:$tornadoVersion"
+    tornadoRuntime "io.github.beehive-lab:tornado-drivers-${rootProject.ext.tornadoDriver}:$tornadoVersion"
+}
+
+// the Python side: pyarrow, pandas and Apache Hamilton in a venv, made with uv
+def venvPython = layout.buildDirectory.file('python-venv/bin/python').get().asFile
+tasks.register('pythonEnv', Exec) {
+    group = 'application'
+    description = 'Creates build/python-venv with pyarrow, pandas and Apache Hamilton (needs uv)'
+    onlyIf { !venvPython.exists() }
+    commandLine 'sh', '-c', "uv venv --python 3.13 build/python-venv && " +
+            "uv pip install --python build/python-venv/bin/python pyarrow==26.0.1 pandas==3.1.2 apache-hamilton==1.90.0"
+}
+
+// the Flight service on its own: -Pargs="8815 sales=/path/to/sales backend=auto"
+tasks.register('flightServer', JavaExec) {
+    group = 'application'
+    description = 'Runs the Xolve Arrow Flight service'
+    mainClass = 'org.apache.xolve.flight.XolveFlightServer'
+    classpath = sourceSets.main.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse(['8815'])
+}
+
+// the Flight service, the Hamilton dataflow from Python, and the check against pyarrow + pandas
+tasks.register('pythonDemo', JavaExec) {
+    group = 'application'
+    description = 'Runs the Python side (Hamilton, pyarrow) against the Xolve Flight service'
+    dependsOn 'pythonEnv'
+    mainClass = 'org.apache.xolve.flight.PythonDemo'
+    classpath = sourceSets.test.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])
+    args([venvPython.absolutePath] + providers.gradleProperty('args').map { it.tokenize() }.getOrElse([]))
+}
+
+// the analytics + AI demo from Python: Python alone, Xolve exporting to Python, Xolve alone
+tasks.register('fraudPythonDemo', JavaExec) {
+    group = 'application'
+    description = 'Fraud scoring from Python against the Xolve Flight service'
+    dependsOn 'pythonEnv'
+    mainClass = 'org.apache.xolve.flight.FraudPythonDemo'
+    classpath = sourceSets.test.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])
+    args([venvPython.absolutePath] + providers.gradleProperty('args').map { it.tokenize() }.getOrElse([]))
+}
+
+// the Flight SQL service checked from Python: ADBC, and SQLAlchemy through the xolve dialect
+tasks.register('flightSqlPythonCheck', JavaExec) {
+    group = 'verification'
+    description = 'Xolve over Arrow Flight SQL from Python (ADBC, SQLAlchemy) against pandas'
+    dependsOn 'pythonEnv'
+    mainClass = 'org.apache.xolve.flight.FlightSqlPythonCheck'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags
+    args([venvPython.absolutePath] + providers.gradleProperty('args').map { it.tokenize() }.getOrElse([]))
+}
+
+// the Flight SQL service on its own: -Pargs="host=0.0.0.0 port=32010 tx=/path/to/transactions backend=cpu"
+tasks.register('flightSqlServer', JavaExec) {
+    group = 'application'
+    description = 'Runs the Xolve Arrow Flight SQL service'
+    mainClass = 'org.apache.xolve.flight.XolveFlightSqlServer'
+    classpath = sourceSets.main.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}
+
+// an Apache Superset dashboard over Xolve (Superset in Docker, the Flight SQL service running): see DESIGN.md
+tasks.register('supersetDemo', JavaExec) {
+    group = 'application'
+    description = 'Defines and checks a Superset dashboard over Xolve through Arrow Flight SQL'
+    mainClass = 'org.apache.xolve.flight.SupersetDemo'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}

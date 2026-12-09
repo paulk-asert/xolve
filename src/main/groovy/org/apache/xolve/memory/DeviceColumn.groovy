@@ -1,0 +1,175 @@
+package org.apache.xolve.memory
+
+import groovy.transform.CompileStatic
+import org.apache.arrow.memory.ArrowBuf
+import org.apache.arrow.memory.BufferAllocator
+import org.apache.arrow.vector.FieldVector
+import org.apache.arrow.vector.Float4Vector
+import org.apache.arrow.vector.Float8Vector
+import org.apache.arrow.vector.IntVector
+import org.apache.arrow.vector.ipc.message.ArrowFieldNode
+import org.apache.arrow.vector.types.FloatingPointPrecision
+import org.apache.arrow.vector.types.pojo.ArrowType
+import org.apache.arrow.vector.types.pojo.Field
+import org.apache.arrow.vector.types.pojo.FieldType
+import uk.ac.manchester.tornado.api.types.arrays.ByteArray
+import uk.ac.manchester.tornado.api.types.arrays.DoubleArray
+import uk.ac.manchester.tornado.api.types.arrays.FloatArray
+import uk.ac.manchester.tornado.api.types.arrays.IntArray
+import uk.ac.manchester.tornado.api.types.arrays.TornadoNativeArray
+
+import java.lang.foreign.MemorySegment
+
+/**
+ * A fixed-width Arrow column whose buffers are, at the same time, TornadoVM native arrays.
+ * <p>
+ * TornadoVM's {@code FloatArray}/{@code IntArray}/{@code ByteArray} expect a small header
+ * ({@link TornadoNativeArray#ARRAY_HEADER} bytes, normally 16) directly in front of the data.
+ * Arrow vectors don't have one, so we allocate each buffer {@code HEADER} bytes larger, give
+ * Arrow a slice that starts after the header, and wrap the whole allocation with
+ * {@code fromSegmentShallow}. The result: one piece of off-heap memory, two views, no copies.
+ * <pre>
+ *   [ tornado header | v0 v1 v2 ... v(capacity-1) ]   one ArrowBuf from the allocator
+ *                    ^ Arrow's data buffer starts here
+ *   ^ FloatArray.fromSegmentShallow starts here
+ * </pre>
+ * The same is done for the validity bitmap, which kernels read and write as a ByteArray.
+ */
+@CompileStatic
+class DeviceColumn implements AutoCloseable {
+    static final long HEADER = TornadoNativeArray.ARRAY_HEADER
+
+    final Field field
+    final int capacity
+    final FieldVector vector
+    /** FloatArray, DoubleArray or IntArray over the vector's data buffer */
+    final TornadoNativeArray values
+    /** ByteArray over the vector's validity bitmap (LSB-first, 1 = valid, as in Arrow) */
+    final ByteArray validity
+
+    private final ArrowBuf dataAlloc
+    private final ArrowBuf validityAlloc
+
+    static boolean supports(ArrowType type) {
+        isFloat4(type) || isFloat8(type) || isInt32(type)
+    }
+
+    static boolean isFloat8(ArrowType type) {
+        type instanceof ArrowType.FloatingPoint && ((ArrowType.FloatingPoint) type).precision == FloatingPointPrecision.DOUBLE
+    }
+
+    /** the kernel's type for a column of this Arrow type */
+    static String kernelType(ArrowType type) {
+        isFloat4(type) ? 'float' : isFloat8(type) ? 'double' : 'int'
+    }
+
+    static Field float8(String name, boolean nullable = true) {
+        new Field(name, new FieldType(nullable, new ArrowType.FloatingPoint(FloatingPointPrecision.DOUBLE), null), null)
+    }
+
+    static Field ofKernelType(String name, String type, boolean nullable = true) {
+        type == 'double' ? float8(name, nullable) : type == 'int' ? int32(name, nullable) : float4(name, nullable)
+    }
+
+    static boolean isFloat4(ArrowType type) {
+        type instanceof ArrowType.FloatingPoint && ((ArrowType.FloatingPoint) type).precision == FloatingPointPrecision.SINGLE
+    }
+
+    static boolean isInt32(ArrowType type) {
+        type instanceof ArrowType.Int && ((ArrowType.Int) type).bitWidth == 32 && ((ArrowType.Int) type).getIsSigned()
+    }
+
+    static Field float4(String name, boolean nullable = true) {
+        new Field(name, new FieldType(nullable, new ArrowType.FloatingPoint(FloatingPointPrecision.SINGLE), null), null)
+    }
+
+    static Field int32(String name, boolean nullable = true) {
+        new Field(name, new FieldType(nullable, new ArrowType.Int(32, true), null), null)
+    }
+
+    DeviceColumn(BufferAllocator allocator, Field field, int capacity) {
+        if (!supports(field.type)) throw new IllegalArgumentException("Not a device-capable type: $field")
+        if (capacity % 8 != 0) throw new IllegalArgumentException('capacity must be a multiple of 8')
+        this.field = field
+        this.capacity = capacity
+        long dataBytes = capacity * (isFloat8(field.type) ? 8L : 4L)
+        long bitmapBytes = capacity.intdiv(8) as long
+        dataAlloc = allocator.buffer(HEADER + dataBytes)
+        validityAlloc = allocator.buffer(HEADER + bitmapBytes)
+        dataAlloc.setZero(0, dataAlloc.capacity())
+        validityAlloc.setZero(0, validityAlloc.capacity())
+
+        vector = field.createVector(allocator)
+        // A null count strictly between 0 and the length makes Arrow adopt our validity buffer
+        // instead of allocating a fresh all-valid/all-null one (BitVectorHelper.loadValidityBuffer).
+        vector.loadFieldBuffers(new ArrowFieldNode(capacity, 1),
+                [validityAlloc.slice(HEADER, bitmapBytes), dataAlloc.slice(HEADER, dataBytes)])
+        vector.valueCount = 0
+
+        // exact sizes: the allocator may round capacity() up, and TornadoVM derives the length from it
+        def dataSeg = MemorySegment.ofAddress(dataAlloc.memoryAddress()).reinterpret(HEADER + dataBytes)
+        values = isFloat4(field.type) ? FloatArray.fromSegmentShallow(dataSeg)
+                : isFloat8(field.type) ? DoubleArray.fromSegmentShallow(dataSeg) : IntArray.fromSegmentShallow(dataSeg)
+        validity = ByteArray.fromSegmentShallow(MemorySegment.ofAddress(validityAlloc.memoryAddress()).reinterpret(HEADER + bitmapBytes))
+        assert vector.dataBuffer.memoryAddress() == dataAlloc.memoryAddress() + HEADER
+        assert vector.validityBuffer.memoryAddress() == validityAlloc.memoryAddress() + HEADER
+    }
+
+    String getName() { field.name }
+
+    boolean isFloat() { isFloat4(field.type) }
+
+    boolean isDouble() { isFloat8(field.type) }
+
+    /** 'float', 'double' or 'int' */
+    String getKernelType() { kernelType(field.type) }
+
+    FloatArray getFloats() { (FloatArray) values }
+
+    IntArray getInts() { (IntArray) values }
+
+    void setValueCount(int n) {
+        if (n > capacity) throw new IllegalArgumentException("$n > capacity $capacity")
+        vector.valueCount = n
+    }
+
+    int getValueCount() { vector.valueCount }
+
+    /** Typed writes straight into the shared memory, used by scans that decode into the column. */
+    void setFloat(int i, float v) { ((Float4Vector) vector).set(i, v) }
+
+    void setInt(int i, int v) { ((IntVector) vector).set(i, v) }
+
+    void setDouble(int i, double v) { ((Float8Vector) vector).set(i, v) }
+
+    /** set from any Number (or null), converting to the column's type */
+    void setNumber(int i, Number v) {
+        if (v == null) setNull(i)
+        else if (isFloat()) setFloat(i, v.floatValue())
+        else if (isDouble()) setDouble(i, v.doubleValue())
+        else setInt(i, v.intValue())
+    }
+
+    void setNull(int i) { vector.setNull(i) }
+
+    /**
+     * Copy an arbitrary Arrow vector into a device column: the escape hatch for data that
+     * arrives from elsewhere (Spark's ArrowColumnVector, Flink, Arrow IPC...) without the
+     * header slack. Ideally TornadoVM would accept a header-less segment and this would go away.
+     */
+    static DeviceColumn copyOf(BufferAllocator allocator, FieldVector source, int capacity) {
+        def col = new DeviceColumn(allocator, source.field, capacity)
+        int n = source.valueCount
+        long dataBytes = n * (isFloat8(source.field.type) ? 8L : 4L)
+        col.vector.dataBuffer.setBytes(0, source.dataBuffer, 0, dataBytes)
+        col.vector.validityBuffer.setBytes(0, source.validityBuffer, 0, (n + 7).intdiv(8) as long)
+        col.valueCount = n
+        col
+    }
+
+    void close() {
+        vector.close()
+        dataAlloc.close()
+        validityAlloc.close()
+    }
+}

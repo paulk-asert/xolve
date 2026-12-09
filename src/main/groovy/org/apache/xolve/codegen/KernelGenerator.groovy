@@ -1,0 +1,702 @@
+package org.apache.xolve.codegen
+
+import groovy.transform.CompileStatic
+import groovy.transform.TupleConstructor
+import org.apache.arrow.vector.types.pojo.Field
+import org.apache.xolve.expr.*
+import org.apache.xolve.memory.DeviceColumn
+
+/**
+ * Turns a fused filter + projection into Groovy source for one kernel class, compiled once per
+ * (expressions, input schema). The equivalent of Velox's expression compilation, except that the
+ * output is JVM bytecode which HotSpot runs on the CPU and TornadoVM compiles for the GPU.
+ * <p>
+ * Shape of the generated code:
+ * <ul>
+ *   <li>Each work item handles 8 consecutive rows, so it can assemble whole bytes of Arrow
+ *   validity bitmaps and of the selection bitmap itself: no atomics, no CPU packing pass.</li>
+ *   <li>SQL three-valued logic is carried in a parallel int 0/1 validity flag per value, and is
+ *   evaluated branch-free with {@code &}, {@code |} and {@code 1 - x}.</li>
+ *   <li>Only constructs TornadoVM's compiler handles are emitted: no {@code &&}/{@code ||}, no
+ *   ternaries, no compound assignment, no objects; float arithmetic is kept in float by
+ *   {@code @GpuKernel} (see groovy-tornadovm).</li>
+ *   <li>Common subexpressions are evaluated once per row.</li>
+ *   <li>{@code gpu} (KernelContext, one work item per 8 rows) and {@code cpu} (a range of the same
+ *   work items, for a fork/join pool) share one body.</li>
+ * </ul>
+ */
+@CompileStatic
+class KernelGenerator {
+    /** fused aggregation keeps per-group accumulators in registers up to this many (groups x aggregates) */
+    static int MAX_REGISTER_SLOTS = Integer.getInteger('xolve.registerSlots', 64)
+
+    /** TornadoVM task interfaces go up to Task20 (KernelContext + 19 arrays) */
+    static final int MAX_GPU_PARAMS = 19
+
+    static GeneratedKernel generate(Map<String, Field> schema, Expr filter, Map<String, Expr> outputs) {
+        Map<String, Expr> simplified = outputs.collectEntries { k, v -> [k, Simplifier.simplify(v)] } as Map<String, Expr>
+        new KernelGenerator(schema, filter == null ? null : Simplifier.simplify(filter), simplified).build()
+    }
+
+    /** one aggregate of a fused group-by; value is null for COUNT_STAR */
+    @CompileStatic
+    @TupleConstructor
+    static class AggSpec implements Serializable {
+        String fn   // SUM, AVG, MIN, MAX, COUNT, COUNT_STAR
+        Expr value
+        String toString() { "$fn(${value ?: '*'})" }
+    }
+
+    /**
+     * Filter, projections and grouped aggregation fused into one task graph of two kernels:
+     * <ol>
+     *   <li>{@code gpu}: each work item takes {@code rowsPerItem} rows, evaluates the filter and the
+     *   aggregated expressions in registers (no projected column is ever materialised), and folds them
+     *   into its own slice of per-group partials. No atomics, no races, so MIN and MAX work too.</li>
+     *   <li>{@code reduce}: one work item per (group, aggregate) combines the slices.</li>
+     * </ol>
+     * The partials never leave the device: only groups x aggregates values come back per batch.
+     * Group keys are an INT column in [minKey, minKey + groups - 1); the last group is NULL.
+     * The CPU backend runs the same two kernels, so results agree with the device exactly under
+     * strict floating point.
+     */
+    static GeneratedKernel generateAggregate(Map<String, Field> schema, Expr filter, String keyColumn, int minKey, int groups,
+                                             List<AggSpec> aggs, int rowsPerItem = 64) {
+        def g = new KernelGenerator(schema, filter == null ? null : Simplifier.simplify(filter), [:])
+        g.buildAggregate(keyColumn, minKey, groups,
+                aggs.collect { new AggSpec(it.fn, it.value == null ? null : Simplifier.simplify(it.value)) }, rowsPerItem)
+    }
+
+    private final Map<String, Field> schema
+    private final Expr filter
+    private final Map<String, Expr> outputs
+    private final List<GeneratedKernel.Param> params = []
+    private final Map<String, Integer> inputIndex = [:]
+    private final StringBuilder row = new StringBuilder()
+    private int tmp = 0
+
+    private KernelGenerator(Map<String, Field> schema, Expr filter, Map<String, Expr> outputs) {
+        this.schema = schema
+        this.filter = filter
+        this.outputs = outputs
+    }
+
+    private void declareInputs(Set<String> used) {
+        used.each { String name ->
+            def f = schema[name]
+            if (f == null) throw new IllegalArgumentException("Unknown column '$name', have ${schema.keySet()}")
+            if (!DeviceColumn.supports(f.type)) throw new UnsupportedOperationException("Column '$name' of type ${f.type} can't be used in a kernel")
+            int k = inputIndex.size()
+            inputIndex[name] = k
+            params << new GeneratedKernel.Param("in$k", arrayType(DeviceColumn.kernelType(f.type)), GeneratedKernel.Role.IN_VALUES, name)
+            if (f.nullable) params << new GeneratedKernel.Param("in${k}v", 'ByteArray', GeneratedKernel.Role.IN_VALIDITY, name)
+        }
+    }
+
+    private GeneratedKernel buildAggregate(String keyColumn, int minKey, int groups, List<AggSpec> aggs, int rowsPerItem) {
+        if (Integer.bitCount(rowsPerItem) != 1) throw new IllegalArgumentException('rowsPerItem must be a power of two')
+        int nAggs = aggs.size(), slots = groups * nAggs
+        // no key column: a global aggregate, one group (slot 0)
+        if (keyColumn == null && groups != 1) throw new IllegalArgumentException('a global aggregate has one group')
+        Set<String> used = new LinkedHashSet<>(keyColumn == null ? [] : [keyColumn])
+        filter?.collectColumns(used)
+        aggs.each { it.value?.collectColumns(used) }
+        declareInputs(used)
+        used.each { String name -> readColumn(name) }
+        def key = keyColumn == null ? null : columnVals[keyColumn]
+        if (key != null && key.type != 'int') throw new UnsupportedOperationException("group key $keyColumn must be INT")
+        Val sel = filter != null ? emit(filter) : null
+        List<Val> vals = aggs.collect { AggSpec a -> a.value != null ? emit(a.value) : (Val) null }
+        if (vals.any { it != null && it.type == 'double' }) throw new UnsupportedOperationException('fused aggregation of DOUBLE values')
+        params << new GeneratedKernel.Param('pv', 'FloatArray', GeneratedKernel.Role.PARTIAL_VALUES, null)
+        params << new GeneratedKernel.Param('pc', 'IntArray', GeneratedKernel.Role.PARTIAL_COUNTS, null)
+        params << new GeneratedKernel.Param('rv', 'FloatArray', GeneratedKernel.Role.RESULT_VALUES, null)
+        params << new GeneratedKernel.Param('rc', 'IntArray', GeneratedKernel.Role.RESULT_COUNTS, null)
+        params << new GeneratedKernel.Param('meta', 'IntArray', GeneratedKernel.Role.META, null)
+
+        // fold each selected row into this work item's slice
+        line "int sel = ${sel != null ? and(sel.valid, sel.value) : '1'}"
+        // few groups: accumulate in registers (one local per group and aggregate), write the slice once
+        boolean registers = slots <= MAX_REGISTER_SLOTS
+        line "if (sel == 1) {"
+        if (key == null) {
+            line "    int grp = 0"
+        } else {
+            line "    int grp = ${groups - 1}"
+            line key.valid == '1' ? "    grp = ${key.value} - ${minKey}" : "    if (${key.valid} == 1) { grp = ${key.value} - ${minKey} }"
+        }
+        if (registers) {
+            (0..<groups).each { int g ->
+                List<String> updates = []
+                aggs.eachWithIndex { AggSpec a, int k ->
+                    Val v = vals[k]
+                    String c = "c_${g}_$k", acc = "v_${g}_$k"
+                    String x = v == null ? null : conv(v, 'float')
+                    List<String> stmts
+                    switch (a.fn) {
+                        case 'COUNT_STAR':
+                        case 'COUNT': stmts = ["$c = $c + 1".toString()]; break
+                        case 'SUM':
+                        case 'AVG': stmts = ["$c = $c + 1".toString(), "$acc = $acc + $x".toString()]; break
+                        case 'MIN':
+                        case 'MAX': stmts = ["$c = $c + 1".toString(), "if ($x ${a.fn == 'MIN' ? '<' : '>'} $acc) { $acc = $x }".toString()]; break
+                        default: throw new UnsupportedOperationException(a.fn)
+                    }
+                    if (v == null || v.valid == '1' || a.fn == 'COUNT_STAR') updates.addAll(stmts)
+                    else updates << "if (${v.valid} == 1) { ${stmts.join('; ')} }".toString()
+                }
+                line "    if (grp == $g) { ${updates.join('; ')} }"
+            }
+            line "}"
+        } else {
+        line "    int slot = (item * $groups + grp) * $nAggs"
+        aggs.eachWithIndex { AggSpec a, int k ->
+            Val v = vals[k]
+            String inc = "pc.set(slot + $k, pc.get(slot + $k) + 1)"
+            String x = v == null ? null : conv(v, 'float')
+            List<String> stmts
+            switch (a.fn) {
+                case 'COUNT_STAR':
+                case 'COUNT': stmts = [inc]; break
+                case 'SUM':
+                case 'AVG': stmts = [inc, "pv.set(slot + $k, pv.get(slot + $k) + $x)".toString()]; break
+                case 'MIN':
+                case 'MAX':
+                    String op = a.fn == 'MIN' ? '<' : '>'
+                    stmts = [inc, "float cur$k = pv.get(slot + $k)".toString(), "if ($x $op cur$k) { pv.set(slot + $k, $x) }".toString()]
+                    break
+                default: throw new UnsupportedOperationException(a.fn)
+            }
+            // a bare { ... } after a statement would be parsed by Groovy as a closure argument, so an
+            // update with nothing to guard is written as plain statements
+            if (v == null || v.valid == '1' || a.fn == 'COUNT_STAR') stmts.each { line "    $it" }
+            else line "    if (${v.valid} == 1) { ${stmts.join('; ')} }"
+        }
+        line "}"
+        }
+
+        // initial values per aggregate kind, hoisted like any literal
+        def zero = literal(new Lit(0.0f)), big = literal(new Lit(Float.MAX_VALUE)), small = literal(new Lit(-Float.MAX_VALUE))
+        def initOf = { AggSpec a -> a.fn == 'MIN' ? big.value : a.fn == 'MAX' ? small.value : zero.value }
+        StringBuilder init = new StringBuilder(), after = new StringBuilder()
+        if (registers) {
+            (0..<groups).each { int g ->
+                aggs.eachWithIndex { AggSpec a, int k ->
+                    init << "            float v_${g}_$k = ${initOf(a)}\n            int c_${g}_$k = 0\n"
+                    int off = g * nAggs + k
+                    after << "            pv.set(item * $slots + $off, v_${g}_$k)\n            pc.set(item * $slots + $off, c_${g}_$k)\n"
+                }
+            }
+        } else {
+            init << "            for (int gi = 0; gi < $groups; gi++) {\n                int sb = (item * $groups + gi) * $nAggs\n"
+            aggs.eachWithIndex { AggSpec a, int k -> init << "                pv.set(sb + $k, ${initOf(a)})\n                pc.set(sb + $k, 0)\n" }
+            init << "            }\n"
+        }
+        String body = """\
+        int n = meta.get(0)
+        int base = item * $rowsPerItem
+        if (base < n) {
+${consts.join('')}${init}            for (int r = 0; r < $rowsPerItem; r++) {
+                int i = base + r
+                if (i < n) {
+${row}                }
+            }
+${after}        }
+"""
+        // combine the slices: one work item per (group, aggregate) slot
+        StringBuilder combine = new StringBuilder(), start = new StringBuilder()
+        aggs.eachWithIndex { AggSpec a, int k ->
+            if (a.fn == 'MIN' || a.fn == 'MAX') {
+                start << "            if (a == $k) { acc = ${initOf(a)} }\n"
+                combine << "                    if (a == $k) { float x$k = pv.get(idx); if (x$k ${a.fn == 'MIN' ? '<' : '>'} acc) { acc = x$k } }\n"
+            } else if (a.fn == 'SUM' || a.fn == 'AVG') {
+                combine << "                    if (a == $k) { acc = acc + pv.get(idx) }\n"
+            }
+        }
+        int shift = Integer.numberOfTrailingZeros(rowsPerItem)
+        String reduceBody = """\
+        int n = meta.get(0)
+        int items = (n + ${rowsPerItem - 1}) >> $shift
+        if (s < $slots) {
+${consts.join('')}            float acc = ${zero.value}
+${start}            int cnt = 0
+            for (int it = 0; it < items; it++) {
+                int idx = it * $slots + s
+                int c = pc.get(idx)
+                cnt = cnt + c
+                if (c > 0) {
+${combine}                }
+            }
+            rv.set(s, acc)
+            rc.set(s, cnt)
+        }
+"""
+        String className = 'GenAgg_' + Integer.toHexString((schemaKey() + filter + keyColumn + minKey + groups + aggs + rowsPerItem).hashCode()).replace('-', 'm')
+        String paramList = params.collect { "${it.type} ${it.name}" }.join(', ')
+        String argList = params.collect { it.name }.join(', ')
+        boolean gpuCapable = params.size() <= MAX_GPU_PARAMS
+        String source = """\
+import gpukernel.GpuKernel
+import groovy.transform.CompileStatic
+import uk.ac.manchester.tornado.api.*
+import uk.ac.manchester.tornado.api.math.TornadoMath
+import uk.ac.manchester.tornado.api.types.arrays.*
+import static uk.ac.manchester.tornado.api.enums.DataTransferMode.EVERY_EXECUTION
+
+// filter   : ${filter}
+// group by : ${keyColumn == null ? 'nothing (a global aggregate)' : "$keyColumn in [$minKey, ${minKey + groups - 2}] + NULL"}
+// aggregate: ${aggs}
+@CompileStatic
+class $className {
+    @GpuKernel
+    static void gpu(KernelContext ctx, $paramList) {
+        int item = ctx.globalIdx
+$body    }
+
+    // a 2D grid (group x aggregate): Groovy compiles int % int to a boxed NumberMath call, which
+    // kernels can't contain, so the aggregate index comes from the grid instead
+    @GpuKernel
+    static void reduce(KernelContext ctx, $paramList) {
+        int a = ctx.globalIdy
+        int g = ctx.globalIdx   // KernelContext's indexes are boxed Integers: unbox before arithmetic
+        int s = g * $nAggs + a
+$reduceBody    }
+
+    @GpuKernel
+    static void cpu(int from, int to, $paramList) {
+        for (int item = from; item < to; item++) cpuItem(item, $argList)
+    }
+
+    @GpuKernel
+    static void cpuItem(int item, $paramList) {
+$body    }
+
+    @GpuKernel
+    static void cpuReduce(int from, int to, $paramList) {
+        for (int g = 0; g < $groups; g++) {
+            for (int a = 0; a < $nAggs; a++) reduceSlot(g * $nAggs + a, a, $argList)
+        }
+    }
+
+    @GpuKernel
+    static void reduceSlot(int s, int a, $paramList) {
+$reduceBody    }
+${gpuCapable ? hostPlanAggregate(className, groups, nAggs) : ''}}
+"""
+        int cost = (filter ? cost(filter) : 0) + (int) aggs.sum(0) { AggSpec a -> a.value ? cost(a.value) + 1 : 1 }
+        def kernel = new GeneratedKernel(className, source, params, gpuCapable, cost, [:], false)
+        kernel.rowsPerItem = rowsPerItem
+        kernel.reduceSlots = slots
+        kernel
+    }
+
+    private String hostPlanAggregate(String className, int groups, int nAggs) {
+        def idx = { GeneratedKernel.Param p -> "a[${params.indexOf(p)}]" }
+        def ins = params.findAll { it.role in [GeneratedKernel.Role.IN_VALUES, GeneratedKernel.Role.IN_VALIDITY, GeneratedKernel.Role.META] }
+        def outs = params.findAll { it.role in [GeneratedKernel.Role.RESULT_VALUES, GeneratedKernel.Role.RESULT_COUNTS] }
+        List<String> castList = []
+        for (int i = 0; i < params.size(); i++) castList << "(${params[i].type}) a[$i]".toString()
+        String casts = castList.join(', ')
+        """
+    // host side: two tasks in one graph; the partials (pv, pc) are only ever touched on the device
+    static TornadoExecutionPlan plan(String name, int workItems, boolean strict, Object[] a) {
+        def graph = new TaskGraph(name)
+            .transferToDevice(EVERY_EXECUTION, ${ins.collect(idx).join(', ')})
+            .task('k', $className::gpu, new KernelContext(), $casts)
+            .task('r', $className::reduce, new KernelContext(), $casts)
+            .transferToHost(EVERY_EXECUTION, ${outs.collect(idx).join(', ')})
+        def grids = new GridScheduler()
+        grids.addWorkerGrid(name + '.k', new WorkerGrid1D(workItems))
+        grids.addWorkerGrid(name + '.r', new WorkerGrid2D($groups, $nAggs))
+        def plan = new TornadoExecutionPlan(graph.snapshot()).withGridScheduler(grids)
+        strict ? plan.withStrictFloatingPoint() : plan
+    }
+"""
+    }
+
+    private GeneratedKernel build() {
+        Set<String> used = new LinkedHashSet<>()
+        filter?.collectColumns(used)
+        outputs.values().each { it.collectColumns(used) }
+        declareInputs(used)
+
+        // the row body: read inputs once, evaluate everything, write values
+        used.each { String name -> readColumn(name) }
+        List<String> bitsVars = []
+        StringBuilder afterRows = new StringBuilder()
+        Map<String, String> outputTypes = [:]
+        outputs.eachWithIndex { String name, Expr e, int k ->
+            def v = emit(e)
+            // booleans are written as int 0/1, ints are widened to float
+            String type = v.type == 'bool' ? 'bool' : v.type == 'double' ? 'double' : 'float'
+            outputTypes[name] = type
+            params << new GeneratedKernel.Param("out$k", type == 'bool' ? 'IntArray' : arrayType(type), GeneratedKernel.Role.OUT_VALUES, name)
+            params << new GeneratedKernel.Param("out${k}v", 'ByteArray', GeneratedKernel.Role.OUT_VALIDITY, name)
+            line "out${k}.set(i, ${type == 'bool' ? v.value : conv(v, type)})"
+            line "bits$k = bits$k | (${v.valid} << r)"
+            bitsVars << "bits$k".toString()
+            afterRows << "            out${k}v.set(g, (byte) bits$k)\n"
+        }
+        if (filter != null) {
+            if (!filter.predicate) throw new IllegalArgumentException("Filter must be a predicate: $filter")
+            def v = emit(filter)
+            params << new GeneratedKernel.Param('mask', 'ByteArray', GeneratedKernel.Role.MASK, null)
+            // selected only if the predicate is TRUE (not false, not null)
+            line "maskBits = maskBits | ((${and(v.valid, v.value)}) << r)"
+            bitsVars << 'maskBits'
+            afterRows << "            mask.set(g, (byte) maskBits)\n"
+        }
+        params << new GeneratedKernel.Param('meta', 'IntArray', GeneratedKernel.Role.META, null)
+
+        String className = 'GenKernel_' + Integer.toHexString((schemaKey() + filter + outputs).hashCode()).replace('-', 'm')
+        String body = """\
+        int n = meta.get(0)
+        int base = g * 8
+        if (base < n) {
+${bitsVars.collect { "            int $it = 0" }.join('\n')}
+${consts.join('')}            for (int r = 0; r < 8; r++) {
+                int i = base + r
+                if (i < n) {
+${row}                }
+            }
+${afterRows}        }
+"""
+        String paramList = params.collect { "${it.type} ${it.name}" }.join(', ')
+        String argList = params.collect { it.name }.join(', ')
+        String hostPlan = params.size() <= MAX_GPU_PARAMS ? hostPlan(className) : ''
+        String source = """\
+import gpukernel.GpuKernel
+import groovy.transform.CompileStatic
+import uk.ac.manchester.tornado.api.*
+import uk.ac.manchester.tornado.api.math.TornadoMath
+import uk.ac.manchester.tornado.api.types.arrays.*
+import static uk.ac.manchester.tornado.api.enums.DataTransferMode.EVERY_EXECUTION
+
+// filter : ${filter}
+// outputs: ${outputs}
+@CompileStatic
+class $className {
+    @GpuKernel
+    static void gpu(KernelContext ctx, $paramList) {
+        int g = ctx.globalIdx
+$body    }
+
+    @GpuKernel
+    static void cpu(int gFrom, int gTo, $paramList) {
+        for (int g = gFrom; g < gTo; g++) {
+            cpuGroup(g, $argList)
+        }
+    }
+
+    @GpuKernel
+    static void cpuGroup(int g, $paramList) {
+$body    }
+$hostPlan}
+"""
+        int cost = (filter ? cost(filter) : 0) + (int) outputs.values().sum(0) { Expr e -> cost(e) }
+        boolean usesDouble = source.contains('double ') || source.contains('DoubleArray')
+        new GeneratedKernel(className, source, params, params.size() <= MAX_GPU_PARAMS, cost, outputTypes, usesDouble)
+    }
+
+    /**
+     * Rough per-row work: 1 per arithmetic/compare/logic node, 4 for a division, 16 for a
+     * transcendental function. Moving each column costs about the same whatever the kernel does,
+     * so only kernels with enough arithmetic per byte are worth sending to a GPU.
+     */
+    static int cost(Expr e) {
+        switch (e) {
+            case Col: case Lit: case PredLit: return 0
+            case Cast: return cost(((Cast) e).operand)
+            case Arith: def a = (Arith) e; return (a.op.startsWith('/') ? 4 : 1) + cost(a.left) + cost(a.right)
+            case Cmp: return 1 + cost(((Cmp) e).left) + cost(((Cmp) e).right)
+            case Logic: return 1 + cost(((Logic) e).left) + cost(((Logic) e).right)
+            case Not: return 1 + cost(((Not) e).operand)
+            case IsNull: return cost(((IsNull) e).operand)
+            case Call:
+                def c = (Call) e
+                return (c.function in ['abs', 'least', 'greatest', 'floor', 'ceil'] ? 1 : 16) + (int) c.args.sum(0) { Expr x -> cost(x) }
+            case Case:
+                def c = (Case) e
+                return (int) (c.conditions + c.values).sum(0) { Expr x -> cost(x) } + (c.otherwise ? cost(c.otherwise) : 0) + c.conditions.size()
+            default: return 1
+        }
+    }
+
+    private String hostPlan(String className) {
+        def ins = params.findAll { it.role in [GeneratedKernel.Role.IN_VALUES, GeneratedKernel.Role.IN_VALIDITY, GeneratedKernel.Role.META] }
+        def outs = params.findAll { it.role in [GeneratedKernel.Role.OUT_VALUES, GeneratedKernel.Role.OUT_VALIDITY, GeneratedKernel.Role.MASK] }
+        List<String> castList = []
+        for (int i = 0; i < params.size(); i++) castList << "(${params[i].type}) a[$i]".toString()
+        def casts = castList.join(', ')
+        def idx = { GeneratedKernel.Param p -> "a[${params.indexOf(p)}]" }
+        """
+    // host side: a TaskGraph bound to the batch buffers, built once and executed for every batch
+    static TornadoExecutionPlan plan(String name, int workItems, boolean strict, Object[] a) {
+        def graph = new TaskGraph(name)
+            .transferToDevice(EVERY_EXECUTION, ${ins.collect(idx).join(', ')})
+            .task('k', $className::gpu, new KernelContext(), $casts)
+            .transferToHost(EVERY_EXECUTION, ${outs.collect(idx).join(', ')})
+        def plan = new TornadoExecutionPlan(graph.snapshot())
+            .withGridScheduler(new GridScheduler(name + '.k', new WorkerGrid1D(workItems)))
+        // strict: no fast-math / contraction, so the device rounds as the JVM does
+        strict ? plan.withStrictFloatingPoint() : plan
+    }
+"""
+    }
+
+    private String schemaKey() {
+        schema.collect { k, f -> "$k:${f.type}:${f.nullable}" }.join(',')
+    }
+
+    // ---- expression emission: every node becomes temporaries holding (value, valid) ----
+
+    @CompileStatic
+    private static class Val {
+        final String value   // a variable or expression of the Java type below
+        final String valid   // "1", "0" or an int variable
+        final String type    // 'bool' (int 0/1), 'int', 'float' or 'double'
+        Val(String value, String valid, String type) {
+            this.value = value; this.valid = valid; this.type = type
+        }
+        boolean isPredicate() { type == 'bool' }
+    }
+
+    private final Map<String, Val> columnVals = [:]
+    private final List<String> consts = []
+
+    private static String arrayType(String type) {
+        type == 'double' ? 'DoubleArray' : type == 'int' ? 'IntArray' : 'FloatArray'
+    }
+
+    private static String javaType(String type) { type == 'bool' ? 'int' : type }
+
+    /** arithmetic type: double if either side is, otherwise float (int with int included) */
+    private static String wider(String a, String b) {
+        a == 'double' || b == 'double' ? 'double' : 'float'
+    }
+
+    /** v converted to a numeric Java type */
+    private static String conv(Val v, String target) {
+        String from = v.type == 'bool' ? 'int' : v.type
+        from == target ? v.value : "(${target}) ${v.value}"
+    }
+
+    private static String zero(String type) { type == 'double' ? '0.0d' : type == 'int' ? '0' : '0.0f' }
+
+    private void line(String s) {
+        row << '                    ' << s << '\n'
+    }
+
+    private String fresh() { "t${tmp++}" }
+
+    private void readColumn(String name) {
+        int k = inputIndex[name]
+        def f = schema[name]
+        String type = DeviceColumn.kernelType(f.type)
+        String v = "c$k"
+        line "$type $v = in${k}.get(i)"
+        String ok = '1'
+        if (f.nullable) {
+            ok = "c${k}ok"
+            line "int $ok = (((int) in${k}v.get(i >> 3)) >> (i & 7)) & 1"
+        }
+        columnVals[name] = new Val(v, ok, type)
+    }
+
+    private static String and(String a, String b) {
+        if (a == '0' || b == '0') return '0'
+        if (a == '1') return b
+        if (b == '1') return a
+        "($a & $b)"
+    }
+
+    private static String pred(Val v) {
+        if (!v.predicate) throw new IllegalArgumentException("Expected a predicate but got a number: ${v.value}")
+        v.value
+    }
+
+    /** common subexpression elimination: structurally equal nodes are evaluated once per row */
+    private final Map<Expr, Val> memo = [:]
+
+    private Val emit(Expr e) {
+        def seen = memo[e]
+        if (seen != null) return seen
+        def v = emitNode(e)
+        memo[e] = v
+        v
+    }
+
+    private Val emitNode(Expr e) {
+        switch (e) {
+            case Col:
+                return columnVals[((Col) e).name]
+            case Lit:
+                return literal((Lit) e)
+            case PredLit:
+                def b = ((PredLit) e).value
+                return b == null ? new Val('0', '0', 'bool') : new Val(b ? '1' : '0', '1', 'bool')
+            case Cast:
+                def c = (Cast) e
+                def v = emit(c.operand)
+                if (v.type == c.type) return v
+                String t = fresh()
+                line "${c.type} $t = ${conv(v, c.type)}"
+                return new Val(t, v.valid, c.type)
+            case Arith:
+                return arith((Arith) e)
+            case Cmp:
+                def c = (Cmp) e
+                def l = emit(c.left), r = emit(c.right)
+                // int with int compares exactly; anything else in the wider floating type
+                String type = l.type in ['int', 'bool'] && r.type in ['int', 'bool'] ? 'int' : wider(l.type, r.type)
+                String t = fresh()
+                line "int $t = 0"
+                if (c.totalOrder && type != 'int') {
+                    // NaN = NaN and NaN > everything else; otherwise IEEE (where -0.0 = 0.0 already)
+                    String lv = conv(l, type), rv = conv(r, type), ln = t + 'ln', rn = t + 'rn'
+                    line "int $ln = 0"
+                    line "if ($lv != $lv) { $ln = 1 }"
+                    line "int $rn = 0"
+                    line "if ($rv != $rv) { $rn = 1 }"
+                    line "if ($ln == 1) { if ($rn == 1) { $t = ${ordered(c.op, 0)} } else { $t = ${ordered(c.op, 1)} } } else { if ($rn == 1) { $t = ${ordered(c.op, -1)} } else { if ($lv ${c.op} $rv) { $t = 1 } } }"
+                } else {
+                    line "if (${conv(l, type)} ${c.op} ${conv(r, type)}) { $t = 1 }"
+                }
+                return new Val(t, okVar(and(l.valid, r.valid)), 'bool')
+            case Logic:
+                return logic((Logic) e)
+            case Not:
+                def v = emit(((Not) e).operand)
+                String t = fresh()
+                line "int $t = 1 - ${pred(v)}"
+                return new Val(t, v.valid, 'bool')
+            case IsNull:
+                def x = (IsNull) e
+                def v = emit(x.operand)
+                String t = fresh()
+                line x.negated ? "int $t = ${v.valid}" : "int $t = 1 - ${v.valid}"
+                return new Val(t, '1', 'bool')
+            case Call:
+                def c = (Call) e
+                def args = c.args.collect { emit(it) }
+                String type = c.type ?: (args.any { it.type == 'double' } ? 'double' : 'float')
+                String t = fresh()
+                line "$type $t = ${Functions.render(c.function, args.collect { conv(it, type) })}"
+                String ok = args.collect { it.valid }.inject('1') { String a, String b -> and(a, b) }
+                return new Val(t, okVar(ok), type)
+            case Case:
+                return caseWhen((Case) e)
+            default:
+                throw new UnsupportedOperationException("No kernel translation for ${e.getClass().simpleName}: $e")
+        }
+    }
+
+    /**
+     * Literals are hoisted into locals, so operations are always variable-op-variable. Groovy widens
+     * float ops through double, and TornadoVM narrows them back, but not for every shape involving
+     * a literal; on a device without fp64 (Apple GPUs) that rejects the kernel.
+     */
+    private Val literal(Lit l) {
+        String type = l.type ?: 'float'
+        if (l.value == null) return new Val(zero(type), '0', type)
+        String k = "k${consts.size()}"
+        String text
+        switch (type) {
+            case 'double':
+                double d = l.value.doubleValue()
+                if (Double.isNaN(d) || Double.isInfinite(d)) throw new IllegalArgumentException("Unsupported literal ${l.value}")
+                text = Double.toString(d) + 'd'
+                break
+            case 'int':
+                text = Integer.toString(l.value.intValue())
+                break
+            default:
+                float f = l.value.floatValue()
+                if (Float.isNaN(f) || Float.isInfinite(f)) throw new IllegalArgumentException("Unsupported literal ${l.value}")
+                text = Float.toString(f) + 'f'
+        }
+        consts << "            $type $k = $text\n".toString()
+        new Val(k, '1', type)
+    }
+
+    /** materialise a combined validity expression so it is computed once */
+    private String okVar(String ok) {
+        if (ok == '1' || ok == '0' || ok ==~ /\w+/) return ok
+        String t = fresh() + 'ok'
+        line "int $t = $ok"
+        t
+    }
+
+    private Val arith(Arith a) {
+        def l = emit(a.left), r = emit(a.right)
+        String type = wider(l.type, r.type)
+        String t = fresh()
+        String ok = okVar(and(l.valid, r.valid))
+        String op = a.op == '/ieee' ? '/' : a.op
+        if (a.op == '/' && !(a.right instanceof Lit)) {
+            // x / 0 is NULL, as in Spark (non-ANSI) and Presto. A constant divisor needs no test (the
+            // Simplifier turns x / 0 into NULL), and a literal-vs-literal test could leak a double.
+            String tok = t + 'ok'
+            line "$type $t = ${zero(type)}"
+            line "int $tok = $ok"
+            line "if (${conv(r, type)} != ${zero(type)}) { $t = ${conv(l, type)} / ${conv(r, type)} } else { $tok = 0 }"
+            return new Val(t, tok, type)
+        }
+        line "$type $t = ${conv(l, type)} $op ${conv(r, type)}"
+        new Val(t, ok, type)
+    }
+
+    /** the result of comparison op when the left side compares as {@code sign} (-1, 0, 1) to the right */
+    private static int ordered(String op, int sign) {
+        switch (op) {
+            case '>': return sign > 0 ? 1 : 0
+            case '>=': return sign >= 0 ? 1 : 0
+            case '<': return sign < 0 ? 1 : 0
+            case '<=': return sign <= 0 ? 1 : 0
+            case '==': return sign == 0 ? 1 : 0
+            default: return sign != 0 ? 1 : 0
+        }
+    }
+
+    private Val logic(Logic g) {
+        def l = emit(g.left), r = emit(g.right)
+        // known-true / known-false flags make Kleene logic branch-free
+        String lt = fresh(), lf = fresh(), rt = fresh(), rf = fresh(), t = fresh()
+        line "int $lt = ${and(l.valid, pred(l))}"
+        line "int $lf = ${and(l.valid, "(1 - ${l.value})")}"
+        line "int $rt = ${and(r.valid, pred(r))}"
+        line "int $rf = ${and(r.valid, "(1 - ${r.value})")}"
+        if (g.op == 'and') {
+            line "int $t = $lt & $rt"
+            line "int ${t}ok = $t | $lf | $rf"
+        } else {
+            line "int $t = $lt | $rt"
+            line "int ${t}ok = $t | ($lf & $rf)"
+        }
+        new Val(t, "${t}ok".toString(), 'bool')
+    }
+
+    private Val caseWhen(Case c) {
+        // all branches are evaluated (they are side-effect free); the first true condition wins
+        List<Val> conds = c.conditions.collect { emit(it) }
+        List<Val> vals = c.values.collect { emit(it) }
+        Val other = c.otherwise != null ? emit(c.otherwise) : null
+        List<Val> results = other != null ? vals + [other] : vals
+        String type = c.predicate ? 'bool' : results.collect { it.type }.inject('float') { String a, String b -> wider(a, b) }
+        def value = { Val v -> type == 'bool' ? pred(v) : conv(v, type) }
+        String t = fresh(), tok = t + 'ok', done = t + 'done'
+        line "${javaType(type)} $t = ${type == 'bool' ? '0' : zero(type)}"
+        line "int $tok = 0"
+        line "int $done = 0"
+        conds.eachWithIndex { Val cond, int k ->
+            def v = vals[k]
+            String take = fresh()
+            line "int $take = (1 - $done) & ${and(cond.valid, pred(cond))}"
+            line "if ($take == 1) { $t = ${value(v)}; $tok = ${v.valid}; $done = 1 }"
+        }
+        if (other != null) {
+            line "if ($done == 0) { $t = ${value(other)}; $tok = ${other.valid} }"
+        }
+        new Val(t, tok, type)
+    }
+}

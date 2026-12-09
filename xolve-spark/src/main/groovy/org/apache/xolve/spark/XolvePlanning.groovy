@@ -1,0 +1,130 @@
+package org.apache.xolve.spark
+
+import groovy.transform.CompileStatic
+import org.apache.spark.sql.catalyst.expressions.Attribute
+import org.apache.spark.sql.catalyst.expressions.Expression
+import org.apache.spark.sql.catalyst.expressions.NamedExpression
+import org.apache.xolve.codegen.KernelGenerator
+import org.apache.xolve.exec.TornadoBackend
+
+import org.apache.arrow.memory.RootAllocator
+import org.apache.spark.sql.types.DoubleType
+import org.apache.spark.sql.types.FloatType
+import org.apache.spark.sql.types.IntegerType
+import org.apache.spark.sql.types.StringType
+import org.apache.xolve.ops.ParquetScan
+
+import java.nio.file.Path
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * The driver-side decision for one Project/Filter: translate it, generate its kernel, and choose a
+ * backend, or say why not. Spark has no cost negotiation with a provider, so the rule decides:
+ * <ul>
+ *   <li>{@code spark.xolve.backend=gpu} (default): TornadoVM, if it is in this JVM, the device can run
+ *   the kernel (fp64 for DOUBLE work) and the kernel has enough arithmetic per row
+ *   ({@code spark.xolve.minCost}, default 40, from KernelBench)</li>
+ *   <li>{@code spark.xolve.backend=cpu}: Xolve's CPU backend for anything it can translate (useful to
+ *   check semantics; for cheap expressions Spark's own codegen is the better choice)</li>
+ * </ul>
+ */
+@CompileStatic
+class XolvePlanning {
+    static final List<String> decisions = new CopyOnWriteArrayList<>()
+
+    @CompileStatic
+    static class Decision {
+        final SparkTranslator.Translation translation
+        final String backend
+        final String reason
+        /** when Xolve also takes over the scan: the files (URIs) and the scan's columns, by position */
+        List<String> files
+        List<String> columns
+        Decision(SparkTranslator.Translation translation, String backend, String reason) {
+            this.translation = translation; this.backend = backend; this.reason = reason
+        }
+        boolean isAccepted() { translation != null }
+        boolean isScan() { files != null }
+    }
+
+    /**
+     * A Project/Filter directly over a Parquet scan: decide the calc as {@link #decide} does, then
+     * whether Xolve's ParquetScan can replace Spark's, so the batches are decoded into device-visible
+     * buffers and nothing is staged. If it can't, the calc may still run over Spark's scan.
+     * {@code scanProblem} is what the Scala side found (partitioning, bucketing, format), or null.
+     */
+    static Decision decideScan(List<NamedExpression> projectList, Expression condition, List<Attribute> input,
+                               boolean ansi, String backend, int minCost, List<String> files, String scanProblem) {
+        def d = decide(projectList, condition, input, ansi, backend, minCost)
+        if (!d.accepted) return d
+        String problem = scanProblem ?: problemReading(input, files)
+        if (problem) {
+            log("  ...over Spark's scan: $problem")
+            return d
+        }
+        d.files = files
+        d.columns = input.collect { it.name() }
+        log("  ...and Xolve scans the ${files.size()} Parquet file(s) itself: no staging")
+        d
+    }
+
+    private static String problemReading(List<Attribute> input, List<String> files) {
+        def bad = input.find { !(it.dataType() instanceof IntegerType || it.dataType() instanceof FloatType ||
+                it.dataType() instanceof DoubleType || it.dataType() instanceof StringType) }
+        if (bad) return "column ${bad.name()} is ${bad.dataType().simpleString()}"
+        if (files.empty) return 'no files'
+        def remote = files.find { !it.startsWith('file:') }
+        if (remote) return "$remote is not a local file"
+        try {
+            // the footer of the first file: every column present, with a type the scan decodes
+            new RootAllocator().withCloseable { alloc ->
+                def scan = new ParquetScan([Path.of(URI.create(files[0]))], input.collect { it.name() }, alloc)
+                scan.close()
+            }
+        } catch (Exception e) {
+            return "Xolve's scan can't read it: ${e.message}"
+        }
+        null
+    }
+
+    static Decision decide(List<NamedExpression> projectList, Expression condition, List<Attribute> input,
+                           boolean ansi, String backend, int minCost) {
+        try {
+            def t = SparkTranslator.translate(projectList, condition, input, ansi)
+            def kernel = KernelGenerator.generate(t.deviceSchema(), t.filter, t.computed)
+            if (backend == 'cpu') return accept(t, 'cpu', "cost/row ${kernel.costPerRow}")
+            if (!TornadoBackend.available()) return refuse('no TornadoVM runtime in this JVM')
+            if (!kernel.gpuCapable) return refuse('too many columns for one TornadoVM task')
+            if (kernel.usesDouble && !fp64()) return refuse("the expression computes in DOUBLE and the device has no fp64")
+            if (kernel.costPerRow < minCost) return refuse("cost/row ${kernel.costPerRow} is below spark.xolve.minCost=$minCost: Spark's codegen is faster")
+            accept(t, 'gpu', "cost/row ${kernel.costPerRow}")
+        } catch (SparkTranslator.Refused r) {
+            refuse(r.message)
+        } catch (Throwable e) {
+            refuse("unexpected: $e")
+        }
+    }
+
+    private static boolean fp64() {
+        try {
+            uk.ac.manchester.tornado.api.TornadoExecutionPlan.defaultDevice.deviceContext.FP64Supported
+        } catch (Throwable ignored) {
+            false
+        }
+    }
+
+    private static Decision accept(SparkTranslator.Translation t, String backend, String why) {
+        log("offload to $backend: $t ($why)")
+        new Decision(t, backend, why)
+    }
+
+    private static Decision refuse(String reason) {
+        log("keep Spark's operator: $reason")
+        new Decision(null, null, reason)
+    }
+
+    private static void log(String s) {
+        decisions << s
+        System.err.println "[xolve] $s"
+    }
+}

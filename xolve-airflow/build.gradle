@@ -1,0 +1,40 @@
+plugins {
+    id 'groovy'
+    // builds the Dag bundle (one executable jar in build/bundle/) and checks Dag and task ids
+    id 'org.apache.airflow.sdk' version '1.0.0'
+}
+
+repositories { mavenCentral() }
+
+// Xolve needs JDK 21 with --enable-preview (TornadoVM's jdk21 jars use the FFM preview API)
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+dependencies {
+    implementation rootProject
+    // the core's API types (its own dependencies are 'implementation', so not exported)
+    implementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    implementation "org.apache.parquet:parquet-hadoop:$parquetVersion"
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation 'org.apache.airflow:airflow-sdk:1.0.0'
+    // the CPU backend uses TornadoVM's array types; the GPU needs tornado-runtime and a driver too,
+    // added with -Pgpu (and Airflow's java coordinator must then run a JVM that can load them)
+    implementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    if (providers.gradleProperty('gpu').present) {
+        implementation "io.github.beehive-lab:tornado-runtime:$tornadoVersion"
+        implementation "io.github.beehive-lab:tornado-drivers-${rootProject.ext.tornadoDriver}:$tornadoVersion"
+    }
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+// The Dags are declared with the SDK's builder API (DagDef + Task classes), which needs no
+// annotation processor, so they can be Groovy like the rest of Xolve.
+airflowBundle {
+    mainClass = 'org.apache.xolve.airflow.XolveBundle'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs '--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED', '--enable-preview'
+}

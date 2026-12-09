@@ -1,0 +1,341 @@
+package org.apache.xolve.spark
+
+import groovy.transform.CompileStatic
+import org.apache.arrow.memory.RootAllocator
+import org.apache.arrow.vector.FieldVector
+import org.apache.arrow.vector.IntVector
+import org.apache.arrow.vector.types.pojo.Field
+import org.apache.spark.sql.execution.vectorized.OnHeapColumnVector
+import org.apache.spark.sql.execution.vectorized.WritableColumnVector
+import org.apache.spark.sql.types.*
+import org.apache.spark.sql.vectorized.ArrowColumnVector
+import org.apache.spark.sql.vectorized.ColumnVector
+import org.apache.spark.sql.vectorized.ColumnarBatch
+import org.apache.xolve.exec.Backend
+import org.apache.xolve.exec.CpuBackend
+import org.apache.xolve.exec.TornadoBackend
+import org.apache.xolve.memory.DeviceBatch
+import org.apache.xolve.memory.DeviceColumn
+import org.apache.xolve.memory.Compaction
+import org.apache.xolve.ops.ComputeOperator
+import org.apache.xolve.ops.Operator
+import org.apache.xolve.ops.ParquetScan
+import uk.ac.manchester.tornado.api.types.arrays.DoubleArray
+import uk.ac.manchester.tornado.api.types.arrays.FloatArray
+import uk.ac.manchester.tornado.api.types.arrays.IntArray
+
+import java.lang.foreign.MemorySegment
+import java.lang.foreign.ValueLayout
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Runs an accepted Project/Filter over one partition, in one of two modes:
+ * <ol>
+ *   <li><b>over Spark's scan</b> ({@link XolveCalcExec}): Spark's ColumnarBatches come in and are staged</li>
+ *   <li><b>as the scan</b> ({@code XolveScanExec}): Xolve's own ParquetScan decodes the partition's
+ *   files straight into device-visible Arrow buffers, the kernel runs on them in place, and Spark gets
+ *   ArrowColumnVectors over the same memory. Nothing is staged.</li>
+ * </ol>
+ * <ul>
+ *   <li>in: the numeric columns the kernel reads are bulk-copied from Spark's vectors into
+ *   device-visible Arrow columns (Spark's Parquet reader doesn't produce Arrow buffers; with
+ *   TornadoVM wrapping header-less buffers, Arrow inputs would need no copy)</li>
+ *   <li>out, no filter: computed columns go back as ArrowColumnVectors over Xolve's buffers (no copy),
+ *   passed-through columns are the child's own vectors</li>
+ *   <li>out, with a filter: Spark batches have no selection vector, so the selected rows are
+ *   compacted into fresh vectors, as Velox under Gluten does</li>
+ * </ul>
+ */
+@CompileStatic
+class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
+    static final AtomicLong rowsIn = new AtomicLong(), rowsOut = new AtomicLong(), batches = new AtomicLong(), kernelNanos = new AtomicLong()
+    static volatile String lastRanOn = ''
+
+    private final Iterator<ColumnarBatch> input
+    private final List<java.nio.file.Path> files
+    private final List<String> scanColumns
+    private final int scanBatchSize
+    private ParquetScan scan
+    private DeviceBatch scanned, boundScan
+    private boolean done
+    private final SparkTranslator.Translation t
+    private final String backendName
+    private RootAllocator allocator
+    private DeviceBatch batch
+    private ComputeOperator compute
+    private Source source
+    private Map<Integer, DeviceColumn> deviceCols
+    private WritableColumnVector[] compacted
+    private int compactedCapacity
+    private int[] selected
+    /** as the scan: the scan's Arrow vectors behind {@code in}, which compaction reads directly */
+    private FieldVector[] inArrow
+    private FieldVector[] arrowTargets
+
+    /** over Spark's batches: stage the kernel's inputs */
+    XolveBatchIterator(Iterator<ColumnarBatch> input, SparkTranslator.Translation t, String backendName) {
+        this.input = input
+        this.t = t
+        this.backendName = backendName
+        this.files = null
+        this.scanColumns = null
+        this.scanBatchSize = 0
+    }
+
+    /** as the scan: these files' columns (the scan node's output, by position), decoded by Xolve */
+    XolveBatchIterator(List<String> files, List<String> columns, SparkTranslator.Translation t, String backendName, int batchSize) {
+        this.input = null
+        this.t = t
+        this.backendName = backendName
+        this.files = files.collect { java.nio.file.Path.of(URI.create(it)) }
+        this.scanColumns = columns
+        this.scanBatchSize = batchSize
+    }
+
+    boolean hasNext() {
+        if (input != null) return input.hasNext()
+        if (scanned == null && !done) {
+            if (scan == null) openScan()
+            long start = System.nanoTime()
+            scanned = scan.next()
+            scanNanos.addAndGet(System.nanoTime() - start)
+            if (scanned == null) done = true
+        }
+        scanned != null
+    }
+
+    ColumnarBatch next() {
+        ColumnVector[] in
+        int n
+        if (input != null) {
+            def batch = input.next()
+            n = batch.numRows()
+            if (this.batch == null || this.batch.capacity < n) open(Math.max(n, 4096))
+            deviceCols.each { Integer idx, DeviceColumn dc -> stage(batch.column(idx), dc, n) }
+            this.batch.rowCount = n
+            in = (0..<batch.numCols()).collect { int i -> batch.column(i) } as ColumnVector[]
+        } else {
+            if (!hasNext()) throw new NoSuchElementException()
+            n = scanned.rowCount
+            if (scanned !== boundScan) { bindScan(scanned); boundScan = scanned }
+            inArrow = scanColumns.collect { String c -> scanned.vector(c) } as FieldVector[]
+            in = inArrow.collect { FieldVector v -> (ColumnVector) new Borrowed(v) } as ColumnVector[]
+            scanned = null
+        }
+        source.armed = true
+        long start = System.nanoTime()
+        DeviceBatch out = compute.next()
+        kernelNanos.addAndGet(System.nanoTime() - start)
+        lastRanOn = compute.stats.detail
+        batches.incrementAndGet()
+        rowsIn.addAndGet(n)
+        start = System.nanoTime()
+        def result = t.filter == null ? assemble(in, out, n) : compact(in, out, n)
+        outputNanos.addAndGet(System.nanoTime() - start)
+        rowsOut.addAndGet(result.numRows())
+        result
+    }
+
+    static final AtomicLong scanNanos = new AtomicLong(), outputNanos = new AtomicLong()
+
+    private void openScan() {
+        allocator = new RootAllocator()
+        scan = new ParquetScan(files, scanColumns, allocator, scanBatchSize)
+    }
+
+    /** the kernel reads the scan's own buffers, under the translator's column names */
+    private void bindScan(DeviceBatch scanBatch) {
+        compute?.close()
+        batch = new DeviceBatch(scanBatch.capacity)
+        t.deviceInputs.keySet().each { Integer i ->
+            batch.alias(SparkTranslator.Translation.col(i), scanBatch.device(scanColumns[i]))
+        }
+        source = new Source(batch, batch.columnNames.collectEntries { String c -> [c, batch.device(c).field] } as Map<String, Field>)
+        compute = new ComputeOperator(source, t.filter, t.computed ?: null, backend(), allocator)
+        compacted = null
+        arrowTargets?.each { it?.close() }
+        arrowTargets = null
+        def scanBatchRef = scanBatch
+        batch.rowCount = scanBatchRef.rowCount
+        source.batchRows = { -> scanBatchRef.rowCount }
+    }
+
+    private Backend backend() {
+        backendName == 'cpu' ? new CpuBackend() : new TornadoBackend(minCostForGpu: 0)
+    }
+
+    private void open(int capacity) {
+        close()
+        capacity = (capacity + 7) & ~7
+        allocator = new RootAllocator()
+        batch = new DeviceBatch(capacity)
+        deviceCols = [:]
+        t.deviceSchema().each { String name, Field f ->
+            deviceCols[name.substring(1) as int] = batch.addDevice(new DeviceColumn(allocator, f, capacity))
+        }
+        source = new Source(batch, t.deviceSchema())
+        compute = new ComputeOperator(source, t.filter, t.computed ?: null, backend(), allocator)
+        compacted = null
+        arrowTargets = null   // closed with the old allocator by close()
+    }
+
+    /** one bulk copy per column into the device-visible buffer, then the validity bits */
+    private static void stage(ColumnVector cv, DeviceColumn dc, int n) {
+        switch (dc.kernelType) {
+            case 'float': MemorySegment.copy(cv.getFloats(0, n), 0, ((FloatArray) dc.values).segment, ValueLayout.JAVA_FLOAT, 0, n); break
+            case 'double': MemorySegment.copy(cv.getDoubles(0, n), 0, ((DoubleArray) dc.values).segment, ValueLayout.JAVA_DOUBLE, 0, n); break
+            default: MemorySegment.copy(cv.getInts(0, n), 0, ((IntArray) dc.values).segment, ValueLayout.JAVA_INT, 0, n)
+        }
+        dc.vector.validityBuffer.setOne(0, (n + 7) >> 3)
+        if (cv.hasNull()) for (int i = 0; i < n; i++) if (cv.isNullAt(i)) dc.setNull(i)
+        dc.valueCount = n
+    }
+
+    /** no filter: computed columns are Arrow vectors over Xolve's buffers, the rest are the child's */
+    private ColumnarBatch assemble(ColumnVector[] in, DeviceBatch out, int n) {
+        int arity = t.passthrough.size()
+        ColumnVector[] cols = new ColumnVector[arity]
+        def targets = t.outputTypes.any { it instanceof BooleanType } ? vectors(n) : null
+        for (int j = 0; j < arity; j++) {
+            int p = t.passthrough[j]
+            if (p >= 0) { cols[j] = in[p]; continue }
+            FieldVector v = out.vector("o$j".toString())
+            cols[j] = t.outputTypes[j] instanceof BooleanType ? booleans((IntVector) v, targets[j], n) : new Borrowed(v)
+        }
+        new ColumnarBatch(cols, n)
+    }
+
+    /** booleans are kept as int 0/1 by the kernel: Spark needs a boolean vector */
+    private static ColumnVector booleans(IntVector v, WritableColumnVector target, int n) {
+        for (int r = 0; r < n; r++) {
+            if (v.isNull(r)) target.putNull(r) else target.putBoolean(r, v.get(r) != 0)
+        }
+        target
+    }
+
+    /** a filter: the selected row numbers once, then every output column copied in one tight loop */
+    private ColumnarBatch compact(ColumnVector[] in, DeviceBatch out, int n) {
+        int[] sel = selected == null || selected.length < n ? (selected = new int[n]) : selected
+        int k = 0
+        for (int r = 0; r < n; r++) if (out.isSelected(r)) sel[k++] = r
+        int arity = t.passthrough.size()
+        def targets = vectors(n)
+        if (arrowTargets == null) arrowTargets = new FieldVector[arity]
+        ColumnVector[] cols = new ColumnVector[arity]
+        for (int j = 0; j < arity; j++) {
+            int p = t.passthrough[j]
+            FieldVector arrow = p >= 0 ? (inArrow != null ? inArrow[p] : null) : out.vector("o$j".toString())
+            if (arrow != null && Compaction.supports(arrow)) {
+                // Arrow in, Arrow out: compacted on raw memory
+                if (arrowTargets[j] == null) arrowTargets[j] = Compaction.target(arrow, t.outputTypes[j] instanceof BooleanType, batch.capacity)
+                Compaction.compact(arrow, sel, k, arrowTargets[j])
+                cols[j] = new Borrowed(arrowTargets[j])
+            } else {
+                ColumnVector src = p >= 0 ? in[p] : new Borrowed(out.vector("o$j".toString()))
+                copyColumn(src, sel, k, targets[j], t.outputTypes[j], p < 0)
+                cols[j] = targets[j]
+            }
+        }
+        new ColumnarBatch(cols, k)
+    }
+
+    private static void copyColumn(ColumnVector src, int[] sel, int k, WritableColumnVector dst, DataType dt, boolean computed) {
+        boolean nulls = src.hasNull()
+        switch (dt) {
+            case FloatType:
+                for (int i = 0; i < k; i++) { int r = sel[i]; if (nulls && src.isNullAt(r)) dst.putNull(i) else dst.putFloat(i, src.getFloat(r)) }
+                break
+            case DoubleType:
+                for (int i = 0; i < k; i++) { int r = sel[i]; if (nulls && src.isNullAt(r)) dst.putNull(i) else dst.putDouble(i, src.getDouble(r)) }
+                break
+            case IntegerType:
+            case DateType:
+                for (int i = 0; i < k; i++) { int r = sel[i]; if (nulls && src.isNullAt(r)) dst.putNull(i) else dst.putInt(i, src.getInt(r)) }
+                break
+            case LongType:
+            case TimestampType:
+            case TimestampNTZType:
+                for (int i = 0; i < k; i++) { int r = sel[i]; if (nulls && src.isNullAt(r)) dst.putNull(i) else dst.putLong(i, src.getLong(r)) }
+                break
+            default:
+                for (int i = 0; i < k; i++) copy(src, sel[i], dst, i, dt, computed)
+        }
+    }
+
+    private WritableColumnVector[] vectors(int n) {
+        if (compacted == null || compactedCapacity < n) {
+            compacted?.each { it.close() }
+            compactedCapacity = Math.max(n, batch.capacity)
+            compacted = t.outputTypes.collect { DataType dt -> (WritableColumnVector) new OnHeapColumnVector(compactedCapacity, dt) } as WritableColumnVector[]
+        }
+        compacted.each { it.reset() }
+        compacted
+    }
+
+    private static void copy(ColumnVector src, int r, WritableColumnVector dst, int k, DataType dt, boolean computed) {
+        if (src.isNullAt(r)) { dst.putNull(k); return }
+        switch (dt) {
+            case BooleanType: dst.putBoolean(k, computed ? src.getInt(r) != 0 : src.getBoolean(r)); break
+            case ByteType: dst.putByte(k, src.getByte(r)); break
+            case ShortType: dst.putShort(k, src.getShort(r)); break
+            case IntegerType:
+            case DateType: dst.putInt(k, src.getInt(r)); break
+            case LongType:
+            case TimestampType:
+            case TimestampNTZType: dst.putLong(k, src.getLong(r)); break
+            case FloatType: dst.putFloat(k, src.getFloat(r)); break
+            case DoubleType: dst.putDouble(k, src.getDouble(r)); break
+            case StringType: byte[] b = src.getUTF8String(r).getBytes(); dst.putByteArray(k, b, 0, b.length); break
+            default: throw new IllegalStateException("can't compact $dt")
+        }
+    }
+
+    void close() {
+        compacted?.each { it.close() }
+        arrowTargets?.each { it?.close() }
+        arrowTargets = null
+        compute?.close()
+        if (scan != null) {
+            batch = null          // the scan's columns, aliased: the scan closes them
+            scan.close()
+            scan = null
+        }
+        batch?.close()
+        allocator?.close()
+        compacted = null; compute = null; batch = null; allocator = null
+    }
+
+    /**
+     * An ArrowColumnVector over one of Xolve's output vectors. Spark closes each batch after using it,
+     * which would release the vector; Xolve reuses it for the next batch, so close does nothing.
+     */
+    @CompileStatic
+    static class Borrowed extends ArrowColumnVector {
+        Borrowed(FieldVector v) { super(v) }
+
+        void close() {}
+    }
+
+    @CompileStatic
+    static class Source implements Operator {
+        final DeviceBatch batch
+        final Map<String, Field> outputFields
+        final Stats stats = new Stats('SparkBatch')
+        boolean armed
+        /** as the scan: the row count of the scan's current batch */
+        Closure<Integer> batchRows
+
+        Source(DeviceBatch batch, Map<String, Field> fields) { this.batch = batch; this.outputFields = fields }
+
+        DeviceBatch next() {
+            if (!armed) return null
+            armed = false
+            if (batchRows != null) batch.rowCount = batchRows()
+            batch
+        }
+
+        List<Operator> getChildren() { [] }
+
+        void close() {}
+    }
+}

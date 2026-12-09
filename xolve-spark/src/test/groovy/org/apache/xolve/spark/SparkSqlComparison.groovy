@@ -1,0 +1,127 @@
+package org.apache.xolve.spark
+
+import org.apache.spark.sql.SparkSession
+
+import java.nio.file.Files
+import java.nio.file.Path
+
+/**
+ * Ordinary Spark SQL, run twice: by Spark alone, and with the Xolve extension enabled. Every row is
+ * compared exactly; the planner's decisions say what ran where and why.
+ * <p>
+ * Usage: SparkSqlComparison [rows=N] [runs=N] [batch=N] [only=text]
+ */
+class SparkSqlComparison {
+    static final String HEAVY = (1..12).collect { k -> "price * qty * CAST(0.0$k AS FLOAT) - tax * (price + CAST($k AS FLOAT)) * (qty - tax)" }.join(' + ')
+    static final String HAVERSINE = '2 * 6371 * ASIN(SQRT(POWER(SIN((lat - 51.5) * 0.0174533 / 2), 2) + ' +
+            'COS(lat * 0.0174533) * COS(51.5 * 0.0174533) * POWER(SIN((lon + 0.12) * 0.0174533 / 2), 2)))'
+
+    /** name -> [sql, settings for this query] */
+    static final Map<String, List> QUERIES = [
+        'float polynomial, nullable input, strings passed through (GPU)': [
+            "SELECT id, category, $HEAVY AS score FROM sales WHERE qty * price > CAST(100 AS FLOAT) OR qty IS NULL", [:]],
+        'cheap float arithmetic (below the cost floor)': [
+            'SELECT id, price * qty AS revenue FROM sales WHERE qty IS NOT NULL', [:]],
+        'double haversine, ANSI mode: its division keeps it in Spark': [
+            "SELECT id, $HAVERSINE AS km FROM sales", [:]],
+        'double haversine, ANSI off: GPU without fp64 declines': [
+            "SELECT id, $HAVERSINE AS km FROM sales", ['spark.sql.ansi.enabled': 'false']],
+        'double haversine, ANSI off, on Xolve\'s CPU backend': [
+            "SELECT id, $HAVERSINE AS km FROM sales", ['spark.xolve.backend': 'cpu', 'spark.sql.ansi.enabled': 'false']],
+        'NaN ordering: sqrt of negatives compared (CPU backend)': [
+            'SELECT id, SQRT(price - 100) AS s, SQRT(price - 100) > 5 AS far, SQRT(price - 100) = SQRT(tax - 1) AS same FROM sales',
+            ['spark.xolve.backend': 'cpu']],
+        'division in ANSI mode (Spark 4 default)': [
+            'SELECT id, price / qty AS unit FROM sales', ['spark.xolve.backend': 'cpu']],
+        'division outside ANSI mode: x / 0 is NULL': [
+            'SELECT id, price / (qty - 5) AS unit FROM sales', ['spark.xolve.backend': 'cpu', 'spark.sql.ansi.enabled': 'false']],
+        'integer arithmetic': [
+            'SELECT id, region * 1000 + id AS code FROM sales WHERE region > 2', ['spark.xolve.backend': 'cpu']],
+    ]
+
+    static void main(String[] argv) {
+        def opts = argv.collectEntries { String a -> a.split('=', 2).toList() }
+        int rows = (opts.rows ?: '1000000') as int, runs = (opts.runs ?: '2') as int
+        def spark = SparkSession.builder().master('local[2]').appName('xolve')
+                .config('spark.sql.extensions', 'org.apache.xolve.spark.XolveSparkExtensions')
+                .config('spark.sql.parquet.columnarReaderBatchSize', '65536')
+                .config('spark.ui.enabled', 'false')
+                .config('spark.xolve.batchSize', (String) (opts.batch ?: '65536'))
+                .config('spark.sql.shuffle.partitions', '2')
+                .getOrCreate()
+        spark.sparkContext().setLogLevel('ERROR')
+        Path dir = Path.of("build/spark-sales-$rows").toAbsolutePath()
+        if (!Files.exists(dir.resolve('_SUCCESS'))) {
+            spark.conf().set('spark.xolve.enabled', 'false')
+            spark.range(rows).selectExpr('CAST(id AS INT) id', 'CAST(id % 8 AS INT) region',
+                    'CAST(1 + FLOOR(RAND(1) * 20000) / 100 AS FLOAT) price',
+                    'IF(RAND(2) < 0.1, NULL, CAST(1 + FLOOR(RAND(3) * 20) AS FLOAT)) qty',
+                    'CAST(FLOOR(RAND(4) * 4) * 0.05 AS FLOAT) tax',
+                    '50 + RAND(5) * 5 lat', '-5 + RAND(6) * 6 lon',
+                    "ELEMENT_AT(ARRAY('books', 'games', 'garden', 'kitchen', 'music'), CAST(1 + FLOOR(RAND(7) * 5) AS INT)) category")
+                    .write().mode('overwrite').parquet(dir.toString())
+        }
+        spark.read().parquet(dir.toString()).createOrReplaceTempView('sales')
+
+        QUERIES.findAll { String name, List q -> !opts.only || name.contains((String) opts.only) }.each { String name, List q ->
+            String sql = q[0]
+            Map<String, String> settings = (Map<String, String>) q[1]
+            println "\n=== $name"
+            spark.conf().set('spark.xolve.backend', settings['spark.xolve.backend'] ?: 'gpu')
+            spark.conf().set('spark.sql.ansi.enabled', settings['spark.sql.ansi.enabled'] ?: 'true')
+            def (List<String> plain, long plainMs) = run(spark, sql, false, runs)
+            Map<String, Long> times = [:]
+            ['false': "over Spark's scan", 'true': 'as the scan'].each { String scan, String how ->
+                spark.conf().set('spark.xolve.scan', scan)
+                XolvePlanning.decisions.clear()
+                def (List<String> xolve, long xolveMs) = run(spark, sql, true, runs) {
+                    // the counters show the last execution only
+                    [XolveBatchIterator.rowsIn, XolveBatchIterator.rowsOut, XolveBatchIterator.batches,
+                     XolveBatchIterator.kernelNanos, XolveBatchIterator.scanNanos, XolveBatchIterator.outputNanos]*.set(0)
+                }
+                times[how] = xolveMs
+                println "  [$how]"
+                println "    decision : ${XolvePlanning.decisions ? XolvePlanning.decisions.unique().join('\n               ') : '(no Project/Filter reached the rule)'}"
+                if (XolveBatchIterator.batches.get() > 0) {
+                    printf '    xolve    : %,d rows in, %,d out, %d batches, kernel %s, %.0f ms in kernels%s, %.0f ms building output (last run, summed over tasks)%n',
+                            XolveBatchIterator.rowsIn.get(), XolveBatchIterator.rowsOut.get(), XolveBatchIterator.batches.get(),
+                            XolveBatchIterator.lastRanOn, XolveBatchIterator.kernelNanos.get() / 1e6d,
+                            XolveBatchIterator.scanNanos.get() ? String.format(', %.0f ms scanning', XolveBatchIterator.scanNanos.get() / 1e6d) : '',
+                            XolveBatchIterator.outputNanos.get() / 1e6d
+                } else println '    xolve    : did not run'
+                println "    results  : ${compare(plain, xolve)}"
+            }
+            printf '  time     : Spark alone %,d ms; Xolve over Spark\'s scan %,d ms; Xolve as the scan %,d ms (best of %d)%n',
+                    plainMs, times["over Spark's scan"], times['as the scan'], runs
+        }
+        spark.stop()
+    }
+
+    /**
+     * The rows (collected once, sorted, for the comparison) and the best time of {@code runs}
+     * executions into Spark's no-op sink, which consumes every row without shipping it to the driver.
+     */
+    static List run(SparkSession spark, String sql, boolean xolve, int runs, Closure beforeLast = null) {
+        spark.conf().set('spark.xolve.enabled', xolve.toString())
+        List<String> out
+        try {
+            out = spark.sql(sql).collectAsList().collect { it.toString() }
+        } catch (Exception e) {
+            return [["ERROR ${e.class.simpleName}: ${e.message?.readLines()?.first()}".toString()], 0L]
+        }
+        long best = Long.MAX_VALUE
+        runs.times { int i ->
+            if (i == runs - 1) beforeLast?.call()
+            long start = System.nanoTime()
+            spark.sql(sql).write().format('noop').mode('overwrite').save()
+            best = Math.min(best, System.nanoTime() - start)
+        }
+        [out.sort(), (best / 1e6d) as long]
+    }
+
+    static String compare(List<String> expected, List<String> actual) {
+        if (expected == actual) return "identical (${String.format('%,d', expected.size())} rows)"
+        def missing = expected - actual, extra = actual - expected
+        "DIFFERENT: ${expected.size()} vs ${actual.size()} rows; e.g. Spark ${missing.take(2)} vs Xolve ${extra.take(2)}"
+    }
+}

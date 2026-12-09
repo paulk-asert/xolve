@@ -1,0 +1,416 @@
+package org.apache.xolve.sql
+
+import groovy.transform.CompileStatic
+import org.apache.arrow.memory.BufferAllocator
+import org.apache.arrow.memory.RootAllocator
+import org.apache.arrow.vector.FieldVector
+import org.apache.arrow.vector.util.Text
+import org.apache.calcite.config.Lex
+import org.apache.calcite.plan.RelOptUtil
+import org.apache.calcite.plan.hep.HepPlanner
+import org.apache.calcite.plan.hep.HepProgramBuilder
+import org.apache.calcite.rel.RelFieldCollation
+import org.apache.calcite.rel.RelNode
+import org.apache.calcite.rel.core.Aggregate
+import org.apache.calcite.rel.core.AggregateCall
+import org.apache.calcite.rel.core.Filter
+import org.apache.calcite.rel.core.Project
+import org.apache.calcite.rel.core.Sort
+import org.apache.calcite.rel.core.TableScan
+import org.apache.calcite.rel.rules.CoreRules
+import org.apache.calcite.rel.type.RelDataType
+import org.apache.calcite.rex.RexLiteral
+import org.apache.calcite.schema.SchemaPlus
+import org.apache.calcite.sql.SqlKind
+import org.apache.calcite.sql.parser.SqlParser
+import org.apache.calcite.sql.type.SqlTypeName
+import org.apache.calcite.tools.Frameworks
+import org.apache.xolve.Query
+import org.apache.xolve.Result
+import org.apache.xolve.exec.Backend
+import org.apache.xolve.expr.Col
+import org.apache.xolve.expr.Expr
+import org.apache.xolve.expr.RowEvaluator
+import org.apache.xolve.memory.DeviceBatch
+import org.apache.xolve.ops.HashAggregate
+import org.apache.xolve.ops.Operator
+
+import java.nio.file.Path
+import java.util.function.Consumer
+
+/**
+ * SQL for Xolve. Apache Calcite parses, validates and plans the query against Parquet tables; the
+ * logical plan is then translated:
+ * <ul>
+ *   <li>scan, filters, projections and one GROUP BY become one Xolve {@link Query}, which fuses them
+ *   into generated kernels (on the GPU or the CPU, as Xolve's planner decides)</li>
+ *   <li>what follows the GROUP BY (HAVING, expressions over aggregates, ORDER BY, LIMIT) runs on the
+ *   host over the few result rows, through {@link RowEvaluator}</li>
+ * </ul>
+ * Anything else (joins, subqueries, strings in expressions, integer arithmetic...) is refused with
+ * the reason; there is no other engine underneath to fall back to.
+ * <pre>
+ *   def sql = new XolveSql().table('sales', Path.of('build/sales'))
+ *   sql.execute('SELECT region, SUM(price * qty) AS revenue FROM sales WHERE price > 20 GROUP BY region')
+ * </pre>
+ */
+@CompileStatic
+class XolveSql {
+    private final SchemaPlus schema = Frameworks.createRootSchema(true)
+    final Map<String, FileTable> tables = [:]
+
+    XolveSql table(String name, Path path) { table(name, new ParquetTable(path)) }
+
+    /** a table someone else plans (a table format: Iceberg's snapshots, partitions and statistics) */
+    /** files of any format as a table: a ParquetTable, xolve-orc's OrcTable... */
+    XolveSql table(String name, FileTable t) {
+        schema.add(name, t)
+        tables[name] = t
+        this
+    }
+
+    // ---- planning
+
+    /** a query planned for Xolve: the device part as a Query, then host steps, then the output */
+    static class Plan {
+        String sql
+        String calcitePlan
+        Query query
+        /** what the query's batches hold: the Xolve column name of each field, in order */
+        List<String> fields
+        /** the fields of the rows the host steps finish with, in output order */
+        List<String> outputFields
+        /** host steps over result rows (Maps by field name): each takes and returns the rows */
+        final List<HostStep> host = []
+        /** the table scanned (one table: joins aren't supported) */
+        FileTable table
+        /** true if the plan has a GROUP BY (or a global aggregate): its floating point results are double */
+        boolean aggregated
+        /** output column names and SQL types, in order */
+        List<String> columns
+        List<SqlTypeName> types
+        List<String> describe = []
+
+        String explain() {
+            (["SQL: $sql".toString(), 'Calcite plan:', calcitePlan.readLines().collect { '  ' + it }.join('\n'),
+              'Xolve:'] + describe.collect { '  ' + it }).join('\n')
+        }
+    }
+
+    static abstract class HostStep {
+        String text
+        abstract List<Map<String, Object>> apply(List<Map<String, Object>> rows)
+        String toString() { text }
+    }
+
+    /** Calcite's logical plan for a query, after the rules that line it up for fusion */
+    RelNode rel(String sql) {
+        def config = Frameworks.newConfigBuilder()
+                .defaultSchema(schema)
+                // identifiers as written, matched case-insensitively; double quotes for quoting
+                .parserConfig(SqlParser.config().withLex(Lex.JAVA).withQuoting(org.apache.calcite.avatica.util.Quoting.DOUBLE_QUOTE)
+                        .withCaseSensitive(false))
+                // the standard functions, and TANH (a library function in Calcite; Xolve has a kernel for it)
+                .operatorTable(org.apache.calcite.sql.util.SqlOperatorTables.chain(
+                        org.apache.calcite.sql.fun.SqlStdOperatorTable.instance(),
+                        org.apache.calcite.sql.util.SqlOperatorTables.of(org.apache.calcite.sql.fun.SqlLibraryOperators.TANH)))
+                .build()
+        def planner = Frameworks.getPlanner(config)
+        RelNode rel
+        try {
+            rel = planner.rel(planner.validate(planner.parse(sql))).project()
+        } finally {
+            planner.close()
+        }
+        def hep = new HepPlanner(new HepProgramBuilder()
+                .addRuleInstance(CoreRules.FILTER_PROJECT_TRANSPOSE)   // filters first: they fuse with what follows
+                .addRuleInstance(CoreRules.FILTER_MERGE)
+                // merge projections however large the merged expressions get: Calcite's default (bloat
+                // 100) keeps a model's projection apart from the features it uses many times, but Xolve's
+                // kernel generator computes common subexpressions once, so merging only enables fusion
+                .addRuleInstance(org.apache.calcite.rel.rules.ProjectMergeRule.Config.DEFAULT.withBloat(1_000_000).toRule())
+                .addRuleInstance(CoreRules.PROJECT_REMOVE)
+                .build())
+        hep.root = rel
+        hep.findBestExp()
+    }
+
+    Plan plan(String sql) {
+        RelNode rel = rel(sql)
+        def plan = new Plan(sql: sql, calcitePlan: RelOptUtil.toString(rel))
+        def frame = translate(rel, plan)
+        if (plan.fields == null) plan.fields = frame.fields
+        plan.outputFields = frame.fields
+        plan.columns = rel.rowType.fieldNames
+        plan.types = rel.rowType.fieldList.collect { it.type.sqlTypeName }
+        if (!frame.host) plan.describe << "rows out: ${frame.fields}".toString()
+        plan
+    }
+
+    /** where a plan is: the Xolve column of each field, and whether we are past the device part */
+    private static class Frame {
+        List<String> fields
+        boolean host
+    }
+
+    private int names = 0
+
+    private String fresh(String prefix) { "${prefix}${names++}".toString() }
+
+    private Frame translate(RelNode rel, Plan plan) {
+        switch (rel) {
+            case TableScan:
+                def name = ((TableScan) rel).table.qualifiedName.last()
+                def table = tables[name] ?: tables.find { k, v -> k.equalsIgnoreCase(name) }?.value
+                if (table == null) throw new RexToXolve.Refused("table $name")
+                plan.query = Query.files(table.format, table.files as Object[])
+                plan.table = table
+                plan.describe << "scan ${table.path} (${table.files.size()} file(s))".toString()
+                return new Frame(fields: rel.rowType.fieldNames, host: false)
+            case Filter:
+                def f = (Filter) rel
+                def frame = translate(f.input, plan)
+                def rex = new RexToXolve(frame.fields, rel.cluster.rexBuilder)
+                Expr condition = rex.predicate(f.condition)
+                if (f.input instanceof TableScan && plan.table != null) {
+                    // straight over the table: let it prune files (partitions, column statistics)
+                    def files = plan.table.filesFor(condition)
+                    // nothing can match: one file still gives the scan its schema, and the filter rejects its rows
+                    if (files.isEmpty()) files = plan.table.files.take(1)
+                    plan.query = Query.files(plan.table.format, files as Object[])
+                    plan.describe[plan.describe.size() - 1] = "scan ${plan.table.path} (${plan.table.describePruning(condition)})".toString()
+                }
+                if (!frame.host) {
+                    plan.query.filter(condition)
+                    plan.describe << "filter $condition".toString()
+                } else {
+                    plan.host << ([text: "host filter $condition".toString(), condition: condition] as FilterStep)
+                    plan.describe << "host: filter $condition".toString()
+                }
+                return frame
+            case Project:
+                def p = (Project) rel
+                def frame = translate(p.input, plan)
+                def rex = new RexToXolve(frame.fields, rel.cluster.rexBuilder)
+                List<String> fields = []
+                LinkedHashMap<String, Expr> outputs = [:]
+                p.projects.each { node ->
+                    def t = rex.translate(node)
+                    if (t.expr instanceof Col) {
+                        // a column passes through under its own name (strings can only pass through)
+                        String c = ((Col) t.expr).name
+                        outputs[c] = t.expr
+                        fields << c
+                    } else {
+                        if (t.type == 'string') throw new RexToXolve.Refused("string expression $node")
+                        String name = fresh('e')
+                        outputs[name] = t.expr
+                        fields << name
+                    }
+                }
+                if (!frame.host) {
+                    plan.query.project(outputs as Map<String, Object>)
+                    plan.describe << "project ${outputs.collect { k, v -> v instanceof Col && ((Col) v).name == k ? k : "$k = $v" }.join(', ')}".toString()
+                } else {
+                    plan.host << ([text: "host project".toString(), outputs: outputs] as ProjectStep)
+                    plan.describe << "host: project ${outputs.collect { k, v -> "$k = $v" }.join(', ')}".toString()
+                }
+                return new Frame(fields: fields, host: frame.host)
+            case Aggregate:
+                def a = (Aggregate) rel
+                def frame = translate(a.input, plan)
+                if (frame.host) throw new RexToXolve.Refused('an aggregate over an aggregate')
+                if (a.groupSets.size() != 1) throw new RexToXolve.Refused('GROUPING SETS')
+                List<String> keys = a.groupSet.asList().collect { int i -> frame.fields[i] }
+                List<HashAggregate.Agg> aggs = []
+                List<String> fields = new ArrayList<>(keys)
+                a.aggCallList.each { AggregateCall call -> aggs << aggregate(call, frame.fields, fields) }
+                plan.query.aggregate(keys, aggs as HashAggregate.Agg[])
+                plan.describe << "group by ${keys}: ${aggs.collect { "${it.fn}(${it.column ?: '*'}) AS ${it.alias}" }.join(', ')}".toString()
+                plan.fields = fields       // the device part ends here
+                plan.aggregated = true
+                return new Frame(fields: fields, host: true)
+            case Sort:
+                def s = (Sort) rel
+                def frame = translate(s.input, plan)
+                if (!frame.host) plan.fields = frame.fields
+                plan.host << sortStep(s, frame.fields)
+                plan.describe << "host: ${plan.host.last().text}".toString()
+                return new Frame(fields: frame.fields, host: true)
+        }
+        throw new RexToXolve.Refused("${rel.relTypeName}: not supported by Xolve's SQL front end yet")
+    }
+
+    private HashAggregate.Agg aggregate(AggregateCall call, List<String> input, List<String> fields) {
+        if (call.distinct) throw new RexToXolve.Refused("DISTINCT in $call")
+        if (call.filterArg >= 0) throw new RexToXolve.Refused("FILTER in $call")
+        String alias = fresh('a')
+        fields << alias
+        String column = call.argList ? input[call.argList[0]] : null
+        switch (call.aggregation.kind) {
+            case SqlKind.SUM:
+            case SqlKind.SUM0: return HashAggregate.sum(column, alias)
+            case SqlKind.AVG: return HashAggregate.avg(column, alias)
+            case SqlKind.MIN: return HashAggregate.min(column, alias)
+            case SqlKind.MAX: return HashAggregate.max(column, alias)
+            case SqlKind.COUNT: return HashAggregate.count(column, alias)
+        }
+        throw new RexToXolve.Refused("aggregate ${call.aggregation.name}")
+    }
+
+    private static HostStep sortStep(Sort s, List<String> fields) {
+        List<RelFieldCollation> keys = s.collation.fieldCollations
+        int offset = s.offset == null ? 0 : ((RexLiteral) s.offset).getValueAs(Integer)
+        int fetch = s.fetch == null ? -1 : ((RexLiteral) s.fetch).getValueAs(Integer)
+        String text = [keys ? "order by ${keys.collect { "${fields[it.fieldIndex]} ${it.direction.shortString}" }.join(', ')}" : null,
+                       offset ? "offset $offset" : null, fetch >= 0 ? "limit $fetch" : null].findAll().join(' ')
+        new HostStep() {
+            List<Map<String, Object>> apply(List<Map<String, Object>> rows) {
+                List<Map<String, Object>> out = rows
+                if (keys) {
+                    out = rows.toSorted { Map<String, Object> x, Map<String, Object> y ->
+                        for (RelFieldCollation k : keys) {
+                            int c = compare(x[fields[k.fieldIndex]], y[fields[k.fieldIndex]], k)
+                            if (c != 0) return c
+                        }
+                        0
+                    }
+                }
+                int to = fetch < 0 ? out.size() : Math.min(out.size(), offset + fetch)
+                offset >= out.size() ? [] : out.subList(offset, to)
+            }
+
+            {
+                this.text = text
+            }
+        }
+    }
+
+    private static int compare(Object a, Object b, RelFieldCollation k) {
+        boolean desc = k.direction.descending
+        if (a == null || b == null) {
+            if (a == b) return 0
+            // Calcite's default: NULLs last ascending, first descending, unless the query says otherwise
+            boolean nullsFirst = k.nullDirection == RelFieldCollation.NullDirection.FIRST
+            return a == null ? (nullsFirst ? -1 : 1) : (nullsFirst ? 1 : -1)
+        }
+        int c = a instanceof Number && b instanceof Number ? Double.compare(((Number) a).doubleValue(), ((Number) b).doubleValue())
+                : ((Comparable) a).compareTo(b)
+        desc ? -c : c
+    }
+
+    static class FilterStep extends HostStep {
+        Expr condition
+        List<Map<String, Object>> apply(List<Map<String, Object>> rows) {
+            rows.findAll { Map<String, Object> r -> RowEvaluator.eval(condition, r) == Boolean.TRUE }
+        }
+    }
+
+    static class ProjectStep extends HostStep {
+        LinkedHashMap<String, Expr> outputs
+        List<Map<String, Object>> apply(List<Map<String, Object>> rows) {
+            List<Map<String, Object>> result = []
+            rows.each { Map<String, Object> r ->
+                Map<String, Object> out = [:]
+                outputs.each { String k, Expr e -> out[k] = RowEvaluator.eval(e, r) }
+                result << out
+            }
+            result
+        }
+    }
+
+    // ---- execution
+
+    static class SqlResult {
+        List<String> columns
+        List<List<Object>> rows
+        double millis
+        String backend
+        List<String> profile
+        Plan plan
+
+        String table() {
+            def cells = rows.collect { r -> r.collect { v -> v instanceof Float || v instanceof Double ? String.format('%,.2f', v) : String.valueOf(v) } }
+            def widths = (0..<columns.size()).collect { int i -> Math.max(columns[i].size(), cells.collect { it[i].size() }.max() ?: 0) }
+            def line = { List<String> vs -> (0..<vs.size()).collect { int i -> vs[i].padLeft(widths[i]) }.join(' | ') }
+            ([line(columns), widths.collect { '-' * it }.join('-+-')] + cells.collect { line(it) }).join('\n')
+        }
+    }
+
+    SqlResult execute(String sql, Backend backend = Query.backend('auto')) {
+        List<List<Object>> rows = []
+        def plan = plan(sql)
+        long start = System.nanoTime()
+        def profile = run(plan, backend, { Object[] r -> rows << (r as List<Object>) } as Consumer<Object[]>)
+        new SqlResult(columns: plan.columns, rows: rows, millis: (System.nanoTime() - start) / 1e6d,
+                backend: backend.name, profile: profile, plan: plan)
+    }
+
+    String explain(String sql) { plan(sql).explain() }
+
+    /**
+     * Runs a plan, handing each output row (in the output columns' order and SQL types) to the
+     * consumer as it comes out of the batches. Returns the operator profile.
+     */
+    static List<String> run(Plan plan, Backend backend, Consumer<Object[]> out) {
+        List<String> profile = null
+        List<Map<String, Object>> collected = plan.host ? [] : null
+        new RootAllocator().withCloseable { BufferAllocator allocator ->
+            Operator root = plan.query.build(backend, allocator)
+            try {
+                DeviceBatch b
+                while ((b = root.next()) != null) {
+                    FieldVector[] vectors = plan.fields.collect { b.vector(it) } as FieldVector[]
+                    int n = b.rowCount
+                    for (int r = 0; r < n; r++) {
+                        if (!b.isSelected(r)) continue
+                        if (collected != null) {
+                            Map<String, Object> row = [:]
+                            for (int c = 0; c < vectors.length; c++) row[plan.fields[c]] = value(vectors[c], r)
+                            collected << row
+                        } else {
+                            Object[] row = new Object[vectors.length]
+                            for (int c = 0; c < vectors.length; c++) row[c] = coerce(value(vectors[c], r), plan.types[c])
+                            out.accept(row)
+                        }
+                    }
+                }
+                profile = new Result([], 0, root, backend.name).profile
+            } finally {
+                root.close()
+            }
+        }
+        if (collected != null) {
+            List<Map<String, Object>> rows = collected
+            plan.host.each { HostStep s -> rows = s.apply(rows) }
+            List<String> fields = plan.outputFields
+            rows.each { Map<String, Object> r ->
+                Object[] row = new Object[fields.size()]
+                for (int c = 0; c < row.length; c++) row[c] = coerce(r[fields[c]], plan.types[c])
+                out.accept(row)
+            }
+        }
+        profile
+    }
+
+    private static Object value(FieldVector v, int r) {
+        def o = v.getObject(r)
+        o instanceof Text ? o.toString() : o
+    }
+
+    /**
+     * Values in their SQL type's Java form. Integer types are exact (an INTEGER AVG truncates, as
+     * in Calcite); floating point keeps Xolve's precision (a SUM over REAL is accumulated in double).
+     */
+    static Object coerce(Object v, SqlTypeName type) {
+        if (v == null) return null
+        switch (type) {
+            case SqlTypeName.BOOLEAN: return v instanceof Number ? ((Number) v).intValue() != 0 : v
+            case SqlTypeName.INTEGER: return ((Number) v).intValue()
+            case SqlTypeName.BIGINT: return ((Number) v).longValue()
+            case SqlTypeName.DOUBLE:
+            case SqlTypeName.FLOAT: return ((Number) v).doubleValue()
+            default: return v
+        }
+    }
+}

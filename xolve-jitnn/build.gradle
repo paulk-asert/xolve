@@ -1,0 +1,46 @@
+plugins { id 'groovy' }
+
+// jitNN (beestream-ai/jitNN, Apache-2.0) is not on Maven Central yet: build it locally with
+//   cd jitNN && ./mvnw install -DskipTests -pl jitnn-core,jitnn-nn,jitnn-onnx -am   (JDK 22+)
+// It needs JDK 22+ and TornadoVM's -jdk22plus artifacts, so this module runs on JDK 25, while the
+// core (compiled for 21) and xolve-flink (Flink 2.3 has no JDK 22+ profile) stay on 21.
+def jitnnVersion = '0.1.0-SNAPSHOT'
+def tornado22 = tornadoVersion.replace('-jdk21', '-jdk22plus')
+
+repositories {
+    mavenLocal { content { includeGroup 'ai.beestream' } }
+    mavenCentral()
+}
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(25) } }
+
+configurations {
+    tornadoRuntime
+}
+
+dependencies {
+    implementation rootProject
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    implementation "ai.beestream:jitnn-core:$jitnnVersion"
+    implementation "ai.beestream:jitnn-nn:$jitnnVersion"
+    implementation "io.github.beehive-lab:tornado-api:$tornado22"
+    tornadoRuntime "io.github.beehive-lab:tornado-runtime:$tornado22"
+    tornadoRuntime "io.github.beehive-lab:tornado-drivers-${rootProject.ext.tornadoDriver}:$tornado22"
+}
+
+def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED',
+                '--add-modules', 'jdk.incubator.vector']
+def extra = providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])
+
+// whisky profiles -> Parquet -> Xolve scan -> jitNN k-means (fit on the GPU, predict per batch
+// over the Arrow columns without copying) -> Xolve aggregate; on jitNN's TornadoVM and CPU backends
+tasks.register('whiskyDemo', JavaExec) {
+    group = 'application'
+    description = 'Clusters synthetic whisky profiles with jitNN k-means inside a Xolve query'
+    mainClass = 'org.apache.xolve.jitnn.WhiskyClustering'
+    classpath = sourceSets.main.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+    jvmArgs(jvmFlags + extra)
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}

@@ -1,0 +1,77 @@
+plugins { id 'groovy' }
+
+// The accelerator SPI and IR exist only on the gpu-offload branch of beestream-ai/flink: no Flink
+// release has them (a FLIP would be needed). Build it locally under its own version, so it never
+// stands in for a real Flink release. See DESIGN.md section 5b for the commands.
+def flinkVersion = '2.3.0-gpu-offload'
+
+repositories {
+    mavenLocal {
+        content { includeVersionByRegex 'org\\.apache\\.flink', '.*', '2\\.3\\.0-gpu-offload' }
+    }
+    mavenCentral()
+}
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+configurations {
+    tornadoRuntime
+}
+
+dependencies {
+    implementation rootProject
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    implementation "org.apache.arrow:arrow-memory-unsafe:$arrowVersion"
+    compileOnly "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    compileOnly "org.apache.flink:flink-table-runtime:$flinkVersion"
+    compileOnly "org.apache.flink:flink-table-common:$flinkVersion"
+    compileOnly "org.apache.flink:flink-streaming-java:$flinkVersion"
+
+    testImplementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    testImplementation "org.apache.flink:flink-table-api-java-bridge:$flinkVersion"
+    testImplementation "org.apache.flink:flink-table-planner-loader:$flinkVersion"
+    testImplementation "org.apache.flink:flink-table-runtime:$flinkVersion"
+    testImplementation "org.apache.flink:flink-clients:$flinkVersion"
+    testImplementation "org.apache.flink:flink-connector-files:$flinkVersion"
+    testImplementation "org.apache.flink:flink-csv:$flinkVersion"
+    testRuntimeOnly 'org.slf4j:slf4j-simple:2.0.17'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+
+    tornadoRuntime "io.github.beehive-lab:tornado-runtime:$tornadoVersion"
+    tornadoRuntime "io.github.beehive-lab:tornado-drivers-${rootProject.ext.tornadoDriver}:$tornadoVersion"
+}
+
+def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--add-opens=java.base/java.util=ALL-UNNAMED',
+                '--add-opens=java.base/java.lang=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED', '--enable-preview']
+def java21 = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+def extra = providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+}
+
+// Flink SQL run by Flink alone and with Xolve as the accelerator provider, compared row by row.
+// TornadoVM is on the class path unless -Pcpu is given (then Xolve declines and Flink runs alone).
+tasks.register('flinkDemo', JavaExec) {
+    group = 'application'
+    description = 'Runs Flink SQL with and without the Xolve accelerator provider and compares the results'
+    mainClass = 'org.apache.xolve.flink.FlinkSqlComparison'
+    classpath = sourceSets.test.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
+    javaLauncher = java21
+    jvmArgs(jvmFlags + extra)
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}
+
+// the analytics + AI demo in Flink: Flink alone vs Flink with the model's Calc in Xolve (CPU backend)
+tasks.register('flinkFraudDemo', JavaExec) {
+    group = 'application'
+    description = 'Fraud scoring in Flink SQL: Flink alone vs the accelerator with Xolve'
+    mainClass = 'org.apache.xolve.flink.FlinkFraudScoring'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = java21
+    jvmArgs(jvmFlags + extra)
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}

@@ -1,0 +1,156 @@
+# Xolve
+
+A JVM-native, ASF-flavoured take on a composable execution engine: Arrow + Parquet + Groovy +
+TornadoVM (+ jitLLM). [EXAMPLES.md](EXAMPLES.md) is a tour of the features, one runnable example each;
+[DESIGN.md](DESIGN.md) has the design and the measurements, and [PITCH.md](PITCH.md) says why other
+Apache projects might care.
+
+![Xolve under Spark, Flink, Beam, Wayang, its own SQL front end, Groovy and Python, with models in the query](docs/img/xolve-overview.svg)
+
+The same Xolve brick sits under every stack, as Velox does under Presto, Spark (Gluten) and
+PyTorch, and models run inside it: a trained fraud-scoring network compiles into the same fused
+kernel as the analytics around it, under every engine (DESIGN.md §5o). Solid shapes are built and
+tested in this repo; dashed ones are on the roadmap (Apache Ossie, a Groovy dataflow DAG,
+Burr, jitLLM and Velox as a peer engine). `python3 docs/img/make-overview.py docs/img/xolve-overview.svg`
+regenerates it.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `src/main/groovy/org/apache/xolve/memory` | `DeviceColumn`/`DeviceBatch`: Arrow vectors that are also TornadoVM arrays |
+| `.../expr` | IR, Groovy DSL, Groovy-syntax parser, simplifier, function registry |
+| `.../codegen` | kernel generator (Groovy source with `@GpuKernel`), runtime compiler and class loader |
+| `.../exec` | CPU (fork/join) and TornadoVM backends, cost-based placement, fallback |
+| `.../ops` | ParquetScan, ValuesScan, fused FilterProject, HashAggregate, Enrich |
+| `.../ai` | `BatchModel` SPI for in-process models; `FraudModel`: a trained network compiled into Xolve expressions and SQL (DESIGN.md §5o) |
+| `Query`, `Result`, `XolveDemo`, `KernelBench` | fluent API, demo, benchmark |
+| `gpukernel/` | the `@GpuKernel` AST transform from github.com/paulk-asert/groovy-tornadovm |
+| `xolve-jitllm/` | `JitLlmModel`: jitLLM behind the `BatchModel` SPI |
+| `xolve-flink/` | Xolve as a Flink `AcceleratorProvider` (needs the gpu-offload Flink fork, see DESIGN.md §5b) |
+| `notebooks/` | Xolve in Jupyter on the groovy-jupyter Groovy kernel, saved with their outputs: `xolve-tour.ipynb` (CPU) and `xolve-tour-gpu.ipynb` (TornadoVM; `./gradlew :xolve-sql:notebookLibGpu` first), see DESIGN.md §5t |
+| `xolve-flight/` (Flight SQL) | Arrow Flight SQL (`XolveFlightSqlServer`), a SQLAlchemy dialect over ADBC (`python/xolve-sqlalchemy`), and an Apache Superset dashboard over Xolve, see DESIGN.md §5s |
+| `xolve-dolphinscheduler/` | Apache DolphinScheduler: the fraud-scoring workflow as Shell tasks, defined and run through its REST API, see DESIGN.md §5r |
+| `xolve-orc/` | Apache ORC files through ORC's Java library, under the same queries as Parquet (fused kernels, partitions by stripe) and as Xolve SQL tables (`OrcTable`), see DESIGN.md §5q |
+| `xolve-opendal/` | Apache OpenDAL as java.nio file systems: Parquet on S3, GCS, Azure (and OpenDAL's memory and fs services) wherever Xolve takes a Path, see DESIGN.md §5p |
+| `xolve-datafusion/` | Apache DataFusion Java as a peer engine: DataFusion's SQL over Xolve tables (scans or whole Xolve queries), with filter pushdown and parallel partitions (by row group), see DESIGN.md §5n |
+| `xolve-iceberg/` | Apache Iceberg 1.12 tables: Iceberg plans and prunes the files, Xolve scans them; SQL over Iceberg tables, see DESIGN.md §5m |
+| `xolve-gluten/` | Xolve as an Apache Gluten 1.8 backend (Spark 4.2): a plain Gluten `Backend`, no Substrait or JNI; Gluten's release downloaded and verified by the build, see DESIGN.md §5k |
+| `xolve-flight/` | Xolve as an Arrow Flight service (SQL in, Arrow out); a Python client, an Apache Hamilton dataflow and a pyarrow check in `python/`, see DESIGN.md §5j |
+| `xolve-beam/` | Xolve under Apache Beam: `XolveRead` (whole query per file, partial aggregates merged by Beam) and Beam SQL tables with filter push-down, see DESIGN.md §5i |
+| `xolve-sql/` | SQL for Xolve: Apache Calcite parses and plans, Xolve runs the plan (checked against Calcite's own execution), see DESIGN.md §5h |
+| `xolve-wayang/` | Xolve as an Apache Wayang platform: Wayang places operators by cost, Xolve fuses its stages, see DESIGN.md §5g |
+| `xolve-airflow/` | the demo query as an Airflow 3.4 Dag (Java SDK, declared in Groovy), see its README |
+| `xolve-spark/` | Xolve under Spark SQL: a `ColumnarRule` extension (Scala glue, Groovy translator and runtime), see DESIGN.md §5e |
+| `xolve-jitnn/` | jitNN models inside queries: zero-copy tensors over Arrow columns, k-means demo (needs jitNN installed locally and JDK 25, see DESIGN.md §5c) |
+
+## Running
+
+JDK 21 (Gradle toolchain). TornadoVM 8.2.0 comes from Maven Central: no SDK needed. The driver
+is `metal` on macOS and `opencl` elsewhere; override with `-PtornadoDriver=cuda|opencl|metal`.
+
+```
+./gradlew test                         # unit tests + randomized kernel checks (CPU)
+./gradlew testGpu                      # the randomized kernel checks on the TornadoVM device (exact, strict FP)
+./gradlew runCpu                       # demo query on the CPU backend (writes build/sales first)
+./gradlew runGpu                       # same with TornadoVM
+./gradlew cdataBench -Pargs="rows=1000000 files=4"   # query results to a C consumer through the FFM C Data/Stream export
+./gradlew runGpu -Pargs="bench"        # kernel throughput, cheap vs heavy; fused vs unfused GROUP BY
+./gradlew runGpu -Pargs="bench fusionBatch=1048576"   # the same with 1M-row batches
+./gradlew runCpu -Pargs="rows=100000 files=2 printKernel"   # show the generated kernels
+./gradlew scanBench -Pargs="rows=1000000 files=4"           # Parquet scan: ColumnReader vs page decoder, prefetch, parallel
+```
+
+JVM options via `-PjvmFlags="..."`:
+
+| flag | effect |
+|---|---|
+| `-Dtornado.threadInfo=True` | print backend and device for each kernel launch |
+| `-Dxolve.dumpDir=build/kernels` | write each kernel's Groovy source and class files |
+| `-Dxolve.minGpuCost=0` | offload every kernel, however cheap |
+| `-Dxolve.fastMath=true` | let the device use fast-math (tests then compare with a tolerance) |
+| `-Dxolve.identities=false` | keep `x * 1`, `x + 0`... (the TornadoVM 8.0.0 TC workaround) |
+| `-Dxolve.fuse=false` | plan FilterProject + HashAggregate instead of the fused pipeline |
+| `-Dxolve.rowsPerItem=N` | rows per work item in fused kernels (default: by backend and batch size) |
+| `-Dxolve.scan.decoder=columnreader` | decode Parquet with parquet-column's ColumnReader instead of the page decoder |
+| `-Dxolve.scan.prefetch=false` | don't read the next row group in the background |
+| `-Dxolve.scan.parallel=false` | decode a batch's columns one after another |
+
+Flink SQL through the accelerator SPI (once the fork is in `~/.m2`, see DESIGN.md §5b):
+
+```
+./gradlew :xolve-flink:test                                   # IR translator tests
+./gradlew :xolve-flink:flinkDemo -Pargs="rows=2000000" \
+    -PjvmFlags="-Dorg.slf4j.simpleLogger.defaultLogLevel=error"   # Flink alone vs with Xolve, row by row
+```
+
+Spark SQL through the extension, and through Apache Gluten:
+
+```
+./gradlew :xolve-gluten:glutenDemo -Pargs="rows=10000000 backend=gpu"   # Spark SQL through Gluten with Xolve as the backend
+./gradlew :xolve-spark:test                                  # Spark with and without Xolve (CPU backend)
+./gradlew :xolve-spark:sparkDemo -Pargs="rows=10000000 runs=5"  # 9 queries: Spark alone, Xolve over Spark's scan, Xolve as the scan
+./gradlew :xolve-spark:sparkDemo -Pargs="rows=10000000 only=polynomial batch=1048576"   # one query, bigger batches
+```
+
+Analytics and AI: the fraud-scoring network in the query, in every engine (DESIGN.md §5o):
+
+```
+./gradlew fraudDemo -Pargs="rows=1000000 files=4"   # analytics + AI: a fraud-scoring network fused into the query
+./gradlew :xolve-flight:fraudPythonDemo -Pargs="rows=1000000 files=4"   # the same from Python: numpy alone, Xolve exporting, Xolve alone
+./gradlew :xolve-flink:flinkFraudDemo -Pargs="rows=4000000"   # the same in Flink SQL, with and without the accelerator
+./gradlew :xolve-beam:beamFraudDemo -Pargs="rows=1000000 files=4"   # the same in Beam: Beam SQL alone vs XolveRead, per runner
+./gradlew trainFraudModel   # retrains the network (2 s) and rewrites its weights
+```
+
+Apache Beam, SQL through Apache Calcite, Apache Wayang:
+
+```
+./gradlew :xolve-beam:beamDemo -Pargs="rows=1000000 files=4"   # Beam SQL alone vs over Xolve tables vs XolveRead vs Xolve directly
+./gradlew :xolve-beam:beamDemo -Pargs="rows=1000000 files=4 runner=flink"   # the same on Beam's Flink runner (embedded Flink 2.2)
+./gradlew :xolve-beam:beamDemo -Pargs="rows=1000000 files=4 runner=spark"   # ... and on Beam's Spark runner (Spark 4.0, local[4])
+./gradlew :xolve-sql:sqlDemo -Pargs="backend=cpu"   # SQL through Calcite and Xolve: plans, results, profiles
+./gradlew :xolve-wayang:sqlOnWayang                    # SQL -> Wayang plan (lambdas + SQL text): Java only vs Java + Xolve
+./gradlew :xolve-wayang:wayangDemo -Pargs="rows=4000000"   # one Wayang plan: Java only vs Java + Xolve, placement and results
+```
+
+Apache DataFusion Java as a peer engine:
+
+```
+./gradlew :xolve-datafusion:datafusionDemo -Pargs="rows=1000000 files=4"   # DataFusion alone vs DataFusion over Xolve tables (partitions=1 to compare)
+./gradlew :xolve-datafusion:datafusionDemo -Pargs="backend=gpu weight=4 batch=1048576 only=arithmetic"   # where Xolve on the GPU helps
+./gradlew :xolve-datafusion:datafusionDemo -Pargs="rows=4000000 files=1 rowGroupMB=8"   # one file, partitioned by row group
+```
+
+Storage: Apache Iceberg, object stores through Apache OpenDAL (Apache ORC: `./gradlew :xolve-orc:test`):
+
+```
+./gradlew :xolve-opendal:test -Dxolve.s3.endpoint=http://127.0.0.1:9000   # Xolve over S3 (a local S3 server in Docker, see DESIGN.md §5p)
+./gradlew :xolve-iceberg:icebergDemo -Pargs="rows=2000000"   # SQL over an Iceberg table, pruned, against Iceberg's own reader
+```
+
+Python, SQL tools and dashboards: Arrow Flight, Arrow Flight SQL, Apache Superset:
+
+```
+./gradlew :xolve-flight:flightSqlPythonCheck   # Xolve over Arrow Flight SQL from Python: ADBC and SQLAlchemy against pandas
+./gradlew :xolve-flight:supersetDemo -Pargs="data=$PWD/build/fraud-1000000-4"   # a Superset dashboard over Xolve (setup in DESIGN.md §5s)
+./gradlew :xolve-flight:pythonDemo -Pargs="rows=1000000 files=4"   # Flight service + Hamilton dataflow + pyarrow check (venv via uv)
+./gradlew :xolve-flight:flightServer -Pargs="8815 sales=/path/to/sales"   # just the service, for your own Python
+```
+
+Orchestration: Apache DolphinScheduler (Apache Airflow: see xolve-airflow/README.md):
+
+```
+./gradlew :xolve-dolphinscheduler:dolphinDemo   # the fraud workflow in DolphinScheduler (a standalone server in Docker, see DESIGN.md §5r)
+```
+
+jitNN models inside a query (once jitNN is in `~/.m2`, see DESIGN.md §5c):
+
+```
+./gradlew :xolve-jitnn:whiskyDemo -Pargs="rows=4000000 runs=3"   # k-means on GPU and CPU backends
+```
+
+With an unpacked SDK (`-PtornadoHome=...` or `TORNADOVM_HOME`) there are also `runGpuSdk` and
+`testGpuSdk`, which go through the `tornado` launcher (`-PtornadoFlags="--printKernel"`). The
+SDK's `tc emit --target opencl --cp build/kernels:<tornado-api.jar> GenKernel_xxx gpu` shows what
+TornadoVM makes of a dumped kernel.

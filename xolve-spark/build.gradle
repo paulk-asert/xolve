@@ -1,0 +1,82 @@
+plugins {
+    id 'groovy'
+    id 'scala'
+}
+
+// Spark's plan nodes are Scala case classes, so the thin layer Spark sees (extension, rule, exec
+// node) is Scala, as in Gluten and Comet. The translator and the batch runtime are Groovy, compiled
+// first because the Scala code calls them.
+def sparkVersion = '4.3.0'
+def scalaVersion = '2.13.18'
+def sparkArrow = '19.0.0'   // what Spark 4.3 is built with: Spark's ArrowColumnVector should see it
+
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+configurations.configureEach {
+    resolutionStrategy.eachDependency {
+        if (it.requested.group == 'org.apache.arrow') it.useVersion sparkArrow
+    }
+}
+
+dependencies {
+    // Spark reads the Parquet files itself, so Xolve's own Parquet and Hadoop jars stay out
+    implementation(rootProject) {
+        exclude group: 'org.apache.parquet'
+        exclude group: 'org.apache.hadoop'
+    }
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.arrow:arrow-vector:$sparkArrow"
+    implementation "org.scala-lang:scala-library:$scalaVersion"
+    compileOnly "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    compileOnly "org.apache.spark:spark-sql_2.13:$sparkVersion"
+
+    testImplementation "org.apache.spark:spark-sql_2.13:$sparkVersion"
+    testImplementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+configurations {
+    tornadoRuntime
+}
+
+dependencies {
+    tornadoRuntime "io.github.beehive-lab:tornado-runtime:$tornadoVersion"
+    tornadoRuntime "io.github.beehive-lab:tornado-drivers-${rootProject.ext.tornadoDriver}:$tornadoVersion"
+}
+
+// Groovy first, then Scala with the Groovy classes on its class path
+tasks.named('compileScala') {
+    dependsOn 'compileGroovy'
+    classpath += files(tasks.named('compileGroovy').map { it.destinationDirectory })
+}
+tasks.named('compileGroovy') {
+    // the Groovy code doesn't reference the Scala classes
+    classpath -= files(tasks.named('compileScala').map { it.destinationDirectory })
+}
+
+// what Spark 4 needs opened on JDK 17+ (its JavaModuleOptions), plus Arrow, TornadoVM and FFM
+def jvmFlags = ['java.lang', 'java.lang.invoke', 'java.lang.reflect', 'java.io', 'java.net', 'java.nio',
+                'java.util', 'java.util.concurrent', 'java.util.concurrent.atomic', 'sun.nio.ch', 'sun.nio.cs',
+                'sun.security.action', 'sun.util.calendar'].collect { "--add-opens=java.base/$it=ALL-UNNAMED".toString() } +
+        ['--enable-native-access=ALL-UNNAMED', '--enable-preview', '-Djdk.reflect.useDirectMethodHandle=false']
+def java21 = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+def extra = providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+}
+
+// Spark SQL with and without the Xolve extension, compared row by row; -Pcpu leaves TornadoVM out
+tasks.register('sparkDemo', JavaExec) {
+    group = 'application'
+    description = 'Runs Spark SQL with and without the Xolve columnar extension and compares the results'
+    mainClass = 'org.apache.xolve.spark.SparkSqlComparison'
+    classpath = sourceSets.test.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
+    javaLauncher = java21
+    jvmArgs(jvmFlags + extra)
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}

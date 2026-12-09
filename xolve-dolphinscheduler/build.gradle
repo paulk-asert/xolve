@@ -1,0 +1,53 @@
+plugins {
+    id 'groovy'
+}
+
+// Apache DolphinScheduler runs Xolve jobs as ordinary tasks: Shell tasks that start a JVM with the
+// job's jars. No DolphinScheduler dependency: the workflow is defined through its REST API.
+
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+dependencies {
+    implementation rootProject
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.groovy:groovy-json:$groovyVersion"
+    implementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    implementation "org.apache.parquet:parquet-hadoop:$parquetVersion"
+    implementation "io.github.beehive-lab:tornado-api:$tornadoVersion"   // the arrays under DeviceColumn (CPU backend too)
+    runtimeOnly 'org.slf4j:slf4j-nop:2.0.17'
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED', '--enable-preview',
+                '-Darrow.allocation.manager.type=Unsafe']
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+    // the workflow test runs against a server when given one: -Dxolve.dolphinscheduler=http://127.0.0.1:12345
+    systemProperties System.properties.findAll { it.key.toString().startsWith('xolve.') }
+}
+
+// the job's jars in one directory, for DolphinScheduler's workers: java -cp 'lib/*' ...
+tasks.register('jobDist', Sync) {
+    group = 'distribution'
+    description = 'Copies the Xolve job and its runtime jars to build/xolve-job/lib'
+    from jar
+    from configurations.runtimeClasspath
+    into layout.buildDirectory.dir('xolve-job/lib')
+}
+
+// defines the workflow in a running DolphinScheduler, runs it, and reports: see DolphinSchedulerDemo
+tasks.register('dolphinDemo', JavaExec) {
+    group = 'application'
+    description = 'Runs the fraud-scoring workflow in DolphinScheduler (a standalone server in Docker)'
+    dependsOn 'jobDist'
+    mainClass = 'org.apache.xolve.dolphinscheduler.DolphinSchedulerDemo'
+    classpath = sourceSets.main.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}

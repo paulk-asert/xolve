@@ -1,0 +1,262 @@
+package org.apache.xolve.orc
+
+import groovy.transform.CompileStatic
+import org.apache.arrow.memory.BufferAllocator
+import org.apache.arrow.vector.VarCharVector
+import org.apache.arrow.vector.types.pojo.ArrowType
+import org.apache.arrow.vector.types.pojo.Field
+import org.apache.arrow.vector.types.pojo.FieldType
+import org.apache.hadoop.conf.Configuration
+import org.apache.hadoop.hive.ql.exec.vector.BytesColumnVector
+import org.apache.hadoop.hive.ql.exec.vector.ColumnVector
+import org.apache.hadoop.hive.ql.exec.vector.DoubleColumnVector
+import org.apache.hadoop.hive.ql.exec.vector.LongColumnVector
+import org.apache.hadoop.hive.ql.exec.vector.VectorizedRowBatch
+import org.apache.orc.IntegerColumnStatistics
+import org.apache.orc.OrcFile
+import org.apache.orc.Reader
+import org.apache.orc.RecordReader
+import org.apache.orc.StripeInformation
+import org.apache.orc.TypeDescription
+import org.apache.xolve.io.XolvePaths
+import org.apache.xolve.memory.DeviceBatch
+import org.apache.xolve.memory.DeviceColumn
+import org.apache.xolve.ops.Operator
+import org.apache.xolve.ops.Scan
+
+import java.nio.file.Path
+
+/**
+ * A scan of ORC files with ORC's own Java reader: it reads only the requested columns (ORC's include
+ * list) and only the selected stripes (ORC's byte range), decodes into its VectorizedRowBatch, and
+ * this copies each batch into Xolve's device-visible columns: one copy more than ParquetScan, which
+ * decodes pages straight into them. Types: INT, FLOAT (ORC keeps floats as doubles in its vectors;
+ * narrowing them back is exact), DOUBLE and STRING. Local files (ORC reads through Hadoop's
+ * FileSystem; OpenDAL paths would need a Hadoop FileSystem adapter).
+ */
+@CompileStatic
+class OrcScan implements Scan, org.apache.xolve.ops.FilterableScan {
+    static final Configuration CONF = new Configuration()
+    /** -Dxolve.orc.sarg=false: no search arguments (to compare) */
+    static volatile boolean pushdown = !'false'.equals(System.getProperty('xolve.orc.sarg'))
+    /** rows ORC decoded and returned, for tests and demos */
+    static final java.util.concurrent.atomic.AtomicLong rowsRead = new java.util.concurrent.atomic.AtomicLong()
+
+    final List<Path> files
+    final List<String> columns
+    final int batchSize
+    /** the stripes to read per file (by index); a file it doesn't name is read whole. Null: all */
+    final Map<Path, List<Integer>> stripes
+    private final BufferAllocator allocator
+    private final TypeDescription schema
+    private final Map<String, Field> fields = [:]
+    /** for each output column: its index among the file's top-level fields */
+    private final int[] fieldIndex
+    private final boolean[] include
+    private final Operator.Stats stats
+
+    private DeviceBatch batch
+    private VectorizedRowBatch orc
+    private int fileIndex = -1
+    private Reader reader
+    private List<long[]> ranges = []
+    private RecordReader rows
+    private org.apache.hadoop.hive.ql.io.sarg.SearchArgument sarg
+
+    OrcScan(List<Path> files, List<String> columns, BufferAllocator allocator, int batchSize = 64 * 1024,
+            Map<Path, List<Integer>> stripes = null) {
+        this.files = files
+        this.batchSize = batchSize
+        this.allocator = allocator
+        this.stripes = stripes
+        this.schema = open(files[0]).withCloseable { Reader r -> r.schema }
+        List<String> names = schema.fieldNames
+        this.columns = columns ?: names
+        fieldIndex = new int[this.columns.size()]
+        include = new boolean[schema.maximumId + 1]
+        include[0] = true
+        this.columns.eachWithIndex { String c, int k ->
+            int i = names.indexOf(c)
+            if (i < 0) throw new IllegalArgumentException("No column '$c' in ${files[0]}")
+            fieldIndex[k] = i
+            TypeDescription t = schema.children[i]
+            fields[c] = arrowField(c, t)
+            for (int id = t.id; id <= t.maximumId; id++) include[id] = true
+        }
+        stats = new Operator.Stats("OrcScan[${files.size()} file(s)]")
+        stats.detail = "${this.columns.size()} col(s) by ORC's reader"
+    }
+
+    static Reader open(Path file) {
+        if (!XolvePaths.isLocal(file)) throw new UnsupportedOperationException("ORC files must be local for now: $file")
+        OrcFile.createReader(new org.apache.hadoop.fs.Path(file.toAbsolutePath().toUri()), OrcFile.readerOptions(CONF))
+    }
+
+    /** the stripes of a file: their sizes on disk */
+    static long[] stripeBytes(Path file) {
+        open(file).withCloseable { Reader r -> r.stripes.collect { StripeInformation s -> s.length } as long[] }
+    }
+
+    private static Field arrowField(String name, TypeDescription t) {
+        switch (t.category) {
+            case TypeDescription.Category.INT: return DeviceColumn.int32(name, true)
+            case TypeDescription.Category.FLOAT: return DeviceColumn.float4(name, true)
+            case TypeDescription.Category.DOUBLE: return DeviceColumn.float8(name, true)
+            case TypeDescription.Category.STRING:
+            case TypeDescription.Category.VARCHAR:
+                return new Field(name, new FieldType(true, ArrowType.Utf8.INSTANCE, null), null)
+            default:
+                throw new UnsupportedOperationException("Column '$name' of ORC type $t not supported yet")
+        }
+    }
+
+    /** the query's filter, as ORC's search argument: ORC skips stripes and row groups it rules out */
+    void pushFilter(org.apache.xolve.expr.Expr filter) {
+        if (!pushdown) return
+        Map<String, TypeDescription.Category> types = [:]
+        schema.fieldNames.eachWithIndex { String n, int i -> types[n] = schema.children[i].category }
+        sarg = OrcFilters.toSarg(filter, types)
+        if (sarg != null) stats.detail += ", search argument ${sarg.expression}"
+    }
+
+    Map<String, Field> getOutputFields() { fields }
+
+    Operator.Stats getStats() { stats }
+
+    List<Operator> getChildren() { [] }
+
+    int[] intRange(String column) {
+        int k = columns.indexOf(column)
+        if (k < 0 || schema.children[fieldIndex[k]].category != TypeDescription.Category.INT) return null
+        int id = schema.children[fieldIndex[k]].id
+        long lo = Long.MAX_VALUE, hi = Long.MIN_VALUE
+        for (Path f : files) {
+            def r = open(f)
+            try {
+                List<Integer> selected = stripes?.get(f)
+                def perStripe = r.stripeStatistics
+                for (int s = 0; s < perStripe.size(); s++) {
+                    if (selected != null && !selected.contains(s)) continue
+                    def st = perStripe[s].columnStatistics[id]
+                    if (st.numberOfValues == 0) continue
+                    if (!(st instanceof IntegerColumnStatistics)) return null
+                    lo = Math.min(lo, ((IntegerColumnStatistics) st).minimum)
+                    hi = Math.max(hi, ((IntegerColumnStatistics) st).maximum)
+                }
+            } finally {
+                r.close()
+            }
+        }
+        lo > hi ? null : [(int) lo, (int) hi] as int[]
+    }
+
+    /** the next RecordReader: the next run of consecutive selected stripes, of this file or the next */
+    private boolean advance() {
+        while (true) {
+            rows?.close()
+            rows = null
+            if (!ranges.isEmpty()) {
+                long[] range = ranges.remove(0)
+                def options = reader.options().include(include).range(range[0], range[1])
+                if (sarg != null) options.searchArgument(sarg, schema.fieldNames as String[])
+                rows = reader.rows(options)
+                return true
+            }
+            reader?.close()
+            reader = null
+            if (++fileIndex >= files.size()) return false
+            Path f = files[fileIndex]
+            reader = open(f)
+            List<StripeInformation> all = reader.stripes
+            List<Integer> selected = stripes?.get(f) ?: (0..<all.size()).toList()
+            ranges = []
+            int i = 0
+            while (i < selected.size()) {   // consecutive stripes in one range
+                int j = i
+                while (j + 1 < selected.size() && selected[j + 1] == selected[j] + 1) j++
+                long start = all[selected[i]].offset
+                long end = all[selected[j]].offset + all[selected[j]].length
+                ranges << ([start, end - start] as long[])
+                i = j + 1
+            }
+        }
+    }
+
+    org.apache.xolve.memory.DeviceBatch next() {
+        long t0 = System.nanoTime()
+        try {
+            if (batch == null) {
+                batch = new DeviceBatch(batchSize)
+                fields.each { String name, Field f ->
+                    if (DeviceColumn.supports(f.type)) batch.addDevice(new DeviceColumn(allocator, f, batchSize))
+                    else {
+                        def v = (VarCharVector) f.createVector(allocator)
+                        v.allocateNew(batchSize * 16L, batchSize)
+                        batch.addVector(v)
+                    }
+                }
+                orc = schema.createRowBatch(batchSize)
+            }
+            while (true) {
+                if (rows == null && !advance()) return null
+                if (rows.nextBatch(orc) && orc.size > 0) break
+                rows.close()
+                rows = null
+            }
+            int n = orc.size
+            rowsRead.addAndGet(n)
+            for (int k = 0; k < columns.size(); k++) copy(orc.cols[fieldIndex[k]], columns[k], n)
+            batch.rowCount = n
+            stats.batches++
+            stats.rowsOut += n
+            batch
+        } finally {
+            stats.nanos += System.nanoTime() - t0
+        }
+    }
+
+    private void copy(ColumnVector cv, String name, int n) {
+        boolean nulls = !cv.noNulls
+        boolean repeating = cv.isRepeating
+        DeviceColumn dc = batch.device(name)
+        if (dc == null) {
+            def v = (VarCharVector) batch.vector(name)
+            v.reset()
+            def b = (BytesColumnVector) cv
+            for (int i = 0; i < n; i++) {
+                int r = repeating ? 0 : i
+                if (nulls && cv.isNull[r]) v.setNull(i) else v.setSafe(i, b.vector[r], b.start[r], b.length[r])
+            }
+            v.valueCount = n
+            return
+        }
+        if (dc.float) {
+            double[] d = ((DoubleColumnVector) cv).vector
+            for (int i = 0; i < n; i++) {
+                int r = repeating ? 0 : i
+                if (nulls && cv.isNull[r]) dc.setNull(i) else dc.setFloat(i, (float) d[r])
+            }
+        } else if (dc.double) {
+            double[] d = ((DoubleColumnVector) cv).vector
+            for (int i = 0; i < n; i++) {
+                int r = repeating ? 0 : i
+                if (nulls && cv.isNull[r]) dc.setNull(i) else dc.setDouble(i, d[r])
+            }
+        } else {
+            long[] l = ((LongColumnVector) cv).vector
+            for (int i = 0; i < n; i++) {
+                int r = repeating ? 0 : i
+                if (nulls && cv.isNull[r]) dc.setNull(i) else dc.setInt(i, (int) l[r])
+            }
+        }
+    }
+
+    void close() {
+        rows?.close()
+        rows = null
+        reader?.close()
+        reader = null
+        batch?.close()
+        batch = null
+    }
+}

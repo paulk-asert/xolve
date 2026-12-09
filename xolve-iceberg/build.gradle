@@ -1,0 +1,53 @@
+plugins {
+    id 'groovy'
+}
+
+// Apache Iceberg tables read by Xolve: Iceberg plans the files (snapshot, partition and column
+// statistics pruning), Xolve scans them; SQL over Iceberg tables through the Calcite front end
+def icebergVersion = '1.12.0'
+
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+dependencies {
+    // Iceberg's local tables go through Hadoop's FileSystem: the shaded client, not core's minimal Hadoop
+    implementation(rootProject) { exclude group: 'org.apache.hadoop' }
+    implementation(project(':xolve-sql')) { exclude group: 'org.apache.hadoop' }
+    implementation "org.apache.hadoop:hadoop-client-api:$hadoopVersion"
+    runtimeOnly "org.apache.hadoop:hadoop-client-runtime:$hadoopVersion"
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    implementation "org.apache.parquet:parquet-hadoop:$parquetVersion"
+    implementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    implementation "org.apache.iceberg:iceberg-core:$icebergVersion"
+    implementation "org.apache.iceberg:iceberg-parquet:$icebergVersion"
+    implementation "org.apache.iceberg:iceberg-data:$icebergVersion"
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--add-opens=java.base/java.lang=ALL-UNNAMED',
+                '--enable-native-access=ALL-UNNAMED', '--enable-preview']
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+}
+
+tasks.register('printClasspath') {
+    description = 'Prints the runtime class path (resolving it)'
+    doLast { println configurations.runtimeClasspath.asPath }
+}
+
+// SQL over an Iceberg table, Xolve against Iceberg's own reader
+tasks.register('icebergDemo', JavaExec) {
+    group = 'application'
+    description = 'SQL over an Iceberg table with Xolve, against Iceberg\'s generic reader'
+    mainClass = 'org.apache.xolve.iceberg.IcebergDemo'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}

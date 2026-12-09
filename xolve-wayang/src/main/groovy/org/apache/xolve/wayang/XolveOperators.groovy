@@ -1,0 +1,68 @@
+package org.apache.xolve.wayang
+
+import groovy.transform.CompileStatic
+import org.apache.wayang.basic.data.Record
+import org.apache.wayang.basic.operators.FilterOperator
+import org.apache.wayang.basic.operators.MapOperator
+import org.apache.wayang.basic.operators.ParquetSource
+import org.apache.wayang.basic.operators.ReduceByOperator
+
+/** Scan: the stage's file and columns. */
+@CompileStatic
+class XolveParquetSource extends ParquetSource implements XolveExecutionOperator {
+    XolveParquetSource(ParquetSource that) { super(that) }
+
+    void contribute(XolveStage stage) {
+        stage.file = inputUrl.startsWith('file:') ? URI.create(inputUrl).path : inputUrl
+        stage.columns = projection ? projection.toList() : null
+    }
+
+    String getLoadProfileEstimatorConfigurationKey() { 'wayang.xolve.parquetsource.load' }
+
+    protected XolveParquetSource createCopy() { new XolveParquetSource(this) }
+}
+
+/** Filter: its SQL predicate. */
+@CompileStatic
+class XolveFilterOperator extends FilterOperator<Record> implements XolveExecutionOperator {
+    XolveFilterOperator(FilterOperator<Record> that) { super(that) }
+
+    void contribute(XolveStage stage) {
+        if (stage.select != null || stage.groupBy) throw new IllegalStateException('a filter after a projection')
+        stage.filters << predicateDescriptor.sqlImplementation
+    }
+
+    String getLoadProfileEstimatorConfigurationKey() { 'wayang.xolve.filter.load' }
+
+    protected XolveFilterOperator createCopy() { new XolveFilterOperator(this) }
+}
+
+/** Map: its select list (this platform's convention, see {@link XolveStage}). */
+@CompileStatic
+class XolveMapOperator extends MapOperator<Record, Record> implements XolveExecutionOperator {
+    XolveMapOperator(MapOperator<Record, Record> that) { super(that) }
+
+    void contribute(XolveStage stage) {
+        if (stage.select != null || stage.groupBy) throw new IllegalStateException('one projection per stage')
+        stage.select = functionDescriptor.sqlImplementation.field1
+    }
+
+    String getLoadProfileEstimatorConfigurationKey() { 'wayang.xolve.map.load' }
+
+    protected XolveMapOperator createCopy() { new XolveMapOperator(this) }
+}
+
+/** ReduceBy: the key column and the aggregates. */
+@CompileStatic
+class XolveReduceByOperator extends ReduceByOperator<Record, Object> implements XolveExecutionOperator {
+    XolveReduceByOperator(ReduceByOperator<Record, Object> that) { super(that) }
+
+    void contribute(XolveStage stage) {
+        stage.groupBy = keyDescriptor.sqlImplementation.field1
+        stage.aggregates = reduceDescriptor.sqlImplementation
+    }
+
+    String getLoadProfileEstimatorConfigurationKey() { 'wayang.xolve.reduceby.load' }
+
+    protected XolveReduceByOperator createCopy() { new XolveReduceByOperator(this) }
+}
