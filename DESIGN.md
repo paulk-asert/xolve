@@ -1049,7 +1049,7 @@ Pushdown pays where what DataFusion does next with each row is expensive (joins,
 and it is what lets a Xolve table carry DataFusion's filters into a fused GPU query.
 
 **Not done:** real partitions once DataFusion Java supports them, partitions finer than a row
-group (page ranges), choosing GPU batch sizes automatically (per-backend batch sizes are roadmap item 11), and the
+group (page ranges), choosing GPU batch sizes automatically (per-backend batch sizes are roadmap item 2), and the
 other direction (DataFusion's results into Xolve).
 
 ## 5o. Built: analytics and AI in one query (fraud scoring)
@@ -1475,21 +1475,14 @@ Both notebooks are committed with their outputs; `docs/img/xolve-notebook-cpu.pn
 `xolve-notebook-gpu.png` are pictures of them, taken from nbconvert's HTML export with headless
 Chrome at 2x.
 
-## 5. Engine integration (designed, not built)
+## 5. Engine integration: other routes
 
-* **Spark (the Gluten pattern).** Built: §5e. The original design: a `SparkSessionExtensions` `ColumnarRule` replaces
-  `FilterExec`/`ProjectExec` subtrees whose Catalyst expressions translate to the Xolve IR.
-  Untranslatable expressions stay in a vanilla Spark project above. Batches come from Spark's
-  vectorized Parquet reader as `ColumnarBatch`/`ArrowColumnVector`; until TornadoVM can wrap
-  header-less buffers they need one `copyOf` into device columns, or the plan can start with
-  Xolve's own scan.
-* **Flink.** Done through the accelerator SPI (§5b).
-  Without the fork: an `AbstractStreamOperator` + `BoundedOneInput` (the FLINK-41296 workaround
-  from the K-means post) fills a `DeviceBatch` in `processElement`, so records never become
-  `List<float[]>`, and runs the operator chain in `endInput`.
-* **Calcite / Substrait.** Calcite `RexNode` → IR: built (§5h). Substrait, which Velox also
-  consumes, would make the plan format engine-neutral.
-* **Python.** Arrow Flight or the C Data Interface over `DeviceBatch.toArrow()`.
+* **Flink without the fork.** An `AbstractStreamOperator` + `BoundedOneInput` (the FLINK-41296
+  workaround from the K-means post) fills a `DeviceBatch` in `processElement`, so records never
+  become `List<float[]>`, and runs the operator chain in `endInput`. §5b uses the fork's
+  accelerator SPI instead.
+* **Substrait,** which Velox also consumes, would make the plan format engine-neutral (roadmap
+  item 16); Calcite's `RexNode` → IR is built (§5h).
 
 ## 6. Orchestration (the Hamilton / Airflow question)
 
@@ -1538,61 +1531,69 @@ companies.
 
 ## 8. Roadmap
 
-1. Faster scan: done for local Parquet (§5f: page decoder, prefetch, parallel columns, projection
-   pushdown, 6–8×). Next: drivers per split (whole pipelines in parallel, Velox-style), row-group
-   statistics for filter pushdown, and decoding on the device. More I/O, as Velox has: Apache ORC (built with ORC's Java library, §5q; next, SQL tables
-   and ORC's predicate pushdown); Apache Iceberg tables
-   (built, §5m) and Apache OpenDAL for S3/GCS/Azure (built, §5p; next, measuring against a real
-   store and fetching column chunks in parallel). In Flink: implement the SPI's device-scan hook and a columnar
-   output, so neither side of the operator is row-at-a-time.
-2. GPU group-by for small dense integer keys (`KernelContext.atomicAdd` into per-group slots),
-   then a GPU hash table.
-3. Spark: done for Project/Filter (§5e) and for the scan under them (§5f). Next: partial
-   aggregation inside the stage (needs double accumulation, see §5f), so only a few rows cross
-   Spark's row boundary; a TornadoVM header-less wrap (upstream) for Arrow inputs Xolve didn't
-   allocate.
-4. Types: int64/double (with a fp64 capability check), dates, decimals on the CPU, and strings or
-   dictionaries in kernels.
-5. Embeddings: jitLLM `EmbeddingSession` → a `FixedSizeList<float>` device column → a GPU
-   similarity kernel (vector search inside the query). More jitNN operators: ONNX sessions, scoring
-   models (float outputs), fit as a query step; `Tensor.of(FloatArray...)` upstream.
-11. Pipeline fusion: filter + projection + GROUP BY is done (§5d). Next: per-backend batch sizes,
-    several batches per `execute()`, a GPU hash table for keys without a small known range, and
-    the scan on the device too (the SPI's device-scan hook / cuDF on NVIDIA).
-12. A Vector API CPU backend for Xolve's generated kernels (jitNN's CPU backend is the model).
-6. Plan caching across queries (key: kernel source + capacity, with pooled batch buffers).
-7. Drift-aware placement: keep filters that use transcendental functions on the CPU unless
+What's built is §2 and §5b–§5t; this is what comes next, by theme. Each item names the section it
+builds on.
+
+**Execution**
+1. **GPU hash aggregation** for keys without a small known range (the fused aggregate, §5d, covers
+   INT keys of up to 4096 values).
+2. **Bigger units of GPU work:** per-backend batch sizes (1M rows suits the GPU and heavy CPU
+   queries, §5t), several batches per `execute()`, and plan caching across queries (key: kernel
+   source and capacity, with pooled batch buffers).
+3. **Drivers per split:** whole pipelines in parallel, Velox-style, rather than parallel decoding
+   under one pipeline (§5f).
+4. **A Vector API CPU backend** for the generated kernels (jitNN's CPU backend is the model).
+5. **Types:** int64 and double on the device (with the fp64 check), dates, decimals on the CPU,
+   and strings or dictionaries in kernels (including a string column's validity, §5h).
+6. **Drift-aware placement:** keep filters that use transcendental functions on the CPU unless
    approximate results are allowed explicitly (§5a), and `EXPLAIN` with reasons.
-8. TornadoVM-from-Maven on JDK 22+ (`-jdk22plus`, FFM final), dropping `--enable-preview`.
-9. The pure-FFM Arrow C Data / C Stream exporter: built (§5l). DataFusion through DataFusion Java:
-   built (§5n). Next: DataFusion (Rust) consuming the FFM stream directly, the import direction,
-   dictionary and nested types.
-10. CASE in the Flink accelerator IR (it isn't there yet), so the fork's planner can offer it.
-13. More stacks and neighbours, as dashed in the overview picture:
-    * **Apache Beam:** built, on the Direct, Flink and Spark runners (§5i). Next: real clusters, a
-      `BoundedSource` split by row group, and pushing expressions and aggregates through Beam
-      SQL's push-down interface.
-    * **Apache Gluten:** built, Xolve as a Gluten 1.8 backend (§5k). Next: a Xolve batch type and
-      columnar aggregate and shuffle operators, so plans stay columnar through Gluten.
-    * **A Groovy dataflow DAG** in process (the Hamilton question, §6). **Python** (Apache
-      Hamilton, pyarrow) through Arrow Flight is built (§5j), and Arrow Flight SQL with it (§5s).
-    * **Apache Superset:** built, dashboards over Xolve through Flight SQL, ADBC and a SQLAlchemy
-      dialect (§5s). Next: time columns (Superset's time grains) and joins.
-    * **Apache Ossie (incubating):** a semantic layer, the specification (formerly Open Semantic
-      Interchange) for sharing metric, dimension and join definitions between BI tools, analytics and
-      AI agents, so each doesn't redefine "revenue" (metric drift; ungrounded LLM answers). It is the
-      Velox argument one layer up: engines shouldn't each rebuild execution, tools shouldn't each
-      redefine metrics. Xolve would be an engine that answers an Ossie model: datasets map to Xolve
-      tables (Parquet, ORC, Iceberg, object stores), a metric request compiles to one fused Xolve
-      query, and what Xolve can't run exactly is refused with the reason. The fraud demo's outputs
-      (expected frauds, amount at risk) as Ossie metrics would let a dashboard and an agent ask for
-      "fraud exposure by region" in governed terms. Not yet: Ossie has no release (its spec example
-      is 0.3.0.dev0) and the format is still moving; Superset is the consumer to build first (done,
-      §5s); then a first integration against the spec and its converters, and a conversation with a new podling
-      that is gathering participants. (Xolve SQL also refuses `COUNT(*) FILTER (WHERE ...)`, which
-      Ossie's own example uses: aggregate filters are a small piece of work.)
-    * **Apache Burr (incubating)** for AI agents and LLM apps calling Xolve queries and jitLLM
-      steps, and **Apache DolphinScheduler** beside Airflow for scheduling (built as Shell tasks, §5r; a
-      native task type would need DolphinScheduler's UI).
-    * **Storage:** Apache Iceberg tables are built (§5m: next, row-level deletes and field-id
-      reads); Apache OpenDAL (§5p) and Apache ORC (§5q) are built.
+
+**Data**
+7. **Parquet row-group pruning** from footer statistics, as Iceberg (§5m) and ORC (§5q) already
+   prune.
+8. **Scanning on the device:** decoding pages on the GPU (cuDF does on NVIDIA), or the Flink SPI's
+   device-scan hook (§5b).
+9. **Object stores:** measuring against a real store, fetching column chunks in parallel (§5p),
+   and ORC over OpenDAL paths (§5q).
+10. **Iceberg:** row-level deletes and field-id reads (§5m).
+
+**Engines**
+11. **Spark:** partial aggregation inside the stage, so only a few rows cross Spark's row boundary
+    (§5f), and a TornadoVM header-less wrap (upstream) for Arrow inputs Xolve didn't allocate.
+12. **Flink:** a columnar output from the accelerator operator, and CASE in the fork's IR (§5b).
+13. **Gluten:** a Xolve batch type with columnar aggregate and shuffle operators, so plans stay
+    columnar through Gluten (§5k).
+14. **Beam:** real clusters, a `BoundedSource` split by row group, and expressions and aggregates
+    pushed through Beam SQL's push-down interface (§5i).
+15. **DataFusion:** real partitions once DataFusion Java supports them (§5n), DataFusion in Rust
+    consuming the FFM stream directly, and the import direction with dictionary and nested types
+    (§5l).
+16. **Substrait,** which Velox also consumes, to make the plan format engine-neutral.
+17. **Velox as a peer engine,** taking Xolve's batches through the Arrow C Data Interface (§5l), as
+    DataFusion does (§5n).
+
+**Analytics and AI**
+18. **Embeddings:** jitLLM `EmbeddingSession` → a `FixedSizeList<float>` device column → a GPU
+    similarity kernel (vector search inside the query). More jitNN operators: ONNX sessions,
+    scoring models (float outputs), fit as a query step; `Tensor.of(FloatArray...)` upstream (§5c).
+19. **Superset:** time columns (Superset's time grains) and joins (§5s).
+20. **Apache Ossie (incubating):** a semantic layer, the specification (formerly Open Semantic
+    Interchange) for sharing metric, dimension and join definitions between BI tools, analytics and
+    AI agents, so each doesn't redefine "revenue" (metric drift; ungrounded LLM answers). It is the
+    Velox argument one layer up: engines shouldn't each rebuild execution, tools shouldn't each
+    redefine metrics. Xolve would be an engine that answers an Ossie model: datasets map to Xolve
+    tables (Parquet, ORC, Iceberg, object stores), a metric request compiles to one fused Xolve
+    query, and what Xolve can't run exactly is refused with the reason. The fraud demo's outputs
+    (expected frauds, amount at risk) as Ossie metrics would let a dashboard and an agent ask for
+    "fraud exposure by region" in governed terms. Ossie has no release yet (its spec example is
+    0.3.0.dev0) and the format is still moving, so: a first integration against the spec and its
+    converters, and a conversation with the podling. Xolve SQL would also need aggregate filters
+    (`COUNT(*) FILTER (WHERE ...)`), which Ossie's own example uses.
+21. **Apache Burr (incubating)** for AI agents and LLM apps calling Xolve queries and jitLLM steps.
+
+**Orchestration and platform**
+22. **A Groovy dataflow DAG** in process (the Hamilton question, §6).
+23. **DolphinScheduler:** a native Xolve task type (§5r).
+24. **Arrow Flight:** authentication and TLS, and `DoPut` (§5j).
+25. **TornadoVM on JDK 22+** (`-jdk22plus`, FFM final) for the main build, dropping
+    `--enable-preview` (the notebooks already use it, §5t).
