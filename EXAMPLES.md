@@ -34,7 +34,7 @@ Query.parquet('build/sales')
 Groovy kernel (`@GpuKernel`), compiled at run time and run on the CPU or, through TornadoVM, the GPU.
 The Parquet scan decodes pages straight into buffers Arrow and TornadoVM share.
 
-* 4M rows: **55 ms** warm (it was about 450 ms before the scan work): 30 ms scan, 26 ms kernel.
+* 4M rows: **55 ms** warm: 30 ms scan, 26 ms kernel.
 * Placement by cost: this kernel is cheap (cost 36 a row), so it stays on the CPU. A heavy one
   (15 transcendental functions a row) runs in 2.9 ms on the GPU against 68–75 ms on all CPU cores.
 * Exact: on random expressions with NULLs, zero divisors, nested CASE and three-valued logic, the
@@ -134,8 +134,8 @@ ctx.sql("SELECT n.name, r.sum_revenue FROM revenue r " +
 
 DataFusion plans the SQL and runs the joins and strings; Xolve runs whole fused queries as tables,
 with DataFusion's filters pushed down. DataFusion is the faster CPU engine for plain scans (10 ms
-against 22–29 ms); Xolve earns its place where it brings the GPU: on arithmetic-heavy work, 59 ms
-against DataFusion alone's 120 ms.
+against 22–29 ms); Xolve earns its place where it brings the GPU: on arithmetic-heavy work, 57 ms
+against DataFusion alone's 104 ms.
 [§5n](DESIGN.md#5n-built-apache-datafusion-java-as-a-peer-engine-xolve-datafusion)
 
 ## 3. Analytics and AI in one query

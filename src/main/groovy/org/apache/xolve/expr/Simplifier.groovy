@@ -11,7 +11,7 @@ import groovy.transform.CompileStatic
  */
 @CompileStatic
 class Simplifier {
-    /** -Dxolve.identities=false keeps x * 1, x + 0... (to check whether TornadoVM still needs the workaround) */
+    /** -Dxolve.identities=false keeps x * 1, x + 0... (to compare with them dropped, the default) */
     static final boolean IDENTITIES = !'false'.equals(System.getProperty('xolve.identities'))
 
     static Expr simplify(Expr e) {

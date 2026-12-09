@@ -95,7 +95,7 @@ Say this up front; ASF reviewers will find it anyway.
   22–29 ms, with Xolve's scan split into parallel partitions). Through Gluten, Spark plus Xolve was slower
   than Spark alone (376 ms vs 257 ms) because rows cross back and forth.
 - **The GPU wins only on arithmetic-heavy work, and depend on batch size.** On a query with heavy
-  math, DataFusion over Xolve was 2× faster than DataFusion alone, but only with 1M-row batches.
+  math, DataFusion over Xolve is about 2× faster than DataFusion alone, but only with 1M-row batches.
 - **Precision:** the GPU computes in float, so sums differ from double results around the 1e-6
   relative level.
 - **One machine:** all numbers come from one Apple laptop (Metal). We haven't measured CUDA or a
