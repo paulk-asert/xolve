@@ -1542,7 +1542,7 @@ spilling); building the table on the device; and the engines handing their joins
   become `List<float[]>`, and runs the operator chain in `endInput`. §5b uses the fork's
   accelerator SPI instead.
 * **Substrait,** which Velox also consumes, would make the plan format engine-neutral (roadmap
-  item 18); Calcite's `RexNode` → IR is built (§5h).
+  item 19); Calcite's `RexNode` → IR is built (§5h).
 
 ## 6. Orchestration (the Hamilton / Airflow question)
 
@@ -1624,28 +1624,37 @@ builds on.
 11. **Object stores:** measuring against a real store, fetching column chunks in parallel (§5p),
    and ORC over OpenDAL paths (§5q).
 12. **Iceberg:** row-level deletes and field-id reads (§5m).
+13. **Writing files:** Parquet, then ORC, from a query's batches (Xolve reads but can't write: results
+   leave as rows or Arrow, and the DolphinScheduler and Airflow tasks write JSON). Apache Wayang 1.2
+   added a Java Parquet sink for the same reason.
 
 **Engines**
-13. **Spark:** partial aggregation inside the stage, so only a few rows cross Spark's row boundary
+14. **Spark:** partial aggregation inside the stage, so only a few rows cross Spark's row boundary
     (§5f), and a TornadoVM header-less wrap (upstream) for Arrow inputs Xolve didn't allocate.
-14. **Flink:** a columnar output from the accelerator operator, and CASE in the fork's IR (§5b).
-15. **Gluten:** a Xolve batch type with columnar aggregate and shuffle operators, so plans stay
+15. **Flink:** a columnar output from the accelerator operator, and CASE in the fork's IR (§5b).
+16. **Gluten:** a Xolve batch type with columnar aggregate and shuffle operators, so plans stay
     columnar through Gluten (§5k).
-16. **Beam:** real clusters, a `BoundedSource` split by row group, and expressions and aggregates
+17. **Beam:** real clusters, a `BoundedSource` split by row group, and expressions and aggregates
     pushed through Beam SQL's push-down interface (§5i).
-17. **DataFusion:** real partitions once DataFusion Java supports them (§5n), DataFusion in Rust
+18. **DataFusion:** real partitions once DataFusion Java supports them (§5n), DataFusion in Rust
     consuming the FFM stream directly, and the import direction with dictionary and nested types
     (§5l).
-18. **Substrait,** which Velox also consumes, to make the plan format engine-neutral.
-19. **Velox as a peer engine,** taking Xolve's batches through the Arrow C Data Interface (§5l), as
+19. **Substrait,** which Velox also consumes, to make the plan format engine-neutral.
+20. **Velox as a peer engine,** taking Xolve's batches through the Arrow C Data Interface (§5l), as
     DataFusion does (§5n).
+21. **Apache Sedona** (spatial): distance, bounding-box and point-in-polygon predicates are arithmetic
+   per row, which suits fused kernels and the GPU. First a spatial filter fused into a query under
+   Sedona's Spark or Flink plans; spatial joins much later.
 
 **Analytics and AI**
-20. **Embeddings:** jitLLM `EmbeddingSession` → a `FixedSizeList<float>` device column → a GPU
+22. **Embeddings:** jitLLM `EmbeddingSession` → a `FixedSizeList<float>` device column → a GPU
     similarity kernel (vector search inside the query). More jitNN operators: ONNX sessions,
     scoring models (float outputs), fit as a query step; `Tensor.of(FloatArray...)` upstream (§5c).
-21. **Superset:** time columns (Superset's time grains) and joins (§5s).
-22. **Apache Ossie (incubating):** a semantic layer, the specification (formerly Open Semantic
+23. **Semantic filters:** an LLM's yes/no per row (jitLLM, or a local model as Wayang 1.2's semantic
+   platform uses through Ollama) as a query step, run only on the rows the cheap fused filter keeps,
+   as the `Enrich` operator (§2) already does for generated text.
+24. **Superset:** time columns (Superset's time grains) and joins (§5s).
+25. **Apache Ossie (incubating):** a semantic layer, the specification (formerly Open Semantic
     Interchange) for sharing metric, dimension and join definitions between BI tools, analytics and
     AI agents, so each doesn't redefine "revenue" (metric drift; ungrounded LLM answers). It is the
     Velox argument one layer up: engines shouldn't each rebuild execution, tools shouldn't each
@@ -1657,11 +1666,11 @@ builds on.
     0.3.0.dev0) and the format is still moving, so: a first integration against the spec and its
     converters, and a conversation with the podling. Xolve SQL would also need aggregate filters
     (`COUNT(*) FILTER (WHERE ...)`), which Ossie's own example uses.
-23. **Apache Burr (incubating)** for AI agents and LLM apps calling Xolve queries and jitLLM steps.
+26. **Apache Burr (incubating)** for AI agents and LLM apps calling Xolve queries and jitLLM steps.
 
 **Orchestration and platform**
-24. **A Groovy dataflow DAG** in process (the Hamilton question, §6).
-25. **DolphinScheduler:** a native Xolve task type (§5r).
-26. **Arrow Flight:** authentication and TLS, and `DoPut` (§5j).
-27. **TornadoVM on JDK 22+** (`-jdk22plus`, FFM final) for the main build, dropping
+27. **A Groovy dataflow DAG** in process (the Hamilton question, §6).
+28. **DolphinScheduler:** a native Xolve task type (§5r).
+29. **Arrow Flight:** authentication and TLS, and `DoPut` (§5j).
+30. **TornadoVM on JDK 22+** (`-jdk22plus`, FFM final) for the main build, dropping
     `--enable-preview` (the notebooks already use it, §5t).
