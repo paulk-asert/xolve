@@ -30,6 +30,10 @@ expressions and lands in the one fused kernel; one it can't goes back to its eng
 - **Under the engines you already use:** Spark, with projections, filters and broadcast hash joins
   ([§5e](DESIGN.md#5e-built-xolve-under-spark-sql-xolve-spark)); Flink, Beam, Wayang, Calcite SQL and DataFusion; Sedona; and Spring AI and
   LangChain4j. Every integration is tested against the engine's own answers.
+- **Queries in Groovy, as strings or closures:** `filter('price > 20')` or `filter { price > 20 }`;
+  a compile-time transform keeps a closure's source, so both give the same plan, and a closure
+  Xolve can't run is a compile error with the reason
+  ([EXAMPLES](EXAMPLES.md#the-same-with-closures), [§5zb](DESIGN.md#5zb-built-expressions-as-groovy-closures-xolve-groovy)).
 - **Joins that stay fused:** broadcast hash joins inside the kernel, with one-to-many matches and
   BIGINT, string and composite keys ([§5u](DESIGN.md#5u-built-broadcast-hash-joins-fused-into-the-kernels)).
 - **AI in the query:**
@@ -49,6 +53,23 @@ expressions and lands in the one fused kernel; one it can't goes back to its eng
   ([§5x](DESIGN.md#5x-built-memory-budgets-per-query)).
 - **Plays with the tools around it:** Arrow Flight SQL with a Superset dashboard
   ([§5s](DESIGN.md#5s-built-arrow-flight-sql-and-an-apache-superset-dashboard-over-xolve)), Jupyter, Airflow and DolphinScheduler.
+
+A query, written both ways (filter, computed column and GROUP BY, fused into one kernel):
+
+```groovy
+Query.parquet('build/sales')
+     .filter('price > 20 && qty != null')
+     .project(region: 'region', revenue: 'price * qty * (1 + tax)')
+     .aggregate(['region'], sum('revenue'), count())
+     .execute()
+
+def min = 20                                    // with xolve-groovy: closures, checked at compile time
+Query.parquet('build/sales')
+     .filter { price > min && qty != null }     // min is a variable, so its value; the rest are columns
+     .project(region: 'region', revenue: { price * qty * (1 + tax) })
+     .aggregate(['region'], sum('revenue'), count())
+     .execute()
+```
 
 <picture>
   <source srcset="docs/img/xolve-overview.svg" media="(prefers-color-scheme: light)">
