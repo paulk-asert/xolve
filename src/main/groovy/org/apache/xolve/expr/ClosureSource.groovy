@@ -58,6 +58,20 @@ final class ClosureSource {
         }
     }
 
+    /**
+     * The values for a closure's names, where the closure was written in a script: its captured
+     * locals, plus those of its other names that are the script's binding variables, as Groovy would
+     * read them ({@code min = 20; filter { price > min }}, and every variable of a notebook cell).
+     * The rest are columns.
+     */
+    static Map<String, Object> bind(Map<String, Object> captured, Object owner, List<String> names) {
+        if (!(owner instanceof Script)) return captured
+        def binding = ((Script) owner).binding
+        Map<String, Object> out = new LinkedHashMap<>(captured)
+        for (String n : names) if (!out.containsKey(n) && binding.hasVariable(n)) out[n] = binding.getVariable(n)
+        out
+    }
+
     /** The closure's expression, or why there isn't one. */
     static Expr expr(Closure closure) {
         def info = of(closure)

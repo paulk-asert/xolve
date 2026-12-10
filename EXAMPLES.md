@@ -68,6 +68,8 @@ Query.parquet('build/sales')
   `@CompileStatic` too.
 * `stream.filter { it > 2 }` and other `filter` calls are untouched. The string form stays the
   common language: SQL, Python over Flight and the other engines all speak it.
+* The [CPU tour notebook](notebooks/xolve-tour.ipynb) writes its query this way; a notebook's
+  variables are values, as Groovy reads them.
 
 [DESIGN.md §5zb](DESIGN.md#5zb-built-expressions-as-groovy-closures-xolve-groovy)
 

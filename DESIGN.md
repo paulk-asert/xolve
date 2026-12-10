@@ -1427,7 +1427,9 @@ work and haven't been tried.
 
 [groovy-jupyter](https://github.com/paulk-asert/groovy-jupyter) is a Jupyter kernel for Groovy
 (Groovy 6, JDK 25) that renders a `List` of `Map`s, which is what a Xolve query returns, as an HTML
-table. `notebooks/xolve-tour.ipynb` is a tour on it: a DSL query and its plan, SQL through Calcite
+table. `notebooks/xolve-tour.ipynb` is a tour on it: a DSL query written with closures (§5zb;
+`notebookLib` brings the `xolve-groovy` jar, and its transform applies to cells compiled after the
+jars are added) and its plan, SQL through Calcite
 (and a refusal, with its reason), and the fraud model (§5o) by region, with an SVG chart of expected
 against actual frauds. It is committed with its outputs, executed headless by Jupyter's nbconvert:
 
@@ -2098,8 +2100,12 @@ passed to a call named `filter`, or as a value of a call named `project`:
 * it checks the body with Xolve's own parser (`ExprParser.fromAst`, which the string form also
   goes through: the string form is parsed by Groovy's parser too), and takes the body's source text;
 * the locals the closure captures are passed by value where it is made (`[min: min]`), so
-  `filter { price > min }` binds `min` and never reads a column of that name. Only numbers can be
-  bound, as the expression language has no string literals;
+  `filter { price > min }` binds `min` and never reads a column of that name. In a script, a free
+  name that is a binding variable when the closure is made is a value too, as Groovy would read it
+  (`min = 20`, and every variable of a notebook cell, since the kernel keeps them in the binding);
+  the rest are columns. Only numbers can be bound, as the expression language has no string
+  literals, so a binding variable that isn't a number under a column's name is an error, not a
+  silent swap;
 * where the receiver chain starts at `Query`, the call is plainly Xolve's: a body Xolve can't run is
   a compile error with the reason at its column, and the closure is replaced by its expression
   (`ClosureSource.expr(text, bound, where)`), since it would never run. That is what lets
@@ -2110,15 +2116,15 @@ passed to a call named `filter`, or as a value of a call named `project`:
   label: the expression, or the reason it isn't one, with its file and line.
 
 **Limits.** A closure made apart from the call (`def c = { price > 1 }; q.filter(c)`) has no source:
-Xolve says to compile with `xolve-groovy` or use a string. In a script, a name assigned without
-`def` is a binding variable, indistinguishable from a column, and is read as a column. An IDE
+Xolve says to compile with `xolve-groovy` or use a string. A script's binding variable shadows a
+column of the same name, as it would in Groovy. An IDE
 checks the syntax but not the column names, which a typed row (`@DelegatesTo`) or a schema-fed
 type-checking extension could add. Statically compiled calls outside a `Query...` chain still
 need the string form.
 
 Tested (`ClosureExprTest`): EXAMPLES' first query and four more filters give the same expressions
-and rows both ways; captured locals bind by value at creation; a captured string is refused with its
-place; four kinds of bad body are compile errors in a chain and run-time errors outside one;
+and rows both ways; captured locals and a script's binding variables bind by value at creation; a
+captured string, or a string binding variable under a column's name, is refused with its place; four kinds of bad body are compile errors in a chain and run-time errors outside one;
 `@CompileStatic` chains compile; other `filter` calls are unchanged.
 
 ## 6. Orchestration (the Hamilton / Airflow question)

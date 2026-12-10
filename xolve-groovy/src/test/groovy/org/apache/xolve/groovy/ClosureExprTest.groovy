@@ -139,6 +139,30 @@ class ClosureExprTest {
     }
 
     @Test
+    void aScriptsBindingVariablesAreValuesAsGroovyReadsThem() {
+        def binding = new Binding(file: sales)
+        def shell = new GroovyShell(getClass().classLoader, binding)
+        // a binding variable (as in a notebook cell), not a local: a value, and the other names columns
+        def q = shell.evaluate('''import org.apache.xolve.Query
+            min = 20
+            Query.parquet(file).filter { price > min && qty != null }''')
+        assertEquals([ExprParser.parse('price > 20 && qty != null')], exprs((Query) q))
+        // labelled closures too, read where they are made
+        def tagged = shell.evaluate('''import org.apache.xolve.Query
+            min = 30
+            def run(q) { q.filter { price > min } }
+            run(Query.parquet(file))''')
+        assertEquals([ExprParser.parse('price > 30')], exprs((Query) tagged))
+        // a binding variable that isn't a number, under a column's name, is an error, not a swap
+        def e = assertThrows(IllegalArgumentException) {
+            shell.evaluate('''import org.apache.xolve.Query
+                price = 'cheap'
+                Query.parquet(file).filter { price > 1 }''')
+        }
+        assertTrue(e.message.contains('price is a String'), e.message)
+    }
+
+    @Test
     void theTagKeepsTheTextAsWritten() {
         def q = Query.parquet(sales).filter { price > 20 && qty != null }
         assertEquals([ExprParser.parse('price > 20 && qty != null')], exprs(q))

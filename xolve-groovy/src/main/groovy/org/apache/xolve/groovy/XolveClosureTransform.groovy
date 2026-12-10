@@ -7,11 +7,14 @@ import org.codehaus.groovy.ast.ASTNode
 import org.codehaus.groovy.ast.ClassCodeVisitorSupport
 import org.codehaus.groovy.ast.ClassHelper
 import org.codehaus.groovy.ast.ClassNode
+import org.codehaus.groovy.ast.CodeVisitorSupport
+import org.codehaus.groovy.ast.DynamicVariable
 import org.codehaus.groovy.ast.Variable
 import org.codehaus.groovy.ast.expr.ArgumentListExpression
 import org.codehaus.groovy.ast.expr.ClassExpression
 import org.codehaus.groovy.ast.expr.ClosureExpression
 import org.codehaus.groovy.ast.expr.ConstantExpression
+import org.codehaus.groovy.ast.expr.ListExpression
 import org.codehaus.groovy.ast.expr.Expression
 import org.codehaus.groovy.ast.expr.MapEntryExpression
 import org.codehaus.groovy.ast.expr.MapExpression
@@ -47,7 +50,9 @@ import org.codehaus.groovy.transform.GroovyASTTransformation
  * reason is kept in the tag and reported if the closure reaches Xolve.
  *
  * <p>Runs in SEMANTIC_ANALYSIS, after variable scopes are resolved, so a captured local ({@code def min
- * = 20; filter { price > min }}) is told from a column.
+ * = 20; filter { price > min }}) is told from a column. In a script, a free name that is a binding
+ * variable when the closure is made ({@code min = 20}, and every variable of a notebook cell) is a
+ * value too, as Groovy would read it ({@link ClosureSource#bind}); the rest are columns.
  */
 @CompileStatic
 @GroovyASTTransformation(phase = CompilePhase.SEMANTIC_ANALYSIS)
@@ -65,8 +70,17 @@ class XolveClosureTransform implements ASTTransformation {
     private static class Visitor extends ClassCodeVisitorSupport {
         final SourceUnit source
         private List<String> lines
+        private ClassNode current
 
         Visitor(SourceUnit source) { this.source = source }
+
+        @Override
+        void visitClass(ClassNode node) {
+            def outer = current
+            current = node
+            super.visitClass(node)
+            current = outer
+        }
 
         @Override protected SourceUnit getSourceUnit() { source }
 
@@ -124,9 +138,16 @@ class XolveClosureTransform implements ASTTransformation {
                 source.errorCollector.addError(new SyntaxException("Not a Xolve expression: $refused", closure.lineNumber, closure.columnNumber,
                     closure.lastLineNumber, closure.lastColumnNumber), source)
             }
-            def values = new MapExpression(captured.collect { String name, Variable v ->
+            Expression values = new MapExpression(captured.collect { String name, Variable v ->
                 new MapEntryExpression(new ConstantExpression(name), new VariableExpression(v))
             })
+            // in a script, a free name may be a binding variable (a notebook cell's variables all
+            // are): it is then a value, as Groovy would read it, and the rest are columns
+            def free = body == null ? [] : freeNames(body)
+            if (current?.script && free) {
+                values = new StaticMethodCallExpression(CLOSURE_SOURCE, 'bind', new ArgumentListExpression(
+                    values, VariableExpression.THIS_EXPRESSION, new ListExpression(free.collect { new ConstantExpression(it) as Expression })))
+            }
             // plainly a Xolve query: the closure would never run, so it goes, and with it the body the
             // static type checker would read as undeclared variables
             def call = xolve
@@ -136,6 +157,18 @@ class XolveClosureTransform implements ASTTransformation {
                     closure, new ConstantExpression(text), values, new ConstantExpression(where), new ConstantExpression(refused)))
             call.sourcePosition = closure
             call
+        }
+
+        /** Names in the body that aren't locals: columns, or a script's binding variables. */
+        private static List<String> freeNames(Expression body) {
+            Set<String> names = new LinkedHashSet<>()
+            body.visit(new CodeVisitorSupport() {
+                @Override
+                void visitVariableExpression(VariableExpression v) {
+                    if (v.accessedVariable == null || v.accessedVariable instanceof DynamicVariable) names << v.name
+                }
+            })
+            names as List<String>
         }
 
         private static Expression single(Statement code) {
