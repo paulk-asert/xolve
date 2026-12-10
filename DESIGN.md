@@ -2173,6 +2173,50 @@ TinyLlama has Llama 2's 32K.
 * SQL's `AI_FILTER`-style function in Calcite and the Spark rule;
 * jitLLM's batched decode for the judge's branches.
 
+## 5zb. Built: expressions as Groovy closures (`xolve-groovy/`)
+
+`filter { price > 20 && qty != null }` and `project(revenue: { price * qty })`, beside the string
+form. At run time a closure is compiled code Xolve can't read, and it needs the expression: to prune
+columns and row groups, fuse it into a kernel and translate it for other engines. Groovy's operators
+can't build it either: `>` goes through `compareTo` and `!=` through `equals`, both returning
+booleans, and `&&` can't be overloaded, so a delegate that turns names into columns collapses the
+predicate to one `true` or `false`. So the source is kept at compile time, as
+[groovy-verify](https://github.com/paulk-asert/groovy-verify) keeps its contract closures.
+
+**How.** `XolveClosureTransform`, a global AST transform (on whenever `xolve-groovy` is on the
+compile classpath), runs in SEMANTIC_ANALYSIS, after variable scopes are resolved. For each closure
+passed to a call named `filter`, or as a value of a call named `project`:
+* it checks the body with Xolve's own parser (`ExprParser.fromAst`, which the string form also
+  goes through: the string form is parsed by Groovy's parser too), and takes the body's source text;
+* the locals the closure captures are passed by value where it is made (`[min: min]`), so
+  `filter { price > min }` binds `min` and never reads a column of that name. Only numbers can be
+  bound, as the expression language has no string literals;
+* where the receiver chain starts at `Query`, the call is plainly Xolve's: a body Xolve can't run is
+  a compile error with the reason at its column, and the closure is replaced by its expression
+  (`ClosureSource.expr(text, bound, where)`), since it would never run. That is what lets
+  `@CompileStatic` code compile, whose type checker would read the columns as undeclared variables;
+* elsewhere (`def run(q) { q.filter { ... } }`), the receiver's type isn't known at that phase, so
+  the closure is labelled and returned unchanged (`ClosureSource.tag`, kept weakly per closure).
+  `stream.filter { it > 2 }` behaves as before, and if the closure reaches Xolve, `Query` reads its
+  label: the expression, or the reason it isn't one, with its file and line.
+
+**Why not a macro.** Groovy's macro methods match a call by name and argument shape only: types
+aren't known that early, so a `filter` macro would rewrite every `stream.filter { ... }`, and a
+macro that declines has nothing to decide with. A global transform that leaves other closures
+unchanged has no such problem.
+
+**Limits.** A closure made apart from the call (`def c = { price > 1 }; q.filter(c)`) has no source:
+Xolve says to compile with `xolve-groovy` or use a string. In a script, a name assigned without
+`def` is a binding variable, indistinguishable from a column, and is read as a column. An IDE
+checks the syntax but not the column names, which a typed row (`@DelegatesTo`) or a schema-fed
+type-checking extension could add. Statically compiled calls outside a `Query...` chain still
+need the string form.
+
+Tested (`ClosureExprTest`): EXAMPLES' first query and four more filters give the same expressions
+and rows both ways; captured locals bind by value at creation; a captured string is refused with its
+place; four kinds of bad body are compile errors in a chain and run-time errors outside one;
+`@CompileStatic` chains compile; other `filter` calls are unchanged.
+
 ## 5. Engine integration: other routes
 
 * **Flink without the fork.** An `AbstractStreamOperator` + `BoundedOneInput` (the FLINK-41296

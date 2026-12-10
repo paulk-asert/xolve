@@ -46,6 +46,31 @@ The Parquet scan decodes pages straight into buffers Arrow and TornadoVM share.
 
 [DESIGN.md §2–§4, §5d, §5f](DESIGN.md#2-what-xolve-does-today-all-measured-on-an-apple-m4-pro)
 
+### The same, with closures
+
+With `xolve-groovy` on the compile classpath, the expressions can be written as Groovy closures:
+
+```groovy
+def min = 20
+Query.parquet('build/sales')
+     .filter { price > min && qty != null }            // min is a local: its value, not a column
+     .project(region: 'region',
+              revenue: { price * qty * (1 + tax) },
+              discounted: { qty >= 10 ? price * qty * 0.9 : price * qty })
+     .aggregate(['region'], sum('revenue'), avg('discounted'))
+     .execute()
+```
+
+* The same query: an AST transform keeps each closure's source and Xolve parses it as it parses the
+  string form, so the plan, the pruning and the kernel are identical (`ClosureExprTest`).
+* In a `Query...` chain, an expression Xolve can't run is a compile error, with the reason at the
+  column: `Not a Xolve expression: Unsupported call: qty.abs()`. Such chains compile under
+  `@CompileStatic` too.
+* `stream.filter { it > 2 }` and other `filter` calls are untouched. The string form stays the
+  common language: SQL, Python over Flight and the other engines all speak it.
+
+[DESIGN.md §5zb](DESIGN.md#5zb-built-expressions-as-groovy-closures-xolve-groovy)
+
 ### Joins, fused too
 
 ```groovy

@@ -1,0 +1,23 @@
+plugins { id 'groovy' }
+
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+// Xolve expressions written as Groovy closures: filter { price > 20 && qty != null }. A global AST
+// transform (META-INF/services), on for any code compiled with this module on its classpath.
+dependencies {
+    implementation rootProject
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+
+    testImplementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    testImplementation "org.apache.parquet:parquet-hadoop:$parquetVersion"
+    testImplementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs '--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED', '--enable-preview'
+}

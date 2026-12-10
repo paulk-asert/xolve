@@ -7,6 +7,7 @@ import org.apache.xolve.ai.BatchModel
 import org.apache.xolve.exec.Backend
 import org.apache.xolve.exec.CpuBackend
 import org.apache.xolve.exec.TornadoBackend
+import org.apache.xolve.expr.ClosureSource
 import org.apache.xolve.expr.Col
 import org.apache.xolve.expr.Expr
 import org.apache.xolve.expr.ExprParser
@@ -562,7 +563,11 @@ class Query {
         passThrough(op) + (Map<String, Expr>) step.exprs
     }
 
-    private static Expr toExpr(Object o) { o instanceof Expr ? (Expr) o : ExprParser.parse(o.toString()) }
+    private static Expr toExpr(Object o) {
+        if (o instanceof Expr) return (Expr) o
+        if (o instanceof Closure) return ClosureSource.expr((Closure) o)   // xolve-groovy kept its source
+        ExprParser.parse(o.toString())
+    }
 
     static Backend backend(String name) {
         switch (name) {

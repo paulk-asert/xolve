@@ -68,3 +68,6 @@ include 'xolve-spring-ai'
 
 // LangChain4j: Xolve as an EmbeddingStore, and LangChain4j's chat and decision models behind semantic filters
 include 'xolve-langchain4j'
+
+// Xolve expressions as Groovy closures (a global AST transform keeps their source)
+include 'xolve-groovy'
