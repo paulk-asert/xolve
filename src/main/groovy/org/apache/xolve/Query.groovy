@@ -53,7 +53,20 @@ class Query {
     boolean fuse = !'false'.equals(System.getProperty('xolve.fuse'))
     private final List<Map<String, Object>> steps = []
 
+    /** the source of a query over another engine's batches (see {@link #from}), else null */
+    private Operator source
+
     private Query(List<Path> files) { this.files = files }
+
+    /**
+     * A query over batches another engine produces (Spark's, say): its steps run on the source's
+     * columns. Built once ({@link #build} takes the source), and nothing is pruned or pushed into it.
+     */
+    static Query from(Operator source) {
+        def q = new Query([])
+        q.source = source
+        q
+    }
 
     static Query parquet(Object... paths) { files(org.apache.xolve.io.ParquetFormat.INSTANCE, paths) }
 
@@ -177,6 +190,21 @@ class Query {
      *      .aggregate(['region'], sum('price'))
      * </pre>
      */
+    /**
+     * A join against a table built elsewhere ({@link JoinTable#fromRows}, from another engine's
+     * broadcast rows): {@code on} names this side's key columns in the table's key order.
+     */
+    Query join(Map<String, Object> options, JoinTable table) {
+        def opts = new LinkedHashMap<String, Object>(options)
+        opts.name = table.name
+        join(opts, (Query) null)
+        def step = steps.last()
+        step.table = table
+        step.buildKeys = table.keyColumns ?: [table.key]
+        if (step.columns == null) step.columns = [:]
+        this
+    }
+
     Query join(Map<String, Object> options, Query build) {
         def on = options.on
         if (on == null) throw new IllegalArgumentException('join: give the key, on: column or on: [thisSide: buildSide]')
@@ -193,8 +221,11 @@ class Query {
         if (options.columns instanceof Map) columns = ((Map) options.columns).collectEntries { k, v -> [k.toString(), v.toString()] } as Map<String, String>
         else if (options.columns != null) columns = ((Collection) options.columns).collectEntries { [it.toString(), it.toString()] } as Map<String, String>
         if (columns && type in ['semi', 'anti']) throw new IllegalArgumentException("join: a $type join adds no columns")
-        def first = build.files[0]
-        String name = options.name?.toString() ?: (build.files.size() == 1 ? first.fileName.toString().replaceFirst(/\.[^.]+$/, '') : first.parent?.fileName?.toString() ?: 'build')
+        String name = options.name?.toString()
+        if (name == null) {
+            def first = build.files[0]
+            name = build.files.size() == 1 ? first.fileName.toString().replaceFirst(/\.[^.]+$/, '') : first.parent?.fileName?.toString() ?: 'build'
+        }
         steps << ([kind: 'join', build: build, probeKeys: probeKeys, buildKeys: buildKeys, type: type, columns: columns, name: name] as Map<String, Object>)
         this
     }
@@ -562,7 +593,7 @@ class Query {
         def newAllocator = { String kind -> allocator = memory.forOperator(kind) }
         def attach = { Operator o -> memory.attach(allocator, o); o }
         newAllocator('scan')
-        def scan = attach(format.open(files, columns ?: neededColumns(), allocator, batchSize, rowGroups)) as Scan
+        Operator scan = source != null ? source : attach(format.open(files, columns ?: neededColumns(), allocator, batchSize, rowGroups))
         def steps = plan(scan.outputFields, backend)
         // join tables live outside Arrow's buffers: charged to the budget as estimates
         this.steps.findAll { it.kind == 'join' && it.table != null }.each { Map<String, Object> step ->
@@ -577,7 +608,7 @@ class Query {
         }
         Operator op = scan
         int i = 0
-        def fused = fuse ? tryFuse(steps, scan, backend, newAllocator('aggregate')) : null
+        def fused = fuse && scan instanceof Scan ? tryFuse(steps, (Scan) scan, backend, newAllocator('aggregate')) : null
         if (fused != null) { op = attach(fused[0] as Operator); i = fused[1] as int }
         for (; i < steps.size(); i++) {
             def step = steps[i]

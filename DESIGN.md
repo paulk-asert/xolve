@@ -434,6 +434,45 @@ does by taking over whole stages rather than single nodes.
 Apache Sedona's `ST_` functions are translated too, when they test a point of columns against a
 constant geometry (§5y).
 
+**Broadcast hash joins.** After the Project/Filter pass, a second pass, bottom-up, replaces
+`BroadcastHashJoinExec` with `XolveJoinExec` when Xolve can give Spark's answer:
+* **Join types:** inner, left outer building the right side, right outer building the left (Xolve's
+  left join, probed from the right), left semi, and left anti, which is not null-aware, so NOT
+  EXISTS. The streamed side must be columnar: Spark's Parquet scan, or a scan or Project/Filter Xolve
+  took over. There must be no condition besides the keys. Keys are INT, BIGINT, SMALLINT, TINYINT
+  or strings, one or several, and columns are INT, BIGINT, FLOAT, DOUBLE or strings. Anything else
+  keeps Spark's join, with the reason in the decision log.
+* **The build side** stays Spark's: its broadcast exchange, the exchange's reuse, and AQE's broadcast
+  stages. On each executor, `XolveBroadcastRows` walks Spark's `HashedRelation` key by key. It sits
+  in Spark's own package because `HashedRelation` is package-private, as Gluten does. The rows become
+  a `JoinTable` (`JoinTable.fromRows`), keyed directly for one INT key on both sides, and mapped to
+  ids otherwise.
+* **The streamed side's batches** are copied into Xolve batches (`SparkJoin.BatchSource`), and run
+  through the same join pipeline as `Query.join`: `Query.from(source).join(options, table)`, with
+  the probe in kernels, a key map, an expand for repeated keys, and host columns for strings. The
+  results are compacted back into Arrow vectors, since Spark batches have no selection vector.
+* **Inferred filters:** Spark infers `IS NOT NULL` on an inner or semi join's keys. Xolve never
+  matches a NULL key, so a filter that is only that, over a columnar child, is dropped. A BIGINT key
+  would otherwise leave a row-based filter Xolve can't read, and the join with Spark.
+
+```
+XolveJoin[cpu] inner join on (region, channel) = (region, channel), keys mapped
+:- XolveScan[cpu] 3 Parquet file(s) [id, region, channel] filter ((region IS NOT NULL) AND (channel IS NOT NULL))
++- RowToColumnar
+   +- BroadcastExchange HashedRelationBroadcastMode(...)
+```
+
+`SparkJoinTest` runs each query with Spark alone and with Xolve, with AQE on and off. It checks that
+Xolve took the join, and compares the rows: doubles within 1e-9 relative, sums being added in
+another order, everything else exactly. The queries cover:
+* inner, left, right outer (Spark broadcasting the left side), semi and anti joins, with NULL keys
+  and keys missing on either side;
+* a composite key with repeated pairs (one-to-many), BIGINT keys past INT's range, and a string key;
+* an aggregate over a join;
+* a condition besides the keys, which stays with Spark.
+
+`xolve-gluten` runs the same test against Spark 4.2.
+
 ## 5f. Built: data movement (scan, Spark scan takeover, compaction)
 
 Getting data in and out is most of the cost of a query like the demo's, in Xolve and in Spark
@@ -1632,8 +1671,8 @@ and a one-to-many join on the device: on Metal, the same answers as the CPU, exa
 **Not done:** expanding on the device (a count, prefix sum and scatter); looking mapped keys up
 in kernels (BIGINT and composite keys hashed on the device, so they fuse into `FusedAggregate`
 too); build sides too big to broadcast (a partitioned hash join, and
-spilling); building the table on the device; and the engines handing their joins over (Spark's
-`BroadcastHashJoinExec`, Flink's lookup joins).
+spilling); building the table on the device; and Flink's lookup joins. Spark's
+`BroadcastHashJoinExec` is handed over (§5e), and Calcite's joins are (§5h).
 
 ## 5v. Built: writing query results (Parquet and ORC)
 
@@ -2014,8 +2053,10 @@ builds on.
 6. **Drift-aware placement:** keep filters that use transcendental functions on the CPU unless
    approximate results are allowed explicitly (§5a), and `EXPLAIN` with reasons.
 
-7. **Joins beyond the broadcast hash join** (§5u): the engines handing their joins over (Spark's
-   `BroadcastHashJoinExec`, Flink's lookup joins; Calcite's is done, §5h), building the table on the
+7. **Joins beyond the broadcast hash join** (§5u): Flink's lookup joins and DataFusion's hash joins
+   handed over (Spark's `BroadcastHashJoinExec` and Calcite's joins are done, §5e, §5h); for Spark,
+   the streamed side's batches passed through when Xolve's scan produced them (they are copied
+   today), and the condition besides the keys; building the table on the
    device, expanding one-to-many matches and looking up BIGINT and composite keys there, and
    partitioned hash joins for build sides too big to broadcast.
 8. **Memory beyond the per-query budget** (§5x): counting the JVM heap and device memory, spilling

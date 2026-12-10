@@ -123,6 +123,9 @@ class XolvePlanning {
         new Decision(null, null, reason)
     }
 
+    /** a decision made elsewhere (a join, SparkJoin), logged with these */
+    static void record(String s) { log(s) }
+
     private static void log(String s) {
         decisions << s
         System.err.println "[xolve] $s"

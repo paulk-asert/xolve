@@ -4,9 +4,13 @@ import org.apache.spark.TaskContext
 import org.apache.spark.rdd.RDD
 import org.apache.spark.sql.{SparkSession, SparkSessionExtensions}
 import org.apache.spark.sql.catalyst.InternalRow
-import org.apache.spark.sql.catalyst.expressions.{Alias, Attribute, Expression, NamedExpression}
+import org.apache.spark.sql.catalyst.expressions.{Alias, And, Attribute, Expression, IsNotNull, NamedExpression}
 import org.apache.spark.sql.catalyst.rules.Rule
-import org.apache.spark.sql.execution.{ColumnarRule, FileSourceScanExec, FilterExec, LeafExecNode, ProjectExec, SparkPlan, UnaryExecNode}
+import org.apache.spark.sql.execution.{BinaryExecNode, ColumnarRule, FileSourceScanExec, FilterExec, LeafExecNode, ProjectExec, SparkPlan, UnaryExecNode}
+import org.apache.spark.sql.execution.joins.{BroadcastHashJoinExec, XolveBroadcastRows}
+import org.apache.spark.sql.catalyst.optimizer.BuildRight
+import org.apache.spark.sql.catalyst.plans.{Inner, LeftSemi}
+import org.apache.spark.sql.catalyst.plans.physical.{Distribution, Partitioning}
 import org.apache.spark.sql.execution.datasources.parquet.ParquetFileFormat
 import org.apache.spark.sql.vectorized.ColumnarBatch
 
@@ -78,9 +82,35 @@ case class XolveOverrides(session: SparkSession) extends Rule[SparkPlan] {
       }
     }
 
+    // a broadcast hash join whose streamed side is columnar (Spark's scan, or one Xolve took over)
+    // Spark infers IS NOT NULL on an inner or semi join's keys; Xolve's join never matches a NULL key,
+    // so such a filter (and nothing else) between the join and a columnar child can go
+    def notNullOnly(cond: Expression, keys: Seq[Expression]): Boolean = cond match {
+      case And(l, r) => notNullOnly(l, keys) && notNullOnly(r, keys)
+      case IsNotNull(a: Attribute) => keys.exists { case k: Attribute => k.exprId == a.exprId; case _ => false }
+      case _ => false
+    }
+    def peel(side: SparkPlan, keys: Seq[Expression], join: BroadcastHashJoinExec): SparkPlan = side match {
+      case FilterExec(cond, child) if child.supportsColumnar && (join.joinType == Inner || join.joinType == LeftSemi) &&
+        notNullOnly(cond, keys) => child
+      case other => other
+    }
+
+    def replaceJoin(j: BroadcastHashJoinExec): SparkPlan = {
+      val buildRight = j.buildSide == BuildRight
+      val (streamedKeys, buildKeys) = if (buildRight) (j.leftKeys, j.rightKeys) else (j.rightKeys, j.leftKeys)
+      val (streamed, build) = if (buildRight) (peel(j.left, streamedKeys, j), j.right) else (peel(j.right, streamedKeys, j), j.left)
+      val (left, right) = if (buildRight) (streamed, build) else (build, streamed)
+      val spec = SparkJoin.decideAndLog(j.joinType.toString, buildRight, streamedKeys.asJava, buildKeys.asJava,
+        j.condition.isDefined, j.isNullAwareAntiJoin, streamed.supportsColumnar,
+        streamed.output.asJava, build.output.asJava, j.output.asJava)
+      if (spec == null) j
+      else XolveJoinExec(j.output, spec, backend, left, right, buildRight, j.requiredChildDistribution, streamed.outputPartitioning)
+    }
+
     // top-down, so a Project over a Filter becomes one fused node rather than two; if Xolve refuses a
     // collapsed Project over a Project, the node is left as it is and the patterns below it still apply
-    plan.transformDown {
+    val calcs = plan.transformDown {
       case p @ ProjectExec(upper, ProjectExec(lower, FilterExec(cond, s: FileSourceScanExec))) => replaceScan(p, collapse(upper, lower), Some(cond), s)
       case p @ ProjectExec(upper, ProjectExec(lower, s: FileSourceScanExec)) => replaceScan(p, collapse(upper, lower), None, s)
       case p @ ProjectExec(upper, ProjectExec(lower, FilterExec(cond, child))) if child.supportsColumnar => replace(p, collapse(upper, lower), Some(cond), child)
@@ -92,7 +122,48 @@ case class XolveOverrides(session: SparkSession) extends Rule[SparkPlan] {
       case f @ FilterExec(cond, child) if child.supportsColumnar => replace(f, child.output, Some(cond), child)
       case p @ ProjectExec(list, child) if child.supportsColumnar && !child.isInstanceOf[XolveCalcExec] => replace(p, list, None, child)
     }
+    // then joins, bottom-up: their streamed sides are what the pass above left
+    if (!conf.get("spark.xolve.joins", "true").toBoolean) calcs
+    else calcs.transformUp { case j: BroadcastHashJoinExec => replaceJoin(j) }
   }
+}
+
+/**
+ * Spark's broadcast hash join on Xolve: Spark's broadcast relation becomes Xolve's join table on
+ * each executor, and each partition of the streamed side is joined by Xolve, the probe in kernels
+ * ([[SparkJoin]]). The broadcast exchange, its reuse and AQE's stages stay Spark's.
+ */
+case class XolveJoinExec(output: Seq[Attribute], spec: SparkJoin.Spec, backend: String, left: SparkPlan, right: SparkPlan,
+                         buildRight: Boolean, required: Seq[Distribution], streamedPartitioning: Partitioning)
+    extends BinaryExecNode {
+
+  override def supportsColumnar: Boolean = true
+
+  override def requiredChildDistribution: Seq[Distribution] = required
+
+  override def outputPartitioning: Partitioning = streamedPartitioning
+
+  override protected def doExecute(): RDD[InternalRow] =
+    throw new UnsupportedOperationException("XolveJoinExec is columnar only")
+
+  override protected def doExecuteColumnar(): RDD[ColumnarBatch] = {
+    val (streamed, build) = if (buildRight) (left, right) else (right, left)
+    val broadcast = build.executeBroadcast[Any]()
+    val types = build.output.map(_.dataType)
+    val s = spec
+    val b = backend
+    streamed.executeColumnar().mapPartitions { batches =>
+      val rows = XolveBroadcastRows.rows(broadcast.value, types, v => SparkJoin.value(v))
+      val it = new SparkJoin.Partition(batches.asJava, rows, s, b)
+      Option(TaskContext.get()).foreach(_.addTaskCompletionListener[Unit](_ => it.close()))
+      it.asScala
+    }
+  }
+
+  override protected def withNewChildrenInternal(newLeft: SparkPlan, newRight: SparkPlan): XolveJoinExec =
+    copy(left = newLeft, right = newRight)
+
+  override def simpleString(maxFields: Int): String = s"XolveJoin[$backend] $spec"
 }
 
 /**

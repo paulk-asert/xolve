@@ -108,7 +108,15 @@ class JoinTable {
      */
     static JoinTable build(String name, Query query, List<String> keyColumns, Map<String, String> wanted, Backend backend, boolean direct) {
         Result result = query.execute(backend)
-        Map<String, Field> fields = result.outputFields
+        fromRows(name, result.rows, result.outputFields, keyColumns, wanted, direct)
+    }
+
+    /**
+     * A table from rows another engine produced (Spark's broadcast side, say): {@code rows} by column
+     * name, {@code fields} their Arrow types (INT, BIGINT, FLOAT, DOUBLE, strings).
+     */
+    static JoinTable fromRows(String name, List<Map<String, Object>> rows, Map<String, Field> fields, List<String> keyColumns,
+                              Map<String, String> wanted, boolean direct) {
         keyColumns.each { String k ->
             if (!fields.containsKey(k)) throw new IllegalArgumentException("join: the build side has no column '$k', it has ${fields.keySet()}")
             def t = fields[k].type
@@ -122,7 +130,7 @@ class JoinTable {
         boolean mapped = !(direct && keyColumns.size() == 1 && DeviceColumn.isInt32(fields[keyColumns[0]].type))
         String key = mapped ? '#id' : keyColumns[0]
         // rows with a NULL in the key never match: leave them out
-        List<Map<String, Object>> data = result.rows.findAll { Map<String, Object> row -> keyColumns.every { row[it] != null } }
+        List<Map<String, Object>> data = rows.findAll { Map<String, Object> row -> keyColumns.every { row[it] != null } }
         if (data.size() > MAX_ROWS) {
             throw new UnsupportedOperationException("join: the build side has ${data.size()} rows, more than xolve.join.maxBuildRows (${MAX_ROWS})")
         }

@@ -124,6 +124,9 @@ can match Spark's semantics: ANSI division, NaN ordering, NULLs. Otherwise Spark
 to Spark alone. A heavy FLOAT polynomial runs on the Metal GPU. The honest result: for a single
 Project/Filter, Spark's whole-stage code generation is hard to beat (220 ms against Xolve's 300 ms,
 10M rows), because the boundary back to Spark's rows costs as much as Xolve's work.
+Spark's broadcast hash joins are handed over too (`XolveJoinExec`). That covers inner, outer, semi
+and anti joins, with INT, BIGINT, string and composite keys, and with AQE on or off, and the rows
+are identical to Spark's.
 [§5e, §5f](DESIGN.md#5e-built-xolve-under-spark-sql-xolve-spark)
 
 ### Apache Gluten
