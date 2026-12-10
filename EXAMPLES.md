@@ -91,6 +91,20 @@ approximated. Calcite's own row-at-a-time engine
 runs every test query too, and the answers agree.
 [§5h](DESIGN.md#5h-built-sql-through-apache-calcite-xolve-sql)
 
+### Spatial, as Wayang and Sedona answer it
+
+```sql
+SELECT id FROM places
+WHERE ST_Contains(ST_GeomFromText('POLYGON ((0 0, 10 0, 10 10, 5 6, 0 10, 0 0), (2 2, 4 2, 4 4, 2 4, 2 2))'),
+                  ST_Point(x, y))
+```
+
+Points held as two columns, tested against a constant geometry in a kernel. The DSL has the same
+functions: `Spatial.within('x', 'y', wkt)`, `Spatial.dwithin(...)` and `Spatial.distanceSphere(...)`.
+Every OGC predicate that Wayang's spatial operators and Sedona's `ST_` functions use gives JTS's
+answer, the engine both of them compute with, including for points exactly on edges and vertices.
+[§5y](DESIGN.md#5y-built-spatial-predicates-the-subset-wayang-and-sedona-share)
+
 ## 2. The same brick under many engines
 
 ### Apache Spark

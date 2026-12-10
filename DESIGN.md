@@ -615,6 +615,9 @@ projections, merged projections). Then:
   Calcite can't decorrelate, strings in expressions (string columns can pass through and be grouped on), `IS NULL` on a string column, integer or DECIMAL arithmetic (Xolve's
   kernels compute in floating point), and casts from floating point to integers.
 
+**Spatial.** Calcite's `ST_` functions are on: a point of columns against a constant geometry
+runs as a kernel (§5y).
+
 **Joins.** An equi-join becomes a broadcast hash join (§5u), on one key or several (`ON a.x = b.x
 AND a.y = b.y`), each an integer (INTEGER, BIGINT, SMALLINT, TINYINT) or a VARCHAR. Calcite widens
 an INTEGER key to join a BIGINT one with a `CAST`, which is translated as the column itself, since
@@ -1771,6 +1774,90 @@ C Data export) runs within a budget unchanged. After a refusal the scope is clos
 * **Partitions:** each partition of a query (`Query.over`) charges the shared join table to its own
   budget.
 
+## 5y. Built: spatial predicates, the subset Wayang and Sedona share
+
+Apache Wayang 1.2.0 has spatial operators:
+* `SpatialFilterOperator` and `SpatialJoinOperator`;
+* seven OGC predicates: INTERSECTS, CONTAINS, WITHIN, OVERLAPS, TOUCHES, CROSSES, EQUALS;
+* geometries exchanged as WKT or WKB.
+
+Its spatial plugin runs them with JTS on the Java platform, with Apache Sedona on Spark, and with
+PostGIS on Postgres. Calcite has the same `ST_` functions, under the names Sedona uses. All of
+these follow the same OGC semantics, so **consistent** here means giving JTS's answers: a point
+on an edge or a vertex intersects and touches a polygon but is not within it.
+
+Xolve does the part that suits kernels: a point (two numeric columns, or expressions) against a
+constant geometry.
+
+```groovy
+Query.parquet('places').filter(Spatial.within('x', 'y', 'POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0), (2 2, 4 2, 4 4, 2 4, 2 2))'))
+Query.parquet('places').filter(Spatial.dwithin('x', 'y', 5, 5, 3))
+```
+
+```sql
+SELECT id FROM places WHERE ST_Contains(ST_GeomFromText('POLYGON (...)'), ST_Point(x, y))
+```
+
+* **Shapes** (`Shape`): POINT, POLYGON (with holes), MULTIPOLYGON, and CQL's ENVELOPE, read from WKT
+  by a small reader of Xolve's own (JTS is only a test dependency), or `ST_MakeEnvelope`.
+* **Predicates** (`SpatialRelate`): all seven, and DISJOINT, for `op(point, shape)` or, with
+  CONTAINS and WITHIN swapped, `op(shape, point)`. Against polygons: intersects is "not exterior",
+  within "interior", touches "boundary"; contains and equals hold only for a shape that is the same
+  point; overlaps and crosses never hold for a point.
+* **Point location** follows JTS's `RayCrossingCounter`, rule for rule:
+  * an edge wholly to the left of the point is skipped;
+  * the point equal to an edge's end point is on the boundary, as is a point on a horizontal edge;
+  * otherwise a crossing is counted by which side of the edge the point is on, and the point is on
+    the boundary if it is on the edge's line;
+  * a hole's boundary is the polygon's boundary, and its inside the polygon's outside.
+
+  The generated kernel runs a bounding-box test, then one loop of fixed length per ring over the
+  shape's edges. The edges are a `DoubleArray` sent to the device once, like a join table, and the
+  shape's WKT is part of the kernel's class name. `Shape.locate` computes the same on the host,
+  for `RowEvaluator`.
+* **Distances** are built from existing expressions, so kernels need nothing new:
+  * `Spatial.distance` (planar: `sqrt(dx² + dy²)`, where JTS uses `Math.hypot`, which can differ
+    in the last bit);
+  * `Spatial.dwithin` (inclusive);
+  * `Spatial.distanceSphere` (Sedona's haversine, mean earth radius 6,371,008 m, written with
+    `asin` where Sedona uses `atan2`).
+* **SQL** (§5h): Calcite's spatial operator table is on, and `RexToXolve` translates `ST_Contains`,
+  `ST_Within`, `ST_Intersects`, `ST_Touches`, `ST_Overlaps`, `ST_Crosses`, `ST_Equals`,
+  `ST_Disjoint`, `ST_DWithin`, `ST_Distance`, `ST_X` and `ST_Y` when one side is
+  `ST_Point(x, y)` of columns and the other a constant. Anything else is refused with the reason.
+
+Coordinates are DOUBLE, so on Apple's GPU (no fp64) these kernels run on the CPU, as the SQL path
+does.
+
+```
+FilterProject[filter st_within(point(x, y), POLYGON ((0 0, 10 0, 10 10, 5 6, 0 10, 0 0), (2 2, 4 2, 4...)]
+    1 batches   2,212 rows   60.1 ms  peak 16.0 KB  on cpu
+  ParquetScan[1 file(s)]   1 batches   4,401 rows   3.1 ms  peak 2.5 MB
+```
+
+**Tests.**
+* `SpatialTest` checks every predicate, through kernels and through `RowEvaluator`, against JTS
+  over more than 100,000 point and shape pairs. The points: a quarter-unit grid (so hundreds of
+  points lie exactly on vertices and edges), random points, and points 1e-9 off vertices, with a
+  NULL coordinate too. The shapes: a non-convex polygon with a hole, a triangle with slanted
+  edges, a multipolygon with a hole, an envelope and a point.
+* It also checks the converse form, planar distance (to 1e-12 relative), the haversine (to 1e-6 m),
+  `dwithin`, and shapes refused.
+* Dropping JTS's horizontal-edge rule from the kernel makes it fail.
+* `XolveSqlTest` adds seven spatial queries, compared cell by cell with Calcite's own engine, which
+  computes with JTS, and two refusals.
+
+**Not done:**
+* **Wayang:** mapping `SpatialFilterOperator` to Xolve (its key function is a Java lambda, so it
+  would map when the key is a Xolve point-from-columns function).
+* **Sedona:** its `ST_` expressions in the Spark rule.
+* **Spatial joins:** points against a broadcast set of polygons, with a grid index.
+* **Geometry columns:** polygons per row, WKB or GeoArrow.
+* **Pruning:** row groups and files pruned by bounding box (GeoParquet's bbox columns).
+* **Exactness:** JTS's double-double fallback, for points within rounding error of an edge's line.
+* **Touching multipolygons:** a vertex shared by two polygons of one, where JTS's mod-2 boundary rule
+  applies.
+
 ## 5. Engine integration: other routes
 
 * **Flink without the fork.** An `AbstractStreamOperator` + `BoundedOneInput` (the FLINK-41296
@@ -1871,9 +1958,10 @@ builds on.
 17. **Substrait,** which Velox also consumes, to make the plan format engine-neutral.
 18. **Velox as a peer engine,** taking Xolve's batches through the Arrow C Data Interface (§5l), as
     DataFusion does (§5n).
-19. **Apache Sedona** (spatial): distance, bounding-box and point-in-polygon predicates are arithmetic
-   per row, which suits fused kernels and the GPU. First a spatial filter fused into a query under
-   Sedona's Spark or Flink plans; spatial joins much later.
+19. **Apache Sedona and Wayang's spatial operators** (§5y has points against constant geometries,
+   with JTS's answers, in the DSL and SQL): next, Wayang's `SpatialFilterOperator` mapped to Xolve,
+   Sedona's `ST_` expressions in the Spark rule, pruning by bounding box, then spatial joins
+   (points against a broadcast set of polygons) and geometry columns.
 
 **Analytics and AI**
 20. **Embeddings:** jitLLM `EmbeddingSession` → a `FixedSizeList<float>` device column → a GPU

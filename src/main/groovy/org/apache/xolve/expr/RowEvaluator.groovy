@@ -60,6 +60,11 @@ class RowEvaluator {
                 boolean isNull = eval(n.operand, row) == null
                 return n.negated ? !isNull : isNull
             case Call: return call((Call) e, row)
+            case SpatialRelate:
+                def sr = (SpatialRelate) e
+                def sx = eval(sr.x, row), sy = eval(sr.y, row)
+                if (sx == null || sy == null) return null
+                return sr.holds(sr.shape.locate(((Number) sx).doubleValue(), ((Number) sy).doubleValue()))
             case JoinMatch:
                 def m = (JoinMatch) e
                 return m.table.rowOf(eval(m.key, row)) >= 0

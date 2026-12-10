@@ -23,6 +23,7 @@ class Rewrites {
                         c.otherwise == null ? null : substitute(c.otherwise, columns))
             case JoinMatch: def m = (JoinMatch) e; return new JoinMatch(m.table, substitute(m.key, columns))
             case JoinValue: def j = (JoinValue) e; return new JoinValue(j.table, substitute(j.key, columns), j.column)
+            case SpatialRelate: def sr = (SpatialRelate) e; return new SpatialRelate(sr.op, substitute(sr.x, columns), substitute(sr.y, columns), sr.shape)
         }
         throw new UnsupportedOperationException("can't rewrite $e")
     }
@@ -41,6 +42,7 @@ class Rewrites {
     static boolean hasJoin(Expr e) {
         switch (e) {
             case JoinMatch: case JoinValue: return true
+            case SpatialRelate: return hasJoin(((SpatialRelate) e).x) || hasJoin(((SpatialRelate) e).y)
             case Col: case Lit: case PredLit: return false
             case Cast: return hasJoin(((Cast) e).operand)
             case Arith: return hasJoin(((Arith) e).left) || hasJoin(((Arith) e).right)

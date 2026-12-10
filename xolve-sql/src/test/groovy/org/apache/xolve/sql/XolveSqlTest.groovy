@@ -59,6 +59,14 @@ class XolveSqlTest {
         'SELECT c.shelf, COUNT(*) AS n FROM sales s JOIN cats c ON s.category = c.name GROUP BY c.shelf',
         'SELECT COUNT(*) AS n, SUM(s.price) AS p FROM sales s JOIN ids64 b ON s.id = b.id WHERE b.flag = 1',
         'SELECT b.id, b.flag FROM ids64 b WHERE b.id IN (SELECT id FROM sales WHERE price > 100)',
+        // spatial: points of two DOUBLE columns against constant geometries, Calcite (JTS) computing the same
+        "SELECT id FROM places WHERE ST_Contains(ST_GeomFromText('POLYGON ((0 0, 10 0, 10 10, 5 6, 0 10, 0 0), (2 2, 4 2, 4 4, 2 4, 2 2))'), ST_Point(x, y))",
+        "SELECT id FROM places WHERE ST_Touches(ST_Point(x, y), ST_GeomFromText('POLYGON ((1 1, 9 2.5, 3.25 8.75, 1 1))'))",
+        'SELECT COUNT(*) AS n FROM places WHERE ST_Intersects(ST_Point(x, y), ST_MakeEnvelope(2, 1, 8, 7))',
+        "SELECT id, ST_Within(ST_Point(x, y), ST_GeomFromText('MULTIPOLYGON (((0 0, 3 0, 3 3, 0 3, 0 0)), ((5 5, 9 5, 7 9, 5 5), (6 6, 8 6, 7 7.5, 6 6)))')) AS w FROM places WHERE id < 600",
+        'SELECT id, ST_Distance(ST_Point(x, y), ST_Point(5, 5)) AS d, ST_X(ST_Point(x, y)) AS px FROM places WHERE ST_DWithin(ST_Point(x, y), ST_Point(5, 5), 3)',
+        "SELECT COUNT(*) AS n FROM places WHERE ST_Disjoint(ST_Point(x, y), ST_GeomFromText('POLYGON ((1 1, 9 2.5, 3.25 8.75, 1 1))')) AND x > 2",
+        "SELECT COUNT(*) AS n FROM places WHERE ST_Equals(ST_Point(x, y), ST_Point(4, 2)) OR ST_Crosses(ST_Point(x, y), ST_MakeEnvelope(0, 0, 1, 1))",
         // IN and EXISTS
         'SELECT COUNT(*) AS n FROM sales WHERE region IN (SELECT region FROM regions WHERE weight > 1)',
         'SELECT COUNT(*) AS n, SUM(price) AS p FROM sales s WHERE EXISTS (SELECT 1 FROM targets t WHERE t.region = s.region AND t.goal > 200)',
@@ -79,12 +87,19 @@ class XolveSqlTest {
                 SalesData.CATEGORIES.withIndex().findAll { c, i -> i != 2 }.collect { c, i -> [name: c, shelf: (Object) (i % 3)] })
         write(dir.resolve('ids64.parquet'), 'message ids64 { required int64 id; required int32 flag; }',
                 (0..<60_000).findAll { it % 7 == 0 }.collect { [id: (Object) ((long) it), flag: (Object) (it % 2)] })
+        def rnd = new Random(5)
+        List<Map<String, Object>> places = []
+        int pid = 0
+        for (double x = -1; x <= 11; x += 0.25) for (double y = -1; y <= 11; y += 0.25) places << [id: pid++, x: (Object) x, y: (Object) y]
+        2000.times { places << [id: pid++, x: (Object) (rnd.nextDouble() * 12 - 1), y: (Object) (rnd.nextDouble() * 12 - 1)] }
+        write(dir.resolve('places.parquet'), 'message places { required int32 id; required double x; required double y; }', places)
         xolve = tables(new XolveSql())
     }
 
     static XolveSql tables(XolveSql sql) {
         sql.table('sales', dir.resolve('sales')).table('regions', dir.resolve('regions.parquet')).table('targets', dir.resolve('targets.parquet'))
                 .table('promos', dir.resolve('promos.parquet')).table('cats', dir.resolve('cats.parquet')).table('ids64', dir.resolve('ids64.parquet'))
+                .table('places', dir.resolve('places.parquet'))
     }
 
     static void write(Path path, String schema, List<Map<String, Object>> rows) {
@@ -97,6 +112,7 @@ class XolveSqlTest {
             r.each { String k, Object v ->
                 if (v instanceof Integer) g.append(k, (int) v)
                 else if (v instanceof Long) g.append(k, (long) v)
+                else if (v instanceof Double) g.append(k, (double) v)
                 else if (v instanceof Float) g.append(k, (float) v)
                 else if (v != null) g.append(k, v.toString())
             }
@@ -111,9 +127,10 @@ class XolveSqlTest {
         props.setProperty('lex', 'JAVA')
         props.setProperty('quoting', 'DOUBLE_QUOTE')
         props.setProperty('caseSensitive', 'false')
+        props.setProperty('fun', 'standard,spatial')
         DriverManager.getConnection('jdbc:calcite:', props).withCloseable { conn ->
             def calcite = conn.unwrap(CalciteConnection)
-            ['sales', 'regions', 'targets', 'promos', 'cats', 'ids64'].each { calcite.rootSchema.add(it, xolve.tables[it]) }
+            ['sales', 'regions', 'targets', 'promos', 'cats', 'ids64', 'places'].each { calcite.rootSchema.add(it, xolve.tables[it]) }
             QUERIES.each { String sql ->
                 List<List<Object>> expected = []
                 calcite.createStatement().withCloseable { st ->
@@ -171,7 +188,9 @@ class XolveSqlTest {
          'SELECT id FROM sales WHERE review IS NOT NULL': 'string column',
          'SELECT a.id FROM sales a FULL JOIN regions b ON a.region = b.region': 'FULL join',
          'SELECT a.id FROM sales a JOIN regions b ON a.price = b.weight': 'integer and string keys',
-         'SELECT a.id FROM sales a JOIN regions b ON a.price > b.weight': 'without an equality'].each { String sql, String why ->
+         'SELECT a.id FROM sales a JOIN regions b ON a.price > b.weight': 'without an equality',
+         "SELECT id FROM places WHERE ST_Contains(ST_GeomFromText('LINESTRING (0 0, 1 1)'), ST_Point(x, y))": 'POINT, POLYGON',
+         'SELECT id FROM places WHERE ST_Contains(ST_Point(x, y), ST_Point(y, x))': 'constant geometry'].each { String sql, String why ->
             try {
                 xolve.execute(sql, new CpuBackend())
                 assert false, "not refused: $sql"

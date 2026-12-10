@@ -143,12 +143,103 @@ class RexToXolve {
             case SqlKind.CAST: return cast(c, type)
             case SqlKind.CASE: return caseWhen(c, type)
         }
+        if (c.operator.name.toUpperCase().startsWith('ST_')) return spatial(c)
         String function = FUNCTIONS[c.operator.name.toUpperCase()]
         if (function != null) {
             approximate(type, c)
             return new Typed(new Call(function, c.operands.collect { as(translate(it), type, c) }, type), type)
         }
         throw new Refused("${c.operator.name} ($kind) has no Xolve kernel equivalent")
+    }
+
+    // ---- spatial: a point of columns against a constant geometry (Calcite's ST_ functions, as Sedona names them)
+
+    static final Map<String, String> SPATIAL_PREDICATES = [ST_CONTAINS: 'contains', ST_WITHIN: 'within', ST_INTERSECTS: 'intersects',
+                                                          ST_TOUCHES: 'touches', ST_OVERLAPS: 'overlaps', ST_CROSSES: 'crosses',
+                                                          ST_EQUALS: 'equals', ST_DISJOINT: 'disjoint']
+
+    private Typed spatial(RexCall c) {
+        String name = c.operator.name.toUpperCase()
+        String op = SPATIAL_PREDICATES[name]
+        if (op != null) {
+            def a = c.operands[0], b = c.operands[1]
+            Shape sa = shapeOf(a), sb = shapeOf(b)
+            List<Expr> pa = sa == null ? pointOf(a) : null, pb = sb == null ? pointOf(b) : null
+            if (pa != null && sb != null) return new Typed(Spatial.relate(op, pa[0], pa[1], sb), 'bool')
+            if (sa != null && pb != null) return new Typed(Spatial.relate(op, sa, pb[0], pb[1], true), 'bool')
+            throw new Refused("$name needs ST_Point(x, y) of columns on one side and a constant geometry on the other: $c")
+        }
+        switch (name) {
+            case 'ST_X':
+            case 'ST_Y':
+                def p = pointOf(c.operands[0])
+                if (p == null) throw new Refused("$name of something other than ST_Point(x, y): $c")
+                return new Typed(name == 'ST_X' ? p[0] : p[1], 'double')
+            case 'ST_DISTANCE':
+            case 'ST_DWITHIN':
+                def a = c.operands[0], b = c.operands[1]
+                Shape sa = shapeOf(a), sb = shapeOf(b)
+                List<Expr> p = sa == null ? pointOf(a) : pointOf(b)
+                Shape q = sa ?: sb
+                if (p == null || q == null || !q.point) throw new Refused("$name between ST_Point(x, y) of columns and a constant point: $c")
+                if (name == 'ST_DISTANCE') return new Typed(Spatial.distance(p[0], p[1], q.px, q.py), 'double')
+                Double d = constant(c.operands[2])
+                if (d == null) throw new Refused("ST_DWithin's distance must be a constant: $c")
+                return new Typed(Spatial.dwithin(p[0], p[1], q.px, q.py, d), 'bool')
+        }
+        throw new Refused("${c.operator.name}: not one of Xolve's spatial functions (point against constant geometry predicates, ST_DWithin, ST_Distance, ST_X, ST_Y)")
+    }
+
+    /** ST_Point(x, y) or ST_MakePoint(x, y) of non-constant operands: [x, y] as double expressions, else null */
+    private List<Expr> pointOf(RexNode n) {
+        if (!(n instanceof RexCall)) return null
+        def c = (RexCall) n
+        if (!(c.operator.name.toUpperCase() in ['ST_POINT', 'ST_MAKEPOINT']) || c.operands.size() != 2) return null
+        c.operands.collect { RexNode o -> as(translate(o), 'double', c) }
+    }
+
+    /** a geometry Calcite can't vary per row: ST_GeomFromText('...'), ST_MakeEnvelope(...) or ST_Point of constants */
+    private Shape shapeOf(RexNode n) {
+        if (!(n instanceof RexCall)) return null
+        def c = (RexCall) n
+        String name = c.operator.name.toUpperCase()
+        switch (name) {
+            case 'ST_GEOMFROMTEXT':
+            case 'ST_GEOMFROMWKT':
+            case 'ST_POLYFROMTEXT':
+            case 'ST_MPOLYFROMTEXT':
+            case 'ST_POINTFROMTEXT':
+                if (!(c.operands[0] instanceof RexLiteral)) return null
+                try {
+                    return Shape.parse(((RexLiteral) c.operands[0]).getValueAs(String))
+                } catch (IllegalArgumentException e) {
+                    throw new Refused("geometry ${c.operands[0]}: ${e.message}")
+                }
+            case 'ST_MAKEENVELOPE':
+                def v = c.operands.take(4).collect { constant(it) }
+                if (v.contains(null)) return null
+                return Shape.box(v[0], v[1], v[2], v[3])
+            case 'ST_POINT':
+            case 'ST_MAKEPOINT':
+                def v = c.operands.collect { constant(it) }
+                if (v.size() != 2 || v.contains(null)) return null
+                return Shape.point(v[0], v[1])
+        }
+        null
+    }
+
+    /** a numeric literal (or its negation, or a cast of it), else null */
+    private static Double constant(RexNode n) {
+        if (n instanceof RexLiteral) {
+            def v = ((RexLiteral) n).getValueAs(BigDecimal)
+            return v == null ? null : v.doubleValue()
+        }
+        if (n instanceof RexCall) {
+            def c = (RexCall) n
+            if (c.kind == SqlKind.MINUS_PREFIX) { def v = constant(c.operands[0]); return v == null ? null : -v }
+            if (c.kind == SqlKind.CAST) return constant(c.operands[0])
+        }
+        null
     }
 
     private Typed arith(String op, RexCall c, String type) {

@@ -424,6 +424,7 @@ $hostPlan}
             case Case:
                 def c = (Case) e
                 return (int) (c.conditions + c.values).sum(0) { Expr x -> cost(x) } + (c.otherwise ? cost(c.otherwise) : 0) + c.conditions.size()
+            case SpatialRelate: return 4 + 4 * ((SpatialRelate) e).shape.edges
             default: return 1
         }
     }
@@ -604,6 +605,8 @@ $hostPlan}
                 return new Val(probe(m.table, m.key).matched, '1', 'bool')
             case JoinValue:
                 return joinValue((JoinValue) e)
+            case SpatialRelate:
+                return spatial((SpatialRelate) e)
             default:
                 throw new UnsupportedOperationException("No kernel translation for ${e.getClass().simpleName}: $e")
         }
@@ -754,6 +757,116 @@ $hostPlan}
         line "if ($r < 0) { ${probe.safeRow} = 0; ${probe.matched} = 0 }"
         probes[id] = probe
         probe
+    }
+
+    // ---- spatial predicates against a constant shape ----
+
+    private final Map<Shape, String> shapeParams = [:]
+
+    /** a shape's edges (x1 y1 x2 y2 each), sent to the device once like a join table */
+    private String shapeParam(Shape shape) {
+        def name = shapeParams[shape]
+        if (name == null) {
+            name = "sg${shapeParams.size()}".toString()
+            shapeParams[shape] = name
+            params << new GeneratedKernel.Param(name, 'DoubleArray', GeneratedKernel.Role.CONSTANT, null,
+                    uk.ac.manchester.tornado.api.types.arrays.DoubleArray.fromArray(shape.segments()))
+            joins << 'shape:' << shape.wkt << ';'                 // the class depends on the shape's layout
+        }
+        name
+    }
+
+    private String dbl(double d) {
+        if (Double.isNaN(d) || Double.isInfinite(d)) throw new IllegalArgumentException("a shape coordinate $d")
+        literal(new Lit(d, 'double')).value
+    }
+
+    /**
+     * Where a point is (Shape.EXTERIOR 0, BOUNDARY 1, INTERIOR 2), computed as Shape.locate does:
+     * a bounding-box test, then each ring with JTS's ray-crossing rules in a loop of fixed length.
+     */
+    private Val spatial(SpatialRelate s) {
+        def x = emit(s.x), y = emit(s.y)
+        String px = fresh(), py = fresh(), loc = fresh()
+        line "double $px = ${conv(x, 'double')}"
+        line "double $py = ${conv(y, 'double')}"
+        line "int $loc = 0"
+        def shape = s.shape
+        if (shape.point) {
+            line "if ($px == ${dbl(shape.px)} && $py == ${dbl(shape.py)}) { $loc = 2 }"
+        } else {
+            String seg = shapeParam(shape)
+            String onB = fresh()
+            line "int $onB = 0"
+            line "if ($px >= ${dbl(shape.box[0])} && $px <= ${dbl(shape.box[2])} && $py >= ${dbl(shape.box[1])} && $py <= ${dbl(shape.box[3])}) {"
+            int edge = 0
+            shape.polygons.each { List<double[]> polygon ->
+                List<String> rings = polygon.collect { double[] r ->
+                    int edges = r.length.intdiv(2) - 1
+                    String l = ringCode(seg, edge, edge + edges, px, py)
+                    edge += edges
+                    l
+                }
+                String pl = fresh()
+                line "int $pl = ${rings[0]}"
+                // inside the shell: a hole's boundary is the polygon's boundary, its inside the polygon's outside
+                rings.tail().each { String h -> line "if ($pl == 2) { if ($h == 1) { $pl = 1 } else { if ($h == 2) { $pl = 0 } } }" }
+                line "if ($pl == 2) { $loc = 2 }"
+                line "if ($pl == 1) { $onB = 1 }"
+            }
+            line "if ($loc != 2) { if ($onB == 1) { $loc = 1 } }"
+            line '}'
+        }
+        String t = fresh()
+        String test
+        switch (s.op) {
+            case 'intersects': test = "$loc != 0"; break
+            case 'within': test = "$loc == 2"; break
+            case 'touches': test = shape.point ? null : "$loc == 1"; break
+            case 'contains':
+            case 'equals': test = shape.point ? "$loc == 2" : null; break
+            default: test = null
+        }
+        line "int $t = 0"
+        if (test != null) line "if ($test) { $t = 1 }"
+        new Val(t, okVar(and(x.valid, y.valid)), 'bool')
+    }
+
+    /** one ring's location (0, 1, 2) from its edges [from, to) of seg: JTS's RayCrossingCounter */
+    private String ringCode(String seg, int from, int to, String px, String py) {
+        String b = fresh(), c = fresh(), e = fresh(), l = fresh()
+        String x1 = e + 'x1', y1 = e + 'y1', x2 = e + 'x2', y2 = e + 'y2', up = e + 'up', det = e + 'det', o = e + 'o'
+        line "int $b = 0"
+        line "int $c = 0"
+        line "for (int $e = $from; $e < $to; $e++) {"
+        line "    double $x1 = ${seg}.get($e * 4)"
+        line "    double $y1 = ${seg}.get($e * 4 + 1)"
+        line "    double $x2 = ${seg}.get($e * 4 + 2)"
+        line "    double $y2 = ${seg}.get($e * 4 + 3)"
+        line "    if ($b == 0) { if ($x1 >= $px || $x2 >= $px) {"
+        line "        if ($px == $x2 && $py == $y2) { $b = 1 } else {"
+        line "            if ($y1 == $py && $y2 == $py) {"
+        line "                if (($x1 <= $px || $x2 <= $px) && ($x1 >= $px || $x2 >= $px)) { $b = 1 }"
+        line "            } else {"
+        line "                int $up = 0"
+        line "                if ($y1 > $py) { if ($y2 <= $py) { $up = 1 } }"
+        line "                if ($y2 > $py) { if ($y1 <= $py) { $up = 1 } }"
+        line "                if ($up == 1) {"
+        line "                    double $det = ($x2 - $x1) * ($py - $y1) - ($y2 - $y1) * ($px - $x1)"
+        line "                    if ($det == 0.0d) { $b = 1 } else {"
+        line "                        int $o = 1"
+        line "                        if ($det < 0.0d) { $o = -1 }"
+        line "                        if ($y2 < $y1) { $o = -$o }"
+        line "                        if ($o > 0) { $c = $c + 1 }"
+        line "                    }"
+        line "                }"
+        line "            }"
+        line "        }"
+        line "    } }"
+        line '}'
+        line "int $l = 0"
+        line "if ($b == 1) { $l = 1 } else { if (($c & 1) == 1) { $l = 2 } }"
+        l
     }
 
     private Val joinValue(JoinValue j) {

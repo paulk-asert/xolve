@@ -126,7 +126,9 @@ class XolveSql {
                 // the standard functions, and TANH (a library function in Calcite; Xolve has a kernel for it)
                 .operatorTable(org.apache.calcite.sql.util.SqlOperatorTables.chain(
                         org.apache.calcite.sql.fun.SqlStdOperatorTable.instance(),
-                        org.apache.calcite.sql.util.SqlOperatorTables.of(org.apache.calcite.sql.fun.SqlLibraryOperators.TANH)))
+                        org.apache.calcite.sql.util.SqlOperatorTables.of(org.apache.calcite.sql.fun.SqlLibraryOperators.TANH),
+                        // the ST_ functions (OGC names, as Sedona's): Xolve runs a point against a constant geometry
+                        org.apache.calcite.sql.util.SqlOperatorTables.spatialInstance()))
                 .build()
         def planner = Frameworks.getPlanner(config)
         RelNode rel
