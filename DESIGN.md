@@ -2194,8 +2194,16 @@ builds on.
    memory pools and arbitration do.
 
 **Data**
-9. **Scanning on the device:** decoding pages on the GPU (cuDF does on NVIDIA), or the Flink SPI's
-   device-scan hook (§5b).
+9. **Scanning on the device:** decoding pages on the GPU, or the Flink SPI's device-scan hook (§5b).
+   On NVIDIA, cuDF through TornadoVM's cuDF tasks is a working route:
+   [apache/paimon#11211](https://github.com/apache/paimon/pull/11211) reads, sorts and writes
+   Parquet with cuDF around a TornadoVM kernel (Paimon's primary-key compaction: 3.78 s on an RTX
+   4090 against 6.58 s for the fastest CPU setup), and the TornadoVM fixes it needed are in 8.2.0,
+   Xolve's version. Xolve's own decoder stays the portable path (Metal, OpenCL); cuDF would be an
+   option for CUDA devices, tested on an NVIDIA machine (a Colab T4 with CUDA 13 also works, as for
+   [groovy-tornadovm](https://groovy.apache.org/blog/groovy-tornadovm), though its two CPU cores
+   make CPU timings meaningless). libcudf writes a zero DOUBLE minimum as `-0.0`, which row-group
+   pruning (§5w) must keep treating as equal to `0.0`.
 10. **Object stores:** measuring against a real store, fetching column chunks in parallel (§5p),
    and ORC over OpenDAL paths (§5q).
 11. **Iceberg, toward v4 column updates** (§5m), in this order:
@@ -2211,37 +2219,42 @@ builds on.
        column file per base file (every row, in base-file order, nulls at deleted positions, and
        `_last_updated_sequence_number` for row lineage), once Iceberg's writer API for them lands.
     Format v4 isn't adopted yet; until each step lands, Xolve refuses such tables with the reason.
-12. **Spark:** partial aggregation inside the stage, so only a few rows cross Spark's row boundary
+12. **Apache Paimon tables,** read as §5m reads Iceberg: Paimon plans the splits, Xolve scans the
+    Parquet files and runs the query. Append tables and primary-key splits that need no merge
+    (`DataSplit.convertToRawFiles()`, as after a full compaction) first; splits that need a
+    merge-on-read, and deletion vectors until item 11's second step, are refused with the reason.
+    Then the device: cuDF reading and compacting, as item 9 has.
+13. **Spark:** partial aggregation inside the stage, so only a few rows cross Spark's row boundary
     (§5f), and a TornadoVM header-less wrap (upstream) for Arrow inputs Xolve didn't allocate.
-13. **Flink:** a columnar output from the accelerator operator, and CASE in the fork's IR (§5b).
-14. **Gluten:** a Xolve batch type with columnar aggregate and shuffle operators, so plans stay
+14. **Flink:** a columnar output from the accelerator operator, and CASE in the fork's IR (§5b).
+15. **Gluten:** a Xolve batch type with columnar aggregate and shuffle operators, so plans stay
     columnar through Gluten (§5k).
-15. **Beam:** real clusters, a `BoundedSource` split by row group, and expressions and aggregates
+16. **Beam:** real clusters, a `BoundedSource` split by row group, and expressions and aggregates
     pushed through Beam SQL's push-down interface (§5i).
-16. **DataFusion:** real partitions once DataFusion Java supports them (§5n), DataFusion in Rust
+17. **DataFusion:** real partitions once DataFusion Java supports them (§5n), DataFusion in Rust
     consuming the FFM stream directly, and the import direction with dictionary and nested types
     (§5l).
-17. **Substrait,** which Velox also consumes, to make the plan format engine-neutral.
-18. **Velox as a peer engine,** taking Xolve's batches through the Arrow C Data Interface (§5l), as
+18. **Substrait,** which Velox also consumes, to make the plan format engine-neutral.
+19. **Velox as a peer engine,** taking Xolve's batches through the Arrow C Data Interface (§5l), as
     DataFusion does (§5n).
-19. **Apache Sedona and Wayang's spatial operators** (§5y has points against constant geometries,
+20. **Apache Sedona and Wayang's spatial operators** (§5y has points against constant geometries,
    with JTS's answers, in the DSL, SQL, Wayang's `SpatialFilterOperator` and Sedona's `ST_`
    functions under Spark, and pruning Parquet row groups by bounding box): next, spatial joins (Wayang's
    `SpatialJoinOperator` and Sedona's: points against a broadcast set of polygons) and geometry
    columns (GeoParquet).
 
 **Analytics and AI**
-20. **Embeddings:** vector columns, similarity kernels and top-k are built, with a Spring AI
+21. **Embeddings:** vector columns, similarity kernels and top-k are built, with a Spring AI
     `VectorStore` and a LangChain4j `EmbeddingStore` (§5z). Next: jitLLM's `EmbeddingSession`
     computing embeddings inside the query, approximate indexes, and similarity functions in Calcite
     and Spark. More jitNN operators: ONNX sessions,
     scoring models (float outputs), fit as a query step; `Tensor.of(FloatArray...)` upstream (§5c).
-21. **Semantic filters** (§5za has the step, its budget, and Spring AI's and LangChain4j's chat and
+22. **Semantic filters** (§5za has the step, its budget, and Spring AI's and LangChain4j's chat and
    decision models behind it, and jitLLM in-process on the GPU): next, parallel calls for the remote
    adapters, a probability column, and an
    `AI_FILTER`-style function in Calcite and the Spark rule.
-22. **Superset:** time columns (Superset's time grains) and joins (§5s).
-23. **Apache Ossie (incubating):** a semantic layer, the specification (formerly Open Semantic
+23. **Superset:** time columns (Superset's time grains) and joins (§5s).
+24. **Apache Ossie (incubating):** a semantic layer, the specification (formerly Open Semantic
     Interchange) for sharing metric, dimension and join definitions between BI tools, analytics and
     AI agents, so each doesn't redefine "revenue" (metric drift; ungrounded LLM answers). It is the
     Velox argument one layer up: engines shouldn't each rebuild execution, tools shouldn't each
@@ -2253,11 +2266,11 @@ builds on.
     0.3.0.dev0) and the format is still moving, so: a first integration against the spec and its
     converters, and a conversation with the podling. Xolve SQL would also need aggregate filters
     (`COUNT(*) FILTER (WHERE ...)`), which Ossie's own example uses.
-24. **Apache Burr (incubating)** for AI agents and LLM apps calling Xolve queries and jitLLM steps.
+25. **Apache Burr (incubating)** for AI agents and LLM apps calling Xolve queries and jitLLM steps.
 
 **Orchestration and platform**
-25. **A Groovy dataflow DAG** in process (the Hamilton question, §6).
-26. **DolphinScheduler:** a native Xolve task type (§5r).
-27. **Arrow Flight:** authentication and TLS, and `DoPut` (§5j).
-28. **TornadoVM on JDK 22+** (`-jdk22plus`, FFM final) for the main build, dropping
+26. **A Groovy dataflow DAG** in process (the Hamilton question, §6).
+27. **DolphinScheduler:** a native Xolve task type (§5r).
+28. **Arrow Flight:** authentication and TLS, and `DoPut` (§5j).
+29. **TornadoVM on JDK 22+** (`-jdk22plus`, FFM final) for the main build, dropping
     `--enable-preview` (the notebooks already use it, §5t).

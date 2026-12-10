@@ -74,6 +74,21 @@ use the same IR shape behind a Gluten-style `ColumnarRule`.
     That is the design Xolve's executor should grow into: fuse a whole pipeline, not one operator;
   * its Vector API CPU backend is prior art for the open question of Xolve's CPU performance.
 
+### GPU compaction in Apache Paimon (TornadoVM and cuDF)
+
+[apache/paimon#11211](https://github.com/apache/paimon/pull/11211) (open; packaged out of tree as
+[jitPaimon](https://github.com/beestream-ai/jitPaimon), from the flink-jitsql authors) adds an
+optional `paimon-gpu` module for primary-key compaction. Paimon still selects, schedules and
+commits; per batch, cuDF reads the Parquet files and sorts by key and `_SEQUENCE_NUMBER`, a
+TornadoVM kernel keeps the last row per key (dropping retractions where the level drops deletes),
+and cuDF gathers and writes the survivors. Anything outside its scope, a device failure or a failed
+result check goes back to Paimon's rewriter, and the tests require the same rows and file metadata
+as Paimon's own. A full compaction of 93.3M records into 49.4M rows: 3.78 s with one GPU writer on
+an RTX 4090, against 6.58 s for Paimon's fastest CPU setup (16 writers) and 45.81 s for one. Its
+fixes to TornadoVM's cuDF tasks (an `INT(8)` column, files from both parquet-mr and libcudf) are in
+TornadoVM 8.2.0. The same stance as Xolve's: optional, refuse or fall back rather than be wrong,
+checked against the host engine. DESIGN.md roadmap items 9 and 12 take it up.
+
 ### Iceberg v4 column updates
 
 The [proposal](https://github.com/apache/iceberg/issues/15146) (open; design doc linked there) and
@@ -114,7 +129,7 @@ roadmap item 11 has what Xolve would need.
   become `List<float[]>`, and runs the operator chain in `endInput`. DESIGN.md §5b uses the fork's
   accelerator SPI instead.
 * **Substrait,** which Velox also consumes, would make the plan format engine-neutral (DESIGN.md roadmap item
-  17); Calcite's `RexNode` → IR is built (DESIGN.md §5h).
+  18); Calcite's `RexNode` → IR is built (DESIGN.md §5h).
 
 ## Tried and removed
 
