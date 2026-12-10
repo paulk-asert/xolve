@@ -1,7 +1,7 @@
 # Xolve
 
-A JVM-native, ASF-flavoured take on a composable execution engine: Arrow + Parquet + Groovy +
-TornadoVM (+ jitLLM). [EXAMPLES.md](EXAMPLES.md) is a tour of the features, one runnable example each;
+A JVM-native, ASF-flavoured take on a composable execution engine, with AI inside the query: Arrow +
+Parquet + Groovy + TornadoVM + jitLLM. [EXAMPLES.md](EXAMPLES.md) is a tour of the features, one runnable example each;
 [DESIGN.md](DESIGN.md) has the design and the measurements, [NOTES.md](NOTES.md) the history behind
 it, and [PITCH.md](PITCH.md) says why other Apache projects might care.
 
@@ -36,14 +36,16 @@ expressions and lands in the one fused kernel; one it can't goes back to its eng
   ([EXAMPLES](EXAMPLES.md#the-same-with-closures), [§5zb](DESIGN.md#5zb-built-expressions-as-groovy-closures-xolve-groovy)).
 - **Joins that stay fused:** broadcast hash joins inside the kernel, with one-to-many matches and
   BIGINT, string and composite keys ([§5u](DESIGN.md#5u-built-broadcast-hash-joins-fused-into-the-kernels)).
-- **AI in the query:**
+- **AI in the query, not beside it:** models, vector search and LLM judgments run in-process over
+  the same columns as the analytics, with no hop out to a model service. Through jitLLM, a JVM project
+  gets LLM inference without leaving the JVM:
   - a neural network compiled into the same kernel as the analytics around it
     ([§5o](DESIGN.md#5o-built-analytics-and-ai-in-one-query-fraud-scoring));
   - vector search as a Spring AI `VectorStore` and a LangChain4j `EmbeddingStore`, giving the same
     results as their in-memory reference stores ([§5z](DESIGN.md#5z-built-vector-search-and-xolve-as-a-spring-ai-vectorstore-xolve-spring-ai));
   - semantic filters and classification (a label per row from a fixed list, with its probability),
-    judged in-process by jitLLM or by Spring AI's and LangChain4j's chat models; Mistral 7B on the GPU
-    took 4.8 s for the filter demo query ([§5za](DESIGN.md#5za-built-semantic-filters-a-models-yesno-per-row)).
+    judged in-process by jitLLM or by Spring AI's and LangChain4j's chat models; Qwen3 8B in-process
+    labelled 12 of 12 test reviews in 5.5 s ([§5za](DESIGN.md#5za-built-semantic-filters-a-models-yesno-per-row)).
 - **Spatial, with JTS's answers:** OGC predicates under Wayang and Sedona, and row groups skipped by
   bounding box, 3 of 16 read in the test ([§5y](DESIGN.md#5y-built-spatial-predicates-the-subset-wayang-and-sedona-share)).
 - **Your data, where it lives:** Parquet, ORC, Iceberg, Paimon and object stores through OpenDAL. Row-group
@@ -60,7 +62,9 @@ expressions and lands in the one fused kernel; one it can't goes back to its eng
   ([§5ze](DESIGN.md#5ze-built-approximate-aggregates-with-apache-datasketches)). Every query runs within a memory budget
   ([§5x](DESIGN.md#5x-built-memory-budgets-per-query)).
 - **Plays with the tools around it:** Arrow Flight SQL with a Superset dashboard
-  ([§5s](DESIGN.md#5s-built-arrow-flight-sql-and-an-apache-superset-dashboard-over-xolve)), Jupyter, Airflow and DolphinScheduler.
+  ([§5s](DESIGN.md#5s-built-arrow-flight-sql-and-an-apache-superset-dashboard-over-xolve)); Apache Pinot serving Xolve's
+  fraud scores to user- and agent-facing queries in milliseconds ([§5zf](DESIGN.md#5zf-built-apache-pinot-as-the-serving-layer-xolve-pinot));
+  Jupyter, Airflow and DolphinScheduler.
 
 A query, written both ways (filter, computed column and GROUP BY, fused into one kernel):
 
