@@ -50,7 +50,9 @@ expressions and lands in the one fused kernel; one it can't goes back to its eng
   pruning read 1 of 12 groups, 9 ms against 24 ms ([§5w](DESIGN.md#5w-built-parquet-row-group-pruning)), and four parallel writers
   wrote 4M rows in 313 ms ([§5v](DESIGN.md#5v-built-writing-query-results-parquet-and-orc)).
 - **Quick to start:** JDK 25's AOT cache and Xolve's on-disk kernel cache take a process that starts,
-  runs one query over 1M rows and exits from about 1.27 s to 0.47 s, on the CPU or the GPU
+  runs one query over 1M rows and exits from about 1.27 s to 0.47 s, on the CPU or the GPU. The data
+  path (Parquet into Arrow, host aggregation) also runs in a GraalVM native image at the JVM's speed,
+  0.21 s for the whole process; kernels built into the image are next
   ([§5zd](DESIGN.md#5zd-built-start-up-with-a-leyden-aot-cache-and-an-on-disk-kernel-cache)).
 - **Honest by construction:** what Xolve can't compute exactly as the engine would is refused with
   the reason, never approximated, and every query runs within a memory budget
