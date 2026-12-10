@@ -49,6 +49,9 @@ expressions and lands in the one fused kernel; one it can't goes back to its eng
 - **Your data, where it lives:** Parquet, ORC, Iceberg, Paimon and object stores through OpenDAL. Row-group
   pruning read 1 of 12 groups, 9 ms against 24 ms ([§5w](DESIGN.md#5w-built-parquet-row-group-pruning)), and four parallel writers
   wrote 4M rows in 313 ms ([§5v](DESIGN.md#5v-built-writing-query-results-parquet-and-orc)).
+- **Quick to start:** JDK 25's AOT cache and Xolve's on-disk kernel cache take a process that starts,
+  runs one query over 1M rows and exits from about 1.27 s to 0.47 s, on the CPU or the GPU
+  ([§5zd](DESIGN.md#5zd-built-start-up-with-a-leyden-aot-cache-and-an-on-disk-kernel-cache)).
 - **Honest by construction:** what Xolve can't compute exactly as the engine would is refused with
   the reason, never approximated, and every query runs within a memory budget
   ([§5x](DESIGN.md#5x-built-memory-budgets-per-query)).
@@ -213,7 +216,7 @@ Apache DataFusion Java as a peer engine:
 ./gradlew :xolve-datafusion:datafusionDemo -Pargs="rows=1000000 files=4"   # DataFusion alone vs DataFusion over Xolve tables (partitions=1 to compare)
 ./gradlew :xolve-datafusion:datafusionDemo -Pargs="backend=gpu weight=4 batch=1048576 only=arithmetic"   # where Xolve on the GPU helps
 ./gradlew :xolve-datafusion:datafusionDemo -Pargs="rows=4000000 files=1 rowGroupMB=8"   # one file, partitioned by row group
-./gradlew startupLib                   # jars for a JDK 25 Leyden AOT cache: about 43% off a one-query process (DESIGN.md §5zd)
+./gradlew startupLib                   # jars for a JDK 25 AOT cache; with -Dxolve.kernelCache=dir, a one-query process ~63% faster (DESIGN.md §5zd)
 ```
 
 Storage: Apache Iceberg, Apache Paimon, object stores through Apache OpenDAL (Apache ORC: `./gradlew :xolve-orc:test`):

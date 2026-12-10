@@ -39,7 +39,9 @@ class StartupBench {
         assert first.rows.size() == 8 && second.rows*.count == first.rows*.count
         if (Boolean.getBoolean('bench.profile')) println first.profile.join('\n')
         double compileMs = org.apache.xolve.codegen.KernelCompiler.compileNanos.get() / 1e6d
-        printf 'start-up %.0f ms | first query %.0f ms (compiling %d kernel(s) %.0f ms) | again %.0f ms | %s%n',
-                toMain, firstMs, org.apache.xolve.codegen.KernelCompiler.compiled.get(), compileMs, secondMs, first.backend
+        int fromDisk = org.apache.xolve.codegen.KernelCompiler.loadedFromDisk.get()
+        printf 'start-up %.0f ms | first query %.0f ms (%d kernel(s) %s %.0f ms) | again %.0f ms | %s%n',
+                toMain, firstMs, org.apache.xolve.codegen.KernelCompiler.compiled.get(), fromDisk ? 'loaded from disk in' : 'compiled in',
+                compileMs, secondMs, first.backend
     }
 }

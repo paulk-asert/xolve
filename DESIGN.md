@@ -2207,7 +2207,7 @@ Same groups and exact counts; sums agree within 1e-6.
 **Not done:** splits that need a merge on read, deletion vectors (with Iceberg's, roadmap item 11's
 second step), reading by field id, ORC files, and the device (roadmap items 9 and 12).
 
-## 5zd. Measured: start-up with a Leyden AOT cache
+## 5zd. Built: start-up, with a Leyden AOT cache and an on-disk kernel cache
 
 A short-lived Xolve process (a CLI, a scheduled task, a function) spends most of its time before its
 first answer. Project Leyden's AOT cache (JDK 25, [JEP 483](https://openjdk.org/jeps/483) and its
@@ -2220,6 +2220,7 @@ filter, computed column and GROUP BY, as one fused kernel.
 ```
 ./gradlew startupLib                                  # the jars (the cache takes no class directories)
 java -XX:AOTCacheOutput=build/startup.aot --add-opens=java.base/java.nio=ALL-UNNAMED \
+     -Dxolve.kernelCache=build/kernels \
      -cp 'build/startup-lib/*' org.apache.xolve.StartupBench build/startup-data cpu      # training run
 java -XX:AOTCache=build/startup.aot ... (the same)                                       # with the cache
 ```
@@ -2242,6 +2243,29 @@ the GPU TornadoVM's) running from loaded, linked classes. The kernel classes the
 while the query runs, so the cache can't keep them: Groovy compiling the kernel is still a third of
 the first query. The repeat query is a little slower with the cache, consistently but by 10 ms or
 so. The cache (58 MB here) is tied to the jars and the JVM it was trained with.
+
+**The on-disk kernel cache** (`-Dxolve.kernelCache=dir`) keeps what the AOT cache can't: a kernel's
+compiled classes. Its bytecode depends only on its source, the Groovy version and the `@GpuKernel`
+transform, so those are the key (SHA-256), and a later process loads the classes instead of
+compiling them. An entry is a directory of the class files and the source, written to a temporary
+directory and renamed into place, so another process sees all of it or none. It is read only if its
+source is exactly the kernel's, and a damaged entry is compiled again and replaced. TornadoVM reads
+the loaded kernel's bytecode as before, through `KernelClassLoader`. `KernelCacheTest` checks the
+round trip, a damaged entry and an entry whose source differs.
+
+| per process | neither | kernel cache | AOT cache | both |
+|---|---|---|---|---|
+| CPU: the kernel | ~410 ms compiled | 3–6 ms loaded | ~245 ms compiled | 3–6 ms loaded |
+| CPU: first query | ~1,010 ms | ~600 ms | ~520 ms | ~275 ms |
+| CPU: **whole process** | **~1.27 s** | **~0.89 s** | **~0.73 s** | **~0.47 s** |
+| GPU (Metal): first query | ~950 ms | ~575 ms | ~480 ms | ~255 ms |
+| GPU: **whole process** | **~1.24 s** | **~0.89 s** | **~0.69 s** | **~0.46 s** |
+
+With both, a one-query process takes about 63% less than with neither. The kernel cache alone
+leaves the rest of class loading (Arrow, Parquet, Groovy's runtime), which is what the AOT cache
+removes; on the GPU, the first query still includes TornadoVM compiling the kernel for the device.
+Train the AOT cache with the kernel cache already filled, so that it records the process as it will
+run (without Groovy's compiler).
 
 ## 6. Orchestration (the Hamilton / Airflow question)
 
@@ -2395,9 +2419,7 @@ builds on.
 28. **Arrow Flight:** authentication and TLS, and `DoPut` (§5j).
 29. **TornadoVM on JDK 22+** (`-jdk22plus`, FFM final) for the main build, dropping
     `--enable-preview` (the notebooks already use it, §5t).
-30. **Start-up beyond the AOT cache** (§5zd): an on-disk kernel cache (a kernel's bytecode depends
-    only on its source and the Groovy and Xolve versions, so a later process can skip compiling it,
-    about a third of a cached first query); then native images, with kernels generated when the
+30. **Native images** (§5zd has the AOT and kernel caches), with kernels generated when the
     image is built (from closures and a declared schema) instead of while a query runs, since an
     image can't define classes at run time. TornadoVM 8.x builds GPU programs into native images
     (its kernel compiler is plain Java), so such a binary could still run on the GPU. The open
