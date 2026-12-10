@@ -37,6 +37,27 @@ class XolveFilterOperator extends FilterOperator<Record> implements XolveExecuti
     protected XolveFilterOperator createCopy() { new XolveFilterOperator(this) }
 }
 
+/** Spatial filter: a predicate between the key's point and the reference geometry, as SQL (see XolveSpatial). */
+@CompileStatic
+class XolveSpatialFilterOperator extends org.apache.wayang.basic.operators.SpatialFilterOperator<Record> implements XolveExecutionOperator {
+    XolveSpatialFilterOperator(org.apache.wayang.basic.operators.SpatialFilterOperator<Record> that) { super(that) }
+
+    void contribute(XolveStage stage) {
+        if (stage.select != null || stage.groupBy) throw new IllegalStateException('a filter after a projection')
+        stage.filters << sql(this)
+    }
+
+    /** Wayang tests predicate(row's geometry, reference), and so does this */
+    static String sql(org.apache.wayang.basic.operators.SpatialFilterOperator<Record> op) {
+        String wkt = op.referenceGeometry.toWKT().replace("'", "''")
+        "ST_${op.predicateType.name()}(${XolveSpatial.keySql(op.keyDescriptor)}, ST_GeomFromText('$wkt'))".toString()
+    }
+
+    String getLoadProfileEstimatorConfigurationKey() { 'wayang.xolve.spatialfilter.load' }
+
+    protected XolveSpatialFilterOperator createCopy() { new XolveSpatialFilterOperator(this) }
+}
+
 /** Map: its select list (this platform's convention, see {@link XolveStage}). */
 @CompileStatic
 class XolveMapOperator extends MapOperator<Record, Record> implements XolveExecutionOperator {

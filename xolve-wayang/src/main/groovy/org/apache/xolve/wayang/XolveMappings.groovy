@@ -28,6 +28,16 @@ class XolveMappings {
         mapping('filter', new FilterOperator<Record>(null, DataSetType.createDefault(Record)),
                 { FilterOperator<Record> op -> XolveStage.expression(op.predicateDescriptor.sqlImplementation) },
                 { FilterOperator<Record> op -> new XolveFilterOperator(op) }),
+        // a spatial filter whose key Xolve can read (XolveSpatial.point, or SQL text) against a geometry it reads
+        mapping('spatialFilter', new org.apache.wayang.basic.operators.SpatialFilterOperator<Record>(
+                org.apache.wayang.core.api.spatial.SpatialPredicate.INTERSECTS, new XolveSpatial.PointKey('x', 'y', 0, 1),
+                DataSetType.createDefault(Record), null),
+                { org.apache.wayang.basic.operators.SpatialFilterOperator<Record> op ->
+                    String key = XolveSpatial.keySql(op.keyDescriptor)
+                    key != null && XolveSpatial.shape(op.referenceGeometry) != null &&
+                            XolveStage.expression("ST_Intersects($key, ST_Point(0, 0))".toString())
+                },
+                { org.apache.wayang.basic.operators.SpatialFilterOperator<Record> op -> new XolveSpatialFilterOperator(op) }),
         mapping('map', new MapOperator<Record, Record>(null, Record, Record),
                 { MapOperator<Record, Record> op -> XolveStage.selectList(op.functionDescriptor.sqlImplementation?.field1) },
                 { MapOperator<Record, Record> op -> new XolveMapOperator(op) }),

@@ -580,6 +580,8 @@ Wayang's Java platform runs, plus SQL text, which Xolve reads:
 5. **Fusion fits naturally.** A Wayang execution stage is a chain of operators on one platform,
    which is exactly the unit Xolve fuses, as the JDBC platform makes a stage one SQL statement.
 
+Wayang's spatial filter maps to Xolve too, when its key is a point of two columns (§5y).
+
 **Not done:** more operators (joins, sorts, global reduce), `ParquetSource` over several files or directories (Wayang's takes one file), and
 the GPU as a separate platform.
 
@@ -1847,10 +1849,37 @@ FilterProject[filter st_within(point(x, y), POLYGON ((0 0, 10 0, 10 10, 5 6, 0 1
 * `XolveSqlTest` adds seven spatial queries, compared cell by cell with Calcite's own engine, which
   computes with JTS, and two refusals.
 
+**Wayang's `SpatialFilterOperator` on Xolve.** Wayang's spatial plugin (`wayang-spatial`, used
+here without its Spark and Postgres dependencies) runs the operator on Java streams. Its predicate
+is `predicate(row's geometry, reference)`, and the row's geometry comes from a key function, a
+Java lambda Xolve can't look into. Xolve offers to run the operator when:
+* the key is `XolveSpatial.point(columns, 'x', 'y')`, which makes a `WayangGeometry` point on any
+  platform (a NULL coordinate is `POINT EMPTY`, for which no predicate holds), or the key descriptor
+  carries SQL text, the module's convention (`withSqlImplementation(table, 'ST_Point(x, y)')`);
+* and the reference geometry's WKT is one Xolve reads.
+
+The operator then adds `ST_<PREDICATE>(ST_Point("x", "y"), ST_GeomFromText('...'))` to the stage's
+SQL, which the SQL front end turns into the kernel above, fused with the rest of the stage. Any
+other key, or a line string, stays on Java streams.
+
+Costs matter, because Wayang places by cost. `wayang-spatial` configures none for its Java
+operators, so `XolveSpatial.javaPlugin()` registers the Java spatial mappings and a measured
+estimate for its filter: a key building its point as WKT, then JTS's test, about 2.7 µs a row
+warm, or 7,000 cycles. With an estimate near zero instead, Wayang keeps the filter on Java, so the
+estimate is what it weighs. Xolve's Parquet source carries a fixed cost, so small inputs stay on
+Java streams, and the test uses 43,000 points.
+
+`SpatialOnWayangTest` plans and runs the same Wayang plan, a Parquet source, a spatial filter and a
+sink, for every predicate Wayang has (seven) against four shapes: a polygon with a hole, a
+multipolygon with a hole, a triangle and a point. It does so twice, with the Java platform alone
+and with Xolve offered:
+* the filter is placed on Xolve every time;
+* the rows selected are the same as Java's, which are JTS's;
+* an opaque lambda key, or a LINESTRING reference, stays on `JavaSpatialFilterOperator`.
+
 **Not done:**
-* **Wayang:** mapping `SpatialFilterOperator` to Xolve (its key function is a Java lambda, so it
-  would map when the key is a Xolve point-from-columns function).
 * **Sedona:** its `ST_` expressions in the Spark rule.
+* **Wayang's `SpatialJoinOperator`.**
 * **Spatial joins:** points against a broadcast set of polygons, with a grid index.
 * **Geometry columns:** polygons per row, WKB or GeoArrow.
 * **Pruning:** row groups and files pruned by bounding box (GeoParquet's bbox columns).
@@ -1959,9 +1988,9 @@ builds on.
 18. **Velox as a peer engine,** taking Xolve's batches through the Arrow C Data Interface (§5l), as
     DataFusion does (§5n).
 19. **Apache Sedona and Wayang's spatial operators** (§5y has points against constant geometries,
-   with JTS's answers, in the DSL and SQL): next, Wayang's `SpatialFilterOperator` mapped to Xolve,
-   Sedona's `ST_` expressions in the Spark rule, pruning by bounding box, then spatial joins
-   (points against a broadcast set of polygons) and geometry columns.
+   with JTS's answers, in the DSL, SQL and Wayang's `SpatialFilterOperator`): next, Sedona's `ST_`
+   expressions in the Spark rule, pruning by bounding box, then spatial joins (Wayang's
+   `SpatialJoinOperator`: points against a broadcast set of polygons) and geometry columns.
 
 **Analytics and AI**
 20. **Embeddings:** jitLLM `EmbeddingSession` → a `FixedSizeList<float>` device column → a GPU

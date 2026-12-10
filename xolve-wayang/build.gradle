@@ -20,6 +20,10 @@ dependencies {
     implementation "org.apache.wayang:wayang-basic:$wayangVersion"
     // the Java streams platform: what Wayang runs the rest of a plan on, and the reference
     implementation "org.apache.wayang:wayang-java:$wayangVersion"
+    // Wayang's spatial operators on Java streams (JTS, which Calcite brings): the reference for Xolve's,
+    // and what a spatial filter Xolve can't read runs on; its Spark (Sedona) and Postgres parts aren't wanted
+    implementation("org.apache.wayang:wayang-spatial:$wayangVersion") { transitive = false }
+    testImplementation "org.apache.parquet:parquet-hadoop:$parquetVersion"
     // its Parquet source reads through Avro and a full Hadoop Configuration
     runtimeOnly "org.apache.hadoop:hadoop-common:3.3.6"
 
