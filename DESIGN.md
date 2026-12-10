@@ -2049,6 +2049,63 @@ scores as on the CPU.
 * **Engines:** `COSINE_SIMILARITY`-style functions in Calcite and the Spark rule.
 * **jitLLM:** embeddings computed in the query (roadmap 20).
 
+## 5za. Built: semantic filters (a model's yes/no per row)
+
+```groovy
+Query.parquet('reviews').filter('stars <= 3')
+     .semanticFilter(column: 'text', model: new SpringAiSemanticModel(chatModel), batch: 8,
+                     'Is this review complaining about delivery or shipping?')
+```
+
+A semantic filter keeps the rows a model answers yes for: in the style of Databricks' `ai_query`,
+Snowflake Cortex and BigQuery's AI functions, and of Wayang 1.2's semantic platform, but run as a
+step of a Xolve query, after the cheap work.
+* **The SPI** (core, `org.apache.xolve.ai.SemanticModel`): a question and a batch of texts in, a
+  probability of yes per text out. The core depends on no model library. `SpringAiSemanticModel`
+  (xolve-spring-ai) puts any Spring AI `ChatModel` behind it. It sends a batch in one call, as
+  numbered texts, asking for a JSON array of true and false. If the reply doesn't parse to one
+  answer per text, it asks about each text on its own. A chat model gives no probability, so yes is
+  1 and no is 0.
+* **Cheap first.** The planner moves filters ahead of the semantic step even when the query lists
+  them after it, so the fused filter (and any top-k before it) decides what the model sees.
+* **`SemanticFilterOperator`:**
+  * asks about each distinct text once per query, with a cache;
+  * sends `batch` texts per call;
+  * skips NULL texts, which are never kept;
+  * keeps a row if its probability is at least `threshold` (default 0.5);
+  * leaves the columns as they are, setting a selection of its own.
+* **A budget of model calls** (`maxCalls`, default 100): past it the query stops with
+  `SemanticBudgetExceeded`, before the call that would exceed it, as the memory budget refuses
+  (§5x). The profile line says what reached the model:
+
+```
+SemanticFilter[qwen3:8b: 'Is this review complaining about deli...' on text >= 0.5]   5 rows   24292.2 ms
+    10 judged in 2 call(s), 0 from the cache, 5 kept
+  FilterProject[filter (stars <= 3)]      10 rows   on cpu
+    ParquetScan[1 file(s)]                12 rows
+```
+
+That is `gradle :xolve-spring-ai:semanticDemo -Pargs="model=qwen3:8b"`. Through Spring AI's
+Ollama `ChatModel`, a local model, no keys, it agrees with the hand labels on all 10 reviews the
+star filter kept. Nearly all of the 25 s is the model.
+
+**Tests.**
+* `SemanticFilterTest` uses a scripted model that records its calls. It checks that only the rows
+  the cheap filter keeps are asked about, even with the filter listed after the semantic step and
+  with that filter running below it in a kernel. Each distinct text is asked about once, in batches
+  of the size given, and the rows kept are the reference's. The threshold decides the maybes, and a
+  budget of 3 calls stops the query after exactly 3.
+* `SpringAiSemanticModelTest` checks the adapter with a scripted Spring AI `ChatModel`: batches in
+  one call each, a garbled reply falling back to one question per text, and reply parsing.
+
+**Not done:**
+* LangChain4j's `DecisionModel` (typed answers with calibrated probabilities, the better fit for a
+  threshold) behind the SPI;
+* a probability column as well as the filter;
+* model calls in parallel;
+* SQL's `AI_FILTER`-style function in Calcite and the Spark rule;
+* jitLLM as an in-process, on-GPU judge.
+
 ## 5. Engine integration: other routes
 
 * **Flink without the fork.** An `AbstractStreamOperator` + `BoundedOneInput` (the FLINK-41296
@@ -2163,9 +2220,9 @@ builds on.
     approximate indexes, LangChain4j's `EmbeddingStore`, and similarity functions in Calcite and
     Spark. More jitNN operators: ONNX sessions,
     scoring models (float outputs), fit as a query step; `Tensor.of(FloatArray...)` upstream (§5c).
-21. **Semantic filters:** an LLM's yes/no per row (jitLLM, or a local model as Wayang 1.2's semantic
-   platform uses through Ollama) as a query step, run only on the rows the cheap fused filter keeps,
-   as the `Enrich` operator (§2) already does for generated text.
+21. **Semantic filters** (§5za has the step, its budget, and Spring AI's chat models behind it): next,
+   LangChain4j's `DecisionModel` (calibrated probabilities), jitLLM in-process, parallel calls, and an
+   `AI_FILTER`-style function in Calcite and the Spark rule.
 22. **Superset:** time columns (Superset's time grains) and joins (§5s).
 23. **Apache Ossie (incubating):** a semantic layer, the specification (formerly Open Semantic
     Interchange) for sharing metric, dimension and join definitions between BI tools, analytics and

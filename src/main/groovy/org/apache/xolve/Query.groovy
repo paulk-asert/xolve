@@ -259,6 +259,29 @@ class Query {
     }
 
     /**
+     * Keeps the rows a model answers yes for: {@code question} asked of {@code model} about each row's
+     * {@code column} (a string). The planner runs the cheap filters first, so the model sees only the
+     * rows they keep. Options: {@code column} (required), {@code model} (a {@link SemanticModel},
+     * required), {@code threshold} (the probability of yes to keep a row, default 0.5), {@code batch}
+     * (texts per model call, default 16), {@code maxCalls} (the model calls this query may make,
+     * default 100: past it the query stops with {@link org.apache.xolve.ai.SemanticBudgetExceeded}).
+     * <pre>
+     * Query.parquet('reviews').filter('stars <= 2').semanticFilter(column: 'text', model: judge,
+     *         'Is this review about late delivery?')
+     * </pre>
+     */
+    Query semanticFilter(Map<String, Object> options, String question) {
+        if (options.column == null || !(options.model instanceof org.apache.xolve.ai.SemanticModel)) {
+            throw new IllegalArgumentException('semanticFilter: give column: and model: (a SemanticModel)')
+        }
+        steps << ([kind: 'semantic', question: question, column: options.column.toString(), model: options.model,
+                   threshold: options.threshold == null ? 0.5d : ((Number) options.threshold).doubleValue(),
+                   batch: options.batch == null ? 16 : ((Number) options.batch).intValue(),
+                   maxCalls: options.maxCalls == null ? 100 : ((Number) options.maxCalls).intValue()] as Map<String, Object>)
+        this
+    }
+
+    /**
      * The k rows with the highest values of a column (lowest with {@code descending: false}), best
      * first: ORDER BY column LIMIT k, for vector search. Vector columns are not in its output.
      */
@@ -397,7 +420,12 @@ class Query {
             changed = false
             for (int i = 0; i + 1 < plan.size() && !changed; i++) {
                 def a = plan[i], b = plan[i + 1]
-                if (a.kind in ['expand', 'keymap'] && b.kind == 'filter') {
+                if (a.kind == 'semantic' && b.kind == 'filter') {
+                    // the cheap filter first: the model only sees the rows it keeps
+                    plan[i] = b
+                    plan[i + 1] = a
+                    changed = true
+                } else if (a.kind in ['expand', 'keymap'] && b.kind == 'filter') {
                     // conjuncts on probe columns alone run before the rows multiply (or the keys are looked up)
                     def added = a.kind == 'keymap' ? [(String) a.output] : (List<String>) a.columns
                     def parts = Rewrites.conjuncts((Expr) b.expr)
@@ -509,6 +537,7 @@ class Query {
                     if (needed != null) { needed.remove((String) step.output); needed << (String) step.input }
                     break
                 case 'topk':
+                case 'semantic':
                     needed?.add((String) step.column)
                     break
                 default:
@@ -578,6 +607,7 @@ class Query {
                     if (needed != null) { needed.removeAll(joinColumns(step).keySet()); needed.addAll((List<String>) step.probeKeys) }
                     break
                 case 'topk':
+                case 'semantic':
                     needed?.add((String) step.column)
                     break
                 default:
@@ -659,6 +689,10 @@ class Query {
                     break
                 case 'custom':
                     op = attach(((java.util.function.BiFunction<Operator, BufferAllocator, Operator>) step.stage).apply(op, allocator))
+                    break
+                case 'semantic':
+                    op = attach(new SemanticFilterOperator(op, (String) step.column, (String) step.question,
+                            (org.apache.xolve.ai.SemanticModel) step.model, (double) step.threshold, (int) step.batch, (int) step.maxCalls, allocator))
                     break
                 case 'topk':
                     op = attach(new TopKOperator(op, (String) step.column, (int) step.k, (boolean) step.descending, allocator))

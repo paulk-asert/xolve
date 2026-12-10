@@ -20,6 +20,8 @@ dependencies {
     implementation("org.apache.hadoop:hadoop-common:$hadoopVersion") { transitive = false }
     implementation "org.springframework.ai:spring-ai-vector-store:$springAiVersion"
 
+    // a local model for the demos (Ollama), not the tests
+    testImplementation "org.springframework.ai:spring-ai-ollama:$springAiVersion"
     testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
@@ -45,4 +47,15 @@ tasks.register('vectorStoreGpu', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags
+}
+
+// a semantic filter with a real local model, through Spring AI's Ollama ChatModel
+tasks.register('semanticDemo', JavaExec) {
+    group = 'application'
+    description = 'Runs a semantic filter through Spring AI and a local Ollama model'
+    mainClass = 'org.apache.xolve.springai.SemanticDemo'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
 }

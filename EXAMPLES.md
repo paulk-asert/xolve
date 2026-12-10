@@ -250,6 +250,19 @@ reopening the store. Underneath, `Vectors.cosine('emb', query)` and `.topK(10, '
 any Xolve query. On Metal they run on the GPU.
 [§5z](DESIGN.md#5z-built-vector-search-and-xolve-as-a-spring-ai-vectorstore-xolve-spring-ai)
 
+### Semantic filters: a model's yes/no per row, after the cheap work
+
+```groovy
+Query.parquet('reviews').filter('stars <= 3')
+     .semanticFilter(column: 'text', model: new SpringAiSemanticModel(chatModel),
+                     'Is this review complaining about delivery or shipping?')
+```
+
+The fused filter runs first. The model sees only the rows it keeps, in batches, each distinct text
+once, within a budget of calls. With a local `qwen3:8b` through Spring AI's Ollama `ChatModel`, it
+agreed with the hand labels on all 10 reviews the star filter kept.
+[§5za](DESIGN.md#5za-built-semantic-filters-a-models-yesno-per-row)
+
 ## 4. Your data, where it lives
 
 ### Apache Iceberg
