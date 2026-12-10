@@ -34,6 +34,9 @@ dependencies {
 
     testImplementation "org.apache.spark:spark-sql_2.13:$sparkVersion"
     testImplementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    // Apache Sedona, for its ST_ functions under Spark: the rule recognises them by class name, so only tests need it
+    // (its newest build is for Spark 4.1; Xolve's Spark is 4.3)
+    testImplementation 'org.apache.sedona:sedona-spark-shaded-4.1_2.13:1.9.1'
     testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }

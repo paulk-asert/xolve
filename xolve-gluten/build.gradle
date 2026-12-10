@@ -83,8 +83,8 @@ sourceSets {
         scala { srcDir '../xolve-spark/src/main/scala' }
     }
     test {
-        // the comparison helpers (SparkSqlComparison), not xolve-spark's own test
-        groovy { srcDir '../xolve-spark/src/test/groovy'; exclude '**/SparkIntegrationTest.groovy' }
+        // the comparison helpers (SparkSqlComparison), not xolve-spark's own tests (the Sedona one needs Sedona)
+        groovy { srcDir '../xolve-spark/src/test/groovy'; exclude '**/SparkIntegrationTest.groovy'; exclude '**/SparkSedonaTest.groovy' }
     }
 }
 

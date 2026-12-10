@@ -431,6 +431,9 @@ Flink, the gains need Arrow on both sides of the operator: an Arrow-producing sc
 with Xolve's own ParquetScan as the leaf) and Arrow-consuming operators above, which is what Gluten
 does by taking over whole stages rather than single nodes.
 
+Apache Sedona's `ST_` functions are translated too, when they test a point of columns against a
+constant geometry (§5y).
+
 ## 5f. Built: data movement (scan, Spark scan takeover, compaction)
 
 Getting data in and out is most of the cost of a query like the demo's, in Xolve and in Spark
@@ -1878,8 +1881,52 @@ and with Xolve offered:
 * an opaque lambda key, or a LINESTRING reference, stays on `JavaSpatialFilterOperator`.
 
 **Not done:**
-* **Sedona:** its `ST_` expressions in the Spark rule.
 * **Wayang's `SpatialJoinOperator`.**
+
+**Apache Sedona under Spark.** Sedona's `ST_` functions are Catalyst expressions
+(`org.apache.spark.sql.sedona_sql.expressions.ST_Contains` and so on). The Spark rule (§5e)
+recognises them by class name, so Xolve still has no Sedona dependency, and translates them as the
+SQL front end does:
+* `ST_Contains`, `ST_Within`, `ST_Intersects`, `ST_Touches`, `ST_Overlaps`, `ST_Crosses`,
+  `ST_Equals` and `ST_Disjoint`, a point against a constant geometry, either way round;
+* `ST_DWithin` (planar, three arguments), `ST_Distance`, `ST_DistanceSphere`, `ST_X` and `ST_Y`.
+
+The point is `ST_Point(x, y)` or `ST_MakePoint(x, y)` of columns. Spark's optimizer folds a constant
+`ST_GeomFromWKT('...')` into a literal of Sedona's `GeometryUDT`, which the rule decodes through
+Spark's own `UserDefinedType.deserialize`, reading the geometry's WKT with `toText`.
+`ST_PolygonFromEnvelope` and `ST_Point` of constants work too. Anything else keeps Spark's (Sedona's)
+operator, with the reason:
+
+```
+offload to cpu: filter st_intersects(point(x, y), POLYGON ((2 1, 2 7, 8 7, 8 1, 2 1))) (cost/row 20)
+keep Spark's operator: ST_CONTAINS needs ST_Point(x, y) of columns on one side and a constant geometry on the other
+keep Spark's operator: geometry: a shape: POINT, POLYGON, MULTIPOLYGON or ENVELOPE, not 'LINESTRING (0 0, 10 10)'
+```
+
+A filter that uses `ST_DistanceSphere` stays with Spark, since its `sin`, `cos` and `asin` may
+differ on the device and select different rows (§5a). A projection of it is offloaded.
+
+**Versions.** Sedona 1.9.1's newest build is for Spark 4.1 (`sedona-spark-shaded-4.1_2.13`), and
+Xolve's Spark is 4.3. Spark 4.3's function registry wants fully qualified names
+(`system.builtin.st_point`), and Sedona's `SedonaSqlExtensions` registers bare ones, so on Spark 4.3
+it fails at startup ("Function identifier must be fully qualified"). `SparkSedonaTest` registers
+Sedona's own catalog of functions under qualified names instead, and Sedona then runs on Spark 4.3.
+Users need a Sedona release for Spark 4.3, or that registration.
+
+**Tests.** `SparkSedonaTest` runs every query twice, with Sedona alone and offloaded to Xolve, and
+compares the rows: doubles within 1e-12 relative, everything else exactly. The points are a
+quarter-unit grid, so many lie on vertices and edges, plus 5,000 random points and a NULL. The
+queries:
+* all eight predicates against a polygon with a hole, a multipolygon with a hole (shape first) and a
+  triangle;
+* an envelope, a point's equality, DWithin with distance and `ST_X`, and the haversine;
+* two that are refused (a point against a point of columns, a LINESTRING).
+
+Every one is the same.
+
+**Not done:**
+* **Sedona's spatial joins,** its own optimizer rules, and GeoParquet geometry columns.
+* **`ST_DWithin` on a spheroid.**
 * **Spatial joins:** points against a broadcast set of polygons, with a grid index.
 * **Geometry columns:** polygons per row, WKB or GeoArrow.
 * **Pruning:** row groups and files pruned by bounding box (GeoParquet's bbox columns).
@@ -1988,9 +2035,10 @@ builds on.
 18. **Velox as a peer engine,** taking Xolve's batches through the Arrow C Data Interface (§5l), as
     DataFusion does (§5n).
 19. **Apache Sedona and Wayang's spatial operators** (§5y has points against constant geometries,
-   with JTS's answers, in the DSL, SQL and Wayang's `SpatialFilterOperator`): next, Sedona's `ST_`
-   expressions in the Spark rule, pruning by bounding box, then spatial joins (Wayang's
-   `SpatialJoinOperator`: points against a broadcast set of polygons) and geometry columns.
+   with JTS's answers, in the DSL, SQL, Wayang's `SpatialFilterOperator` and Sedona's `ST_`
+   functions under Spark): next, pruning by bounding box, then spatial joins (Wayang's
+   `SpatialJoinOperator` and Sedona's: points against a broadcast set of polygons) and geometry
+   columns (GeoParquet).
 
 **Analytics and AI**
 20. **Embeddings:** jitLLM `EmbeddingSession` → a `FixedSizeList<float>` device column → a GPU

@@ -16,6 +16,8 @@ import org.apache.xolve.expr.Lit
 import org.apache.xolve.expr.Logic
 import org.apache.xolve.expr.Not as XNot
 import org.apache.xolve.expr.PredLit
+import org.apache.xolve.expr.Shape
+import org.apache.xolve.expr.Spatial
 import org.apache.xolve.memory.DeviceColumn
 import scala.jdk.javaapi.CollectionConverters
 
@@ -226,8 +228,104 @@ class SparkTranslator {
                 if (!(out in ['float', 'double'])) throw new Refused('integer ABS')
                 return fn('abs', e, out)
             default:
+                if (e.getClass().name.startsWith(SEDONA)) return spatial(e)
                 throw new Refused("${e.prettyName().toUpperCase()} is not supported")
         }
+    }
+
+    // ---- Apache Sedona's ST_ functions: a point of columns against a constant geometry (§5y) ----
+    // Recognised by class name, so Xolve doesn't depend on Sedona; constant geometries arrive folded
+    // into literals of Sedona's GeometryUDT, read back through Spark's UserDefinedType.
+
+    static final String SEDONA = 'org.apache.spark.sql.sedona_sql.expressions.'
+
+    static final Map<String, String> SPATIAL_PREDICATES = [ST_CONTAINS: 'contains', ST_WITHIN: 'within', ST_INTERSECTS: 'intersects',
+                                                          ST_TOUCHES: 'touches', ST_OVERLAPS: 'overlaps', ST_CROSSES: 'crosses',
+                                                          ST_EQUALS: 'equals', ST_DISJOINT: 'disjoint']
+
+    private Typed spatial(Expression e) {
+        String name = e.getClass().simpleName.toUpperCase()
+        List<Expression> args = CollectionConverters.asJava(e.children()).toList()
+        String op = SPATIAL_PREDICATES[name]
+        if (op != null && args.size() == 2) {
+            Shape sa = shapeOf(args[0]), sb = shapeOf(args[1])
+            List<Expr> pa = sa == null ? pointOf(args[0]) : null, pb = sb == null ? pointOf(args[1]) : null
+            if (pa != null && sb != null) return new Typed(Spatial.relate(op, pa[0], pa[1], sb), 'bool')
+            if (sa != null && pb != null) return new Typed(Spatial.relate(op, sa, pb[0], pb[1], true), 'bool')
+            throw new Refused("$name needs ST_Point(x, y) of columns on one side and a constant geometry on the other")
+        }
+        switch (name) {
+            case 'ST_X':
+            case 'ST_Y':
+                def p = args.size() == 1 ? pointOf(args[0]) : null
+                if (p == null) throw new Refused("$name of something other than ST_Point(x, y)")
+                return new Typed(name == 'ST_X' ? p[0] : p[1], 'double')
+            case 'ST_DISTANCE':
+            case 'ST_DWITHIN':
+            case 'ST_DISTANCESPHERE':
+                Shape sa = shapeOf(args[0]), sb = shapeOf(args[1])
+                List<Expr> p = sa == null ? pointOf(args[0]) : pointOf(args[1])
+                Shape q = sa ?: sb
+                if (p == null || q == null || !q.point) throw new Refused("$name between ST_Point(x, y) of columns and a constant point")
+                if (name == 'ST_DISTANCE' && args.size() == 2) return new Typed(Spatial.distance(p[0], p[1], q.px, q.py), 'double')
+                if (name == 'ST_DISTANCESPHERE' && args.size() <= 3) {
+                    Double radius = args.size() == 3 ? constant(args[2]) : Spatial.EARTH_RADIUS
+                    if (radius == null) throw new Refused('ST_DistanceSphere with a radius that is not a constant')
+                    return new Typed(Spatial.distanceSphere(p[0], p[1], q.px, q.py, radius), 'double')
+                }
+                if (name == 'ST_DWITHIN' && args.size() == 3) {
+                    Double d = constant(args[2])
+                    if (d == null) throw new Refused("ST_DWithin's distance must be a constant")
+                    return new Typed(Spatial.dwithin(p[0], p[1], q.px, q.py, d), 'bool')
+                }
+                throw new Refused("$name with ${args.size()} arguments (on a spheroid?)")
+        }
+        throw new Refused("${e.getClass().simpleName}: not one of Xolve's spatial functions (point against constant geometry predicates, ST_DWithin, ST_Distance, ST_DistanceSphere, ST_X, ST_Y)")
+    }
+
+    /** ST_Point(x, y) or ST_MakePoint(x, y) of columns: [x, y] as double expressions, else null */
+    private List<Expr> pointOf(Expression e) {
+        if (!e.getClass().name.startsWith(SEDONA) || !(e.getClass().simpleName.toUpperCase() in ['ST_POINT', 'ST_MAKEPOINT'])) return null
+        List<Expression> args = CollectionConverters.asJava(e.children()).toList()
+        if (args.size() != 2 || args.every { it.foldable() }) return null
+        args.collect { Expression c -> fit(numeric(c), 'double').expr }
+    }
+
+    /** a geometry that is the same for every row: a folded geometry literal, or a constructor of constants */
+    private static Shape shapeOf(Expression e) {
+        try {
+            if (e instanceof Literal && e.dataType() instanceof UserDefinedType && e.dataType().getClass().simpleName == 'GeometryUDT') {
+                def value = ((Literal) e).value()
+                if (value == null) return null
+                Object geometry = ((UserDefinedType) e.dataType()).deserialize(value)
+                return Shape.parse(org.codehaus.groovy.runtime.InvokerHelper.invokeMethod(geometry, 'toText', null).toString())
+            }
+            if (!e.getClass().name.startsWith(SEDONA)) return null
+            List<Expression> args = CollectionConverters.asJava(e.children()).toList()
+            switch (e.getClass().simpleName.toUpperCase()) {
+                case 'ST_GEOMFROMWKT':
+                case 'ST_GEOMFROMTEXT':
+                    return args && args[0] instanceof Literal && ((Literal) args[0]).value() != null ? Shape.parse(((Literal) args[0]).value().toString()) : null
+                case 'ST_POLYGONFROMENVELOPE':
+                    def v = args.collect { constant(it) }
+                    return v.size() == 4 && !v.contains(null) ? Shape.box(v[0], v[1], v[2], v[3]) : null
+                case 'ST_POINT':
+                case 'ST_MAKEPOINT':
+                    def v = args.collect { constant(it) }
+                    return v.size() == 2 && !v.contains(null) ? Shape.point(v[0], v[1]) : null
+            }
+            null
+        } catch (IllegalArgumentException bad) {
+            throw new Refused("geometry: ${bad.message}")
+        }
+    }
+
+    /** a numeric literal (or a cast of one), else null */
+    private static Double constant(Expression e) {
+        if (e instanceof org.apache.spark.sql.catalyst.expressions.Cast) return constant(((org.apache.spark.sql.catalyst.expressions.Cast) e).child())
+        if (!(e instanceof Literal)) return null
+        def v = ((Literal) e).value()
+        v instanceof Decimal ? ((Decimal) v).toDouble() : v instanceof Number ? ((Number) v).doubleValue() : null
     }
 
     private Typed arith(String op, BinaryArithmetic b, String out) {

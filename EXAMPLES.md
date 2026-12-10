@@ -105,6 +105,8 @@ Every OGC predicate that Wayang's spatial operators and Sedona's `ST_` functions
 answer, the engine both of them compute with, including for points exactly on edges and vertices.
 Under Wayang, a `SpatialFilterOperator` whose key is `XolveSpatial.point(columns, 'x', 'y')` is
 placed on Xolve by Wayang's optimizer, and selects the same rows as Wayang's own Java (JTS) platform.
+Under Spark, Apache Sedona's `ST_` functions on a point of columns and a constant geometry are
+offloaded to Xolve, and give the same rows as Sedona alone.
 [§5y](DESIGN.md#5y-built-spatial-predicates-the-subset-wayang-and-sedona-share)
 
 ## 2. The same brick under many engines
