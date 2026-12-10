@@ -13,7 +13,7 @@ shapes are built: Spark (§5e, §5f; through Gluten, §5k), Flink (§5b), Beam (
 Arrow Flight with Apache Hamilton (§5j), SQL through Calcite (§5h), the
 Groovy DSL (§2), Airflow (§6), Parquet, and, under every Xolve brick, Arrow columns shared with
 TornadoVM, generated kernels for the GPU or the CPU (§3), the C Data export through FFM (§5l),
-Iceberg tables (§5m), DataFusion Java as a peer engine (§5n), object stores through OpenDAL (§5p), ORC files (§5q), DolphinScheduler workflows (§5r), Apache Superset dashboards over Arrow Flight SQL (§5s), Jupyter notebooks in Groovy (§5t), and models in the query: a trained
+Iceberg tables (§5m), Paimon tables (§5zc), DataFusion Java as a peer engine (§5n), object stores through OpenDAL (§5p), ORC files (§5q), DolphinScheduler workflows (§5r), Apache Superset dashboards over Arrow Flight SQL (§5s), Jupyter notebooks in Groovy (§5t), and models in the query: a trained
 neural network compiled into the fused kernel, the same model under every engine (§5o), and jitNN
 models (§5c), vector search with a jitLLM judge (§5z, §5za). Dashed shapes are the roadmap (§7):
 embeddings computed in the query through jitLLM,
@@ -2127,6 +2127,53 @@ and rows both ways; captured locals and a script's binding variables bind by val
 captured string, or a string binding variable under a column's name, is refused with its place; four kinds of bad body are compile errors in a chain and run-time errors outside one;
 `@CompileStatic` chains compile; other `filter` calls are unchanged.
 
+## 5zc. Built: Apache Paimon tables (`xolve-paimon/`)
+
+Paimon 2.1.1, read as §5m reads Iceberg. Paimon picks the snapshot and plans the splits a scan
+needs, pruning by partition, bucket and file statistics; Xolve scans the Parquet files of those
+splits and runs the query on them, fused, on the GPU or the CPU.
+
+* `XolvePaimon.load(catalog, database, table)` (or `new XolvePaimon(table)`): `plan(filter,
+  snapshotId)` returns the files, `query(filter, snapshotId)` a Xolve `Query` over them with the
+  filter applied, and `sqlTable()` a table for the Calcite front end (§5h), its row type from
+  Paimon's schema. The bundle (`paimon-bundle`) shades its own Parquet, so it doesn't clash with
+  Xolve's.
+* **The filter is translated for pruning only,** by the same conservative rules as for Iceberg,
+  into a Paimon `Predicate`: whatever isn't translated prunes nothing, and Xolve still applies the
+  whole filter to every row.
+* **A split is read only when Paimon says its files can be read as they are**
+  (`DataSplit.convertToRawFiles()`): every split of an append table, and a primary-key bucket that
+  is one sorted run, as after a full compaction. A primary-key table's data files carry Paimon's
+  `_KEY_`, `_SEQUENCE_NUMBER` and `_VALUE_KIND` columns too; the scan reads only the columns a query
+  names.
+* **Refused, with the reason, rather than read wrongly:** a split that needs a merge on read (a
+  bucket with more than one sorted run: the message suggests a full compaction, or the table's
+  read-optimized view `t$ro`), a split with deletion vectors, files that aren't Parquet or are read
+  in part, and files whose columns don't carry the current schema's names (Paimon matches by field
+  id, this reader by name).
+* **The read-optimized view** (`t$ro`) reads only the compacted files, so a primary-key table that
+  has had updates since its last full compaction can still be read, as of that compaction.
+* **Time travel**: `plan(null, snapshotId)` reads an older snapshot.
+
+`XolvePaimonTest` checks Xolve against Paimon's own reader, on tables written by Paimon's own writer
+into a filesystem catalog (`PaimonSales`): partition pruning (2 of 16 files for `region == 3 &&
+price > 20`), SQL with `IN` (4 of 16), time travel, a primary-key table refused before its full
+compaction and read after it (one file per bucket, with the updates applied), the read-optimized
+view after later updates, and the refusals of deletion vectors and of a renamed column.
+
+`./gradlew :xolve-paimon:paimonDemo -Pargs="rows=2000000"` (an append table partitioned by region,
+4M rows in 16 data files; Paimon's reader given the same predicate, then Groovy for the arithmetic):
+
+| query | files read | Xolve | Paimon reader + Groovy |
+|---|---|---|---|
+| GROUP BY region over all partitions | 16 of 16 | 59 ms | 374 ms |
+| the same over `region IN (2, 5)` | 4 of 16 | **21 ms** | 138 ms |
+
+Same groups and exact counts; sums agree within 1e-6.
+
+**Not done:** splits that need a merge on read, deletion vectors (with Iceberg's, roadmap item 11's
+second step), reading by field id, ORC files, and the device (roadmap items 9 and 12).
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -2166,7 +2213,7 @@ captured string, or a string binding variable under a column's name, is refused 
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zb; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zc; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -2219,11 +2266,10 @@ builds on.
        column file per base file (every row, in base-file order, nulls at deleted positions, and
        `_last_updated_sequence_number` for row lineage), once Iceberg's writer API for them lands.
     Format v4 isn't adopted yet; until each step lands, Xolve refuses such tables with the reason.
-12. **Apache Paimon tables,** read as §5m reads Iceberg: Paimon plans the splits, Xolve scans the
-    Parquet files and runs the query. Append tables and primary-key splits that need no merge
-    (`DataSplit.convertToRawFiles()`, as after a full compaction) first; splits that need a
-    merge-on-read, and deletion vectors until item 11's second step, are refused with the reason.
-    Then the device: cuDF reading and compacting, as item 9 has.
+12. **Apache Paimon tables** (§5zc reads append tables, merge-free primary-key splits and the
+    read-optimized view): splits that need a merge on read, deletion vectors (item 11's second
+    step serves both formats), reading by field id, then the device: cuDF reading and compacting,
+    as item 9 has.
 13. **Spark:** partial aggregation inside the stage, so only a few rows cross Spark's row boundary
     (§5f), and a TornadoVM header-less wrap (upstream) for Arrow inputs Xolve didn't allocate.
 14. **Flink:** a columnar output from the accelerator operator, and CASE in the fork's IR (§5b).

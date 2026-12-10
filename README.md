@@ -41,7 +41,7 @@ expressions and lands in the one fused kernel; one it can't goes back to its eng
     demo query ([§5za](DESIGN.md#5za-built-semantic-filters-a-models-yesno-per-row)).
 - **Spatial, with JTS's answers:** OGC predicates under Wayang and Sedona, and row groups skipped by
   bounding box, 3 of 16 read in the test ([§5y](DESIGN.md#5y-built-spatial-predicates-the-subset-wayang-and-sedona-share)).
-- **Your data, where it lives:** Parquet, ORC, Iceberg and object stores through OpenDAL. Row-group
+- **Your data, where it lives:** Parquet, ORC, Iceberg, Paimon and object stores through OpenDAL. Row-group
   pruning read 1 of 12 groups, 9 ms against 24 ms ([§5w](DESIGN.md#5w-built-parquet-row-group-pruning)), and four parallel writers
   wrote 4M rows in 313 ms ([§5v](DESIGN.md#5v-built-writing-query-results-parquet-and-orc)).
 - **Honest by construction:** what Xolve can't compute exactly as the engine would is refused with
@@ -99,6 +99,7 @@ are in its header comment).
 | `xolve-opendal/` | Apache OpenDAL as java.nio file systems: Parquet on S3, GCS, Azure (and OpenDAL's memory and fs services) wherever Xolve takes a Path, see DESIGN.md §5p |
 | `xolve-datafusion/` | Apache DataFusion Java as a peer engine: DataFusion's SQL over Xolve tables (scans or whole Xolve queries), with filter pushdown and parallel partitions (by row group), see DESIGN.md §5n |
 | `xolve-iceberg/` | Apache Iceberg 1.12 tables: Iceberg plans and prunes the files, Xolve scans them; SQL over Iceberg tables, see DESIGN.md §5m |
+| `xolve-paimon/` | Apache Paimon 2.1 tables: Paimon plans and prunes the splits, Xolve scans those that need no merge; SQL over Paimon tables, see DESIGN.md §5zc |
 | `xolve-gluten/` | Xolve as an Apache Gluten 1.8 backend (Spark 4.2): a plain Gluten `Backend`, no Substrait or JNI; Gluten's release downloaded and verified by the build, see DESIGN.md §5k |
 | `xolve-flight/` | Xolve as an Arrow Flight service (SQL in, Arrow out); a Python client, an Apache Hamilton dataflow and a pyarrow check in `python/`, see DESIGN.md §5j |
 | `xolve-beam/` | Xolve under Apache Beam: `XolveRead` (whole query per file, partial aggregates merged by Beam) and Beam SQL tables with filter push-down, see DESIGN.md §5i |
@@ -192,11 +193,12 @@ Apache DataFusion Java as a peer engine:
 ./gradlew :xolve-datafusion:datafusionDemo -Pargs="rows=4000000 files=1 rowGroupMB=8"   # one file, partitioned by row group
 ```
 
-Storage: Apache Iceberg, object stores through Apache OpenDAL (Apache ORC: `./gradlew :xolve-orc:test`):
+Storage: Apache Iceberg, Apache Paimon, object stores through Apache OpenDAL (Apache ORC: `./gradlew :xolve-orc:test`):
 
 ```
 ./gradlew :xolve-opendal:test -Dxolve.s3.endpoint=http://127.0.0.1:9000   # Xolve over S3 (a local S3 server in Docker, see DESIGN.md §5p)
 ./gradlew :xolve-iceberg:icebergDemo -Pargs="rows=2000000"   # SQL over an Iceberg table, pruned, against Iceberg's own reader
+./gradlew :xolve-paimon:paimonDemo -Pargs="rows=2000000"     # the same over a Paimon table, against Paimon's own reader
 ```
 
 Python, SQL tools and dashboards: Arrow Flight, Arrow Flight SQL, Apache Superset:

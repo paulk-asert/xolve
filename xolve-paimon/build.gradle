@@ -1,0 +1,51 @@
+plugins {
+    id 'groovy'
+}
+
+// Apache Paimon tables read by Xolve: Paimon plans the splits (partitions, buckets, statistics),
+// Xolve scans the Parquet files of splits that need no merge and runs the query on them
+def paimonVersion = '2.1.1'
+
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+dependencies {
+    implementation rootProject
+    implementation project(':xolve-sql')
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    implementation "org.apache.parquet:parquet-hadoop:$parquetVersion"
+    implementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    implementation "org.apache.paimon:paimon-bundle:$paimonVersion"
+    // Paimon's CatalogContext names Hadoop's Configuration: core's minimal hadoop-common, at compile time too
+    implementation("org.apache.hadoop:hadoop-common:$hadoopVersion") { transitive = false }
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--add-opens=java.base/java.lang=ALL-UNNAMED',
+                '--add-opens=java.base/java.util=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED', '--enable-preview',
+                '-Dorg.slf4j.simpleLogger.defaultLogLevel=warn']      // Paimon logs every manifest read at INFO
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+}
+
+tasks.register('printClasspath') {
+    description = 'Prints the runtime class path (resolving it)'
+    doLast { println configurations.runtimeClasspath.asPath }
+}
+
+// SQL over a Paimon table, Xolve against Paimon's own reader
+tasks.register('paimonDemo', JavaExec) {
+    group = 'application'
+    description = 'SQL over a Paimon table with Xolve, against Paimon\'s own reader'
+    mainClass = 'org.apache.xolve.paimon.PaimonDemo'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}

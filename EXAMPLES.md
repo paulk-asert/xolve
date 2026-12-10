@@ -332,6 +332,21 @@ rows in 16 data files: **64 ms** against 1,025 ms for Iceberg's generic reader; 
 reads 4 of 16 files, **16 ms**. Time travel too. Row-level deletes are refused, with the reason,
 rather than read wrongly. [§5m](DESIGN.md#5m-built-apache-iceberg-tables-xolve-iceberg)
 
+### Apache Paimon
+
+```groovy
+def sales = XolvePaimon.load(catalog, 'shop', 'sales')
+sales.query('region == 2 || region == 5').aggregate(['region'], sum('price'), count()).execute()
+new XolveSql().table('sales', sales.sqlTable())        // SQL; WHERE prunes files
+XolvePaimon.load(catalog, 'shop', 'orders$ro')          // a primary-key table's compacted files
+```
+
+Paimon plans and prunes the splits; Xolve scans their files. `./gradlew :xolve-paimon:paimonDemo`,
+4M rows in 16 data files: **59 ms** against 374 ms for Paimon's own reader; `region IN (2, 5)` reads
+4 of 16 files, **21 ms**. Append tables, and primary-key tables once fully compacted or through
+their read-optimized view; a split that needs a merge on read, or has deletion vectors, is refused
+with the reason. [§5zc](DESIGN.md#5zc-built-apache-paimon-tables-xolve-paimon)
+
 ### Apache ORC
 
 ```groovy

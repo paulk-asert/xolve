@@ -33,6 +33,7 @@ is: what's the alternative for its execution core?
 | Beam SQL | 4.5–28 s | 111 ms (Direct runner) |
 | Wayang Java platform | 1,087 ms | 82 ms |
 | Iceberg scan + query | 1,025 ms | 64 ms (16 ms with partition pruning) |
+| Paimon scan + query | 374 ms | 59 ms (21 ms with partition pruning) |
 | Parquet scan | | 6–8× faster (decodes pages straight into Arrow) |
 | Into Python over Arrow Flight | | 3.6M rows in 77 ms |
 
@@ -87,6 +88,8 @@ earlier batches, and NaN and -0.0 ordering in DataFusion pushdown.
   the shape's bounding box are skipped. Other geometry stays with Sedona, with the reason.
 - **Calcite:** a front end where Calcite does parsing and typing and Xolve executes.
 - **Iceberg:** Xolve executes over Iceberg tables, with partition pruning and time travel.
+- **Paimon:** the same over Paimon tables: append tables, and primary-key tables once compacted
+  or through their read-optimized view.
 - **Arrow:** a pure-Java (FFM) Arrow C Data exporter, Flight into Python (pyarrow, pandas,
   Hamilton), and Arrow Flight SQL, so ADBC and other SQL tools can query Xolve.
 - **Superset:** a dashboard over Xolve through Flight SQL, ADBC and a small SQLAlchemy dialect. Its
