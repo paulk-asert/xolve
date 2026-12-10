@@ -104,7 +104,67 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
         scanned != null
     }
 
+    private ColumnVector[] stepIn
+    private DeviceBatch stepOut
+    private int stepN
+
     ColumnarBatch next() {
+        step()
+        long start = System.nanoTime()
+        def result = t.filter == null ? assemble(stepIn, stepOut, stepN) : compact(stepIn, stepOut, stepN)
+        outputNanos.addAndGet(System.nanoTime() - start)
+        rowsOut.addAndGet(result.numRows())
+        result
+    }
+
+    /**
+     * Every batch of the partition through the kernel and into a partial aggregate ({@link SparkPartialAgg}),
+     * read in place: no compaction and no output batches, one row per group out.
+     */
+    Iterator<org.apache.spark.sql.catalyst.InternalRow> aggregate(SparkPartialAgg spec) {
+        def state = spec.newState()
+        int arity = t.passthrough.size()
+        ColumnVector[] cols = new ColumnVector[arity]
+        FieldVector[] arrow = new FieldVector[arity]
+        while (hasNext()) {
+            step()
+            long start = System.nanoTime()
+            int n = stepN, k = n
+            int[] sel = null
+            if (t.filter != null) {
+                sel = selected == null || selected.length < n ? (selected = new int[n]) : selected
+                k = selectedRows(stepOut, n, sel)
+            }
+            for (int j = 0; j < arity; j++) {
+                int p = t.passthrough[j]
+                arrow[j] = p >= 0 ? (inArrow != null ? inArrow[p] : null) : stepOut.vector("o$j".toString())
+                cols[j] = p >= 0 ? stepIn[p] : new Borrowed(arrow[j])
+            }
+            state.add(cols, arrow, sel, k)
+            outputNanos.addAndGet(System.nanoTime() - start)
+            rowsOut.addAndGet(k)
+        }
+        state.rows()
+    }
+
+    /** the filter's selected row numbers, a byte of the bitmap at a time */
+    private static int selectedRows(DeviceBatch out, int n, int[] sel) {
+        if (out.selection == null) { for (int r = 0; r < n; r++) sel[r] = r; return n }
+        def bits = MemorySegment.ofAddress(out.selection.buf.memoryAddress() + DeviceColumn.HEADER).reinterpret((n + 7) >> 3)
+        int k = 0
+        for (int b = 0; b < (n + 7) >> 3; b++) {
+            int x = bits.get(ValueLayout.JAVA_BYTE, b) & 0xff
+            while (x != 0) {
+                int r = (b << 3) + Integer.numberOfTrailingZeros(x)
+                if (r < n) sel[k++] = r
+                x &= x - 1
+            }
+        }
+        k
+    }
+
+    /** the next batch through the kernel: its inputs, the kernel's output and the row count */
+    private void step() {
         ColumnVector[] in
         int n
         if (input != null) {
@@ -129,11 +189,7 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
         lastRanOn = compute.stats.detail
         batches.incrementAndGet()
         rowsIn.addAndGet(n)
-        start = System.nanoTime()
-        def result = t.filter == null ? assemble(in, out, n) : compact(in, out, n)
-        outputNanos.addAndGet(System.nanoTime() - start)
-        rowsOut.addAndGet(result.numRows())
-        result
+        stepIn = in; stepOut = out; stepN = n
     }
 
     static final AtomicLong scanNanos = new AtomicLong(), outputNanos = new AtomicLong()

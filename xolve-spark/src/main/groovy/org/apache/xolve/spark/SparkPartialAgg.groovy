@@ -1,0 +1,541 @@
+package org.apache.xolve.spark
+
+import groovy.transform.CompileStatic
+import org.apache.spark.sql.catalyst.InternalRow
+import org.apache.spark.sql.catalyst.expressions.Alias
+import org.apache.spark.sql.catalyst.expressions.Attribute
+import org.apache.spark.sql.catalyst.expressions.Expression
+import org.apache.spark.sql.catalyst.expressions.GenericInternalRow
+import org.apache.spark.sql.catalyst.expressions.Literal
+import org.apache.spark.sql.catalyst.expressions.UnsafeProjection
+import org.apache.spark.sql.catalyst.expressions.aggregate.AggregateExpression
+import org.apache.spark.sql.catalyst.expressions.aggregate.AggregateFunction
+import org.apache.spark.sql.catalyst.expressions.aggregate.Average
+import org.apache.spark.sql.catalyst.expressions.aggregate.Count
+import org.apache.spark.sql.catalyst.expressions.aggregate.Max
+import org.apache.spark.sql.catalyst.expressions.aggregate.Min
+import org.apache.spark.sql.catalyst.expressions.aggregate.Partial$
+import org.apache.spark.sql.catalyst.expressions.aggregate.Sum
+import org.apache.spark.sql.types.DataType
+import org.apache.spark.sql.types.DateType
+import org.apache.spark.sql.types.DoubleType
+import org.apache.spark.sql.types.DoubleType$
+import org.apache.spark.sql.types.FloatType
+import org.apache.spark.sql.types.IntegerType
+import org.apache.spark.sql.types.LongType
+import org.apache.spark.sql.types.LongType$
+import org.apache.spark.sql.types.StringType
+import org.apache.spark.sql.types.StructType
+import org.apache.spark.sql.vectorized.ColumnVector
+import org.apache.spark.unsafe.types.UTF8String
+import org.apache.arrow.vector.BigIntVector
+import org.apache.arrow.vector.FieldVector
+import org.apache.arrow.vector.Float4Vector
+import org.apache.arrow.vector.Float8Vector
+import org.apache.arrow.vector.IntVector
+import org.apache.arrow.vector.VarCharVector
+import java.lang.foreign.MemorySegment
+import java.lang.foreign.ValueLayout
+import scala.jdk.javaapi.CollectionConverters
+
+/**
+ * Spark's partial aggregate (the HashAggregateExec below the shuffle), done inside Xolve's node: the
+ * kernel's results are read in place, nothing is compacted or turned into rows, and only one row per
+ * group leaves the task. The results are Spark's to the bit: each buffer is what Spark's own update
+ * expressions compute, with the values added in the same (row) order, in double for floating point.
+ * <ul>
+ *   <li>keys: INT, DATE, BIGINT and STRING columns (floating-point keys need Spark's NaN and -0.0
+ *   normalization, so they are refused)</li>
+ *   <li>SUM of FLOAT/DOUBLE (a DOUBLE buffer, NULL until a value arrives) and of INT/BIGINT (a BIGINT
+ *   buffer; overflow fails in ANSI mode and wraps outside it, as Spark's does)</li>
+ *   <li>COUNT(*) and COUNT(columns); AVG of FLOAT/DOUBLE/INT/BIGINT (a DOUBLE sum and a BIGINT count);
+ *   MIN and MAX of FLOAT/DOUBLE/INT/BIGINT (NaN greatest, the first of equal values kept)</li>
+ * </ul>
+ * Anything else, or a buffer laid out differently from what this expects, keeps Spark's operator.
+ */
+@CompileStatic
+class SparkPartialAgg implements Serializable {
+    enum Kind { SUM_DOUBLE, SUM_LONG, COUNT, AVG, MIN, MAX }
+
+    @CompileStatic
+    static class Agg implements Serializable {
+        Kind kind
+        /** the value column (child output position), or for COUNT the columns that must be non-null */
+        int[] cols
+        DataType input
+        String toString() { "$kind(${cols.join(',')})" }
+    }
+
+    final int[] keys
+    final DataType[] keyTypes
+    final List<Agg> aggs
+    final boolean ansi
+    final StructType outputSchema
+
+    SparkPartialAgg(int[] keys, DataType[] keyTypes, List<Agg> aggs, boolean ansi, StructType outputSchema) {
+        this.keys = keys; this.keyTypes = keyTypes; this.aggs = aggs; this.ansi = ansi; this.outputSchema = outputSchema
+    }
+
+    String toString() { "keys ${keys.toList()} ${aggs}" }
+
+    static class Refused extends RuntimeException {
+        Refused(String m) { super(m) }
+    }
+
+    /**
+     * The spec for one partial HashAggregateExec, or null (logged) to keep Spark's. {@code inputs} are
+     * what the Xolve node under it computes, by position: the keys and the aggregates' inputs.
+     */
+    static SparkPartialAgg decide(List<Expression> grouping, List<AggregateExpression> aggregates,
+                                  List<Attribute> output, List<Expression> inputs, boolean ansi) {
+        try {
+            build(grouping, aggregates, output, inputs, ansi)
+        } catch (Refused r) {
+            XolvePlanning.record("keep Spark's partial aggregate: ${r.message}")
+            null
+        }
+    }
+
+    private static SparkPartialAgg build(List<Expression> grouping, List<AggregateExpression> aggregates,
+                                         List<Attribute> output, List<Expression> childOutput, boolean ansi) {
+        if (aggregates.empty) throw new Refused('no aggregate functions')
+        int[] keys = new int[grouping.size()]
+        DataType[] keyTypes = new DataType[grouping.size()]
+        List<DataType> expected = []
+        grouping.eachWithIndex { Expression g, int i ->
+            keys[i] = column(g, childOutput)
+            keyTypes[i] = g.dataType()
+            if (!isKeyType(keyTypes[i])) throw new Refused("group key ${g.sql()} is ${keyTypes[i].simpleString()}")
+            expected << keyTypes[i]
+        }
+        List<Agg> aggs = []
+        for (AggregateExpression ae : aggregates) {
+            if (ae.mode() != Partial$.MODULE$) throw new Refused("${ae.sql()} is not a partial aggregate")
+            if (ae.isDistinct()) throw new Refused("${ae.sql()} is DISTINCT")
+            if (ae.filter().isDefined()) throw new Refused("${ae.sql()} has a FILTER")
+            AggregateFunction f = ae.aggregateFunction()
+            Agg a = agg(f, childOutput, ansi)
+            List<DataType> buffers = buffers(a)
+            List<DataType> actual = CollectionConverters.asJava(f.aggBufferAttributes()).collect { Attribute at -> at.dataType() }
+            if (actual != buffers) throw new Refused("${f.sql()} keeps ${actual*.simpleString()}, not ${buffers*.simpleString()}")
+            aggs << a
+            expected.addAll(buffers)
+        }
+        def outTypes = output.collect { it.dataType() }
+        if (outTypes != expected) throw new Refused("output ${outTypes*.simpleString()} is not keys then buffers ${expected*.simpleString()}")
+        def schema = new StructType()
+        output.eachWithIndex { Attribute at, int i -> schema = schema.add("c$i".toString(), at.dataType(), true) }
+        new SparkPartialAgg(keys, keyTypes, aggs, ansi, schema)
+    }
+
+    private static boolean isKeyType(DataType t) {
+        t instanceof IntegerType || t instanceof DateType || t instanceof LongType || t instanceof StringType
+    }
+
+    private static boolean isNumber(DataType t) {
+        t instanceof FloatType || t instanceof DoubleType || t instanceof IntegerType || t instanceof LongType
+    }
+
+    private static boolean isFloating(DataType t) { t instanceof FloatType || t instanceof DoubleType }
+
+    private static Agg agg(AggregateFunction f, List<Expression> childOutput, boolean ansi) {
+        if (f instanceof Count) {
+            List<Integer> cols = []
+            for (Expression e : CollectionConverters.asJava(((Count) f).children())) {
+                if (e instanceof Literal && ((Literal) e).value() != null) continue   // COUNT(*) is COUNT(1)
+                cols << column(e, childOutput)
+            }
+            return new Agg(kind: Kind.COUNT, cols: cols as int[], input: LongType$.MODULE$)
+        }
+        Expression child = f.children().head()
+        int c = column(child, childOutput)
+        DataType t = child.dataType()
+        if (!isNumber(t)) throw new Refused("${f.sql()} over ${t.simpleString()}")
+        Kind kind
+        if (f instanceof Sum) kind = isFloating(t) ? Kind.SUM_DOUBLE : Kind.SUM_LONG
+        else if (f instanceof Average) kind = Kind.AVG
+        else if (f instanceof Min) kind = Kind.MIN
+        else if (f instanceof Max) kind = Kind.MAX
+        else throw new Refused("${f.prettyName()} is not one Xolve aggregates")
+        new Agg(kind: kind, cols: [c] as int[], input: t)
+    }
+
+    private static List<DataType> buffers(Agg a) {
+        switch (a.kind) {
+            case Kind.SUM_DOUBLE: return [(DataType) DoubleType$.MODULE$]
+            case Kind.SUM_LONG: return [(DataType) LongType$.MODULE$]
+            case Kind.COUNT: return [(DataType) LongType$.MODULE$]
+            case Kind.AVG: return [(DataType) DoubleType$.MODULE$, (DataType) LongType$.MODULE$]
+            default: return [a.input]
+        }
+    }
+
+    private static int column(Expression e, List<Expression> inputs) {
+        Expression x = e instanceof Alias ? ((Alias) e).child() : e
+        int i = inputs.findIndexOf { Expression in -> in.semanticEquals(x) }
+        if (i < 0) throw new Refused("${e.sql()} is not among the aggregate's inputs")
+        i
+    }
+
+    State newState() { new State(this) }
+
+    /**
+     * One task's groups and buffers. Rows arrive a batch at a time; each batch's group ids are found
+     * first, then each aggregate runs over the batch in one typed loop, so every group still sees its
+     * values in row order.
+     */
+    @CompileStatic
+    static class State {
+        final SparkPartialAgg spec
+        final Map<Object, Integer> groups = new HashMap<>()
+        final List<Object> keyOf = []
+        int size, capacity = 64
+        double[][] d
+        long[][] l
+        boolean[][] has
+        int[] gid = new int[0]
+
+        State(SparkPartialAgg spec) {
+            this.spec = spec
+            int m = spec.aggs.size()
+            d = new double[m][capacity]; l = new long[m][capacity]; has = new boolean[m][capacity]
+            if (spec.keys.length == 0) group(null)   // a global aggregate has its one row even with no input
+        }
+
+        private int group(Object key) {
+            Integer g = groups.get(key)
+            if (g != null) return g
+            if (size == capacity) {
+                capacity *= 2
+                for (int a = 0; a < d.length; a++) {
+                    d[a] = Arrays.copyOf(d[a], capacity); l[a] = Arrays.copyOf(l[a], capacity); has[a] = Arrays.copyOf(has[a], capacity)
+                }
+            }
+            groups.put(key, size)
+            keyOf << key
+            size++
+        }
+
+        private static Object key(ColumnVector cv, DataType t, int r) {
+            if (cv.isNullAt(r)) return null
+            if (t instanceof StringType) return cv.getUTF8String(r)
+            if (t instanceof LongType) return cv.getLong(r)
+            cv.getInt(r)
+        }
+
+        /**
+         * The batch's selected rows ({@code sel}, or the first n when null). Columns are by child output
+         * position; {@code arrow} has the Arrow vector behind each where there is one (read on raw memory),
+         * null where only Spark's vector is (read through it).
+         */
+        void add(ColumnVector[] cols, FieldVector[] arrow, int[] sel, int n) {
+            if (gid.length < n) { gid = new int[n]; dv = new double[n]; lv = new long[n]; nv = new boolean[n] }
+            groupIds(cols, arrow, sel, n)
+            int staged = -1
+            for (int a = 0; a < spec.aggs.size(); a++) {
+                Agg agg = spec.aggs[a]
+                if (agg.kind == Kind.COUNT) { count(a, agg, cols, sel, n); continue }
+                int c = agg.cols[0]
+                if (c != staged) { stage(cols[c], arrow == null ? null : arrow[c], agg.input, sel, n); staged = c }
+                update(a, agg, n)
+            }
+        }
+
+        /** a column's selected values, once per batch: as double (FLOAT, DOUBLE) or long (INT, BIGINT), and its nulls */
+        private double[] dv
+        private long[] lv
+        private boolean[] nv
+        private boolean anyNull
+
+        private void stage(ColumnVector cv, FieldVector v, DataType t, int[] sel, int n) {
+            boolean[] nv = this.nv
+            if (v != null && v.nullCount == 0 || v == null && !cv.hasNull()) { anyNull = false }
+            else {
+                anyNull = true
+                if (v != null) {
+                    def vb = seg(v.validityBuffer.memoryAddress(), (v.valueCount + 7) >> 3)
+                    for (int i = 0; i < n; i++) { int r = sel == null ? i : sel[i]; nv[i] = ((vb.get(ValueLayout.JAVA_BYTE, r >> 3) >> (r & 7)) & 1) == 0 }
+                } else {
+                    for (int i = 0; i < n; i++) nv[i] = cv.isNullAt(sel == null ? i : sel[i])
+                }
+            }
+            double[] dv = this.dv
+            long[] lv = this.lv
+            if (v instanceof Float4Vector) {
+                def s = seg(v.dataBuffer.memoryAddress(), v.valueCount * 4L)
+                for (int i = 0; i < n; i++) dv[i] = (double) s.getAtIndex(ValueLayout.JAVA_FLOAT, sel == null ? i : sel[i])
+            } else if (v instanceof Float8Vector) {
+                def s = seg(v.dataBuffer.memoryAddress(), v.valueCount * 8L)
+                for (int i = 0; i < n; i++) dv[i] = s.getAtIndex(ValueLayout.JAVA_DOUBLE, sel == null ? i : sel[i])
+            } else if (v instanceof IntVector) {
+                def s = seg(v.dataBuffer.memoryAddress(), v.valueCount * 4L)
+                for (int i = 0; i < n; i++) lv[i] = (long) s.getAtIndex(ValueLayout.JAVA_INT, sel == null ? i : sel[i])
+            } else if (v instanceof BigIntVector) {
+                def s = seg(v.dataBuffer.memoryAddress(), v.valueCount * 8L)
+                for (int i = 0; i < n; i++) lv[i] = s.getAtIndex(ValueLayout.JAVA_LONG, sel == null ? i : sel[i])
+            } else if (t instanceof FloatType) {
+                for (int i = 0; i < n; i++) { int r = sel == null ? i : sel[i]; dv[i] = anyNull && nv[i] ? 0d : (double) cv.getFloat(r) }
+            } else if (t instanceof DoubleType) {
+                for (int i = 0; i < n; i++) { int r = sel == null ? i : sel[i]; dv[i] = anyNull && nv[i] ? 0d : cv.getDouble(r) }
+            } else if (t instanceof LongType) {
+                for (int i = 0; i < n; i++) { int r = sel == null ? i : sel[i]; lv[i] = anyNull && nv[i] ? 0L : cv.getLong(r) }
+            } else {
+                for (int i = 0; i < n; i++) { int r = sel == null ? i : sel[i]; lv[i] = anyNull && nv[i] ? 0L : (long) cv.getInt(r) }
+            }
+            // a staged integer column feeds AVG, MIN and MAX of doubles as well
+            if (!(t instanceof FloatType || t instanceof DoubleType)) for (int i = 0; i < n; i++) dv[i] = (double) lv[i]
+        }
+
+        private static MemorySegment seg(long address, long bytes) {
+            MemorySegment.ofAddress(address).reinterpret(Math.max(1L, bytes))
+        }
+
+        private void count(int a, Agg agg, ColumnVector[] cols, int[] sel, int n) {
+            long[] l = this.l[a]
+            int[] gid = this.gid
+            int[] cs = agg.cols
+            if (cs.length == 0) { for (int i = 0; i < n; i++) l[gid[i]]++; return }
+            for (int i = 0; i < n; i++) {
+                int r = sel == null ? i : sel[i]
+                boolean all = true
+                for (int c : cs) if (cols[c].isNullAt(r)) { all = false; break }
+                if (all) l[gid[i]]++
+            }
+        }
+
+        private void update(int a, Agg agg, int n) {
+            double[] d = this.d[a], dv = this.dv
+            long[] l = this.l[a], lv = this.lv
+            boolean[] has = this.has[a], nv = this.nv
+            boolean nulls = anyNull
+            int[] gid = this.gid
+            switch (agg.kind) {
+                case Kind.SUM_DOUBLE:
+                    // Spark: coalesce(sum, 0.0) + CAST(x AS DOUBLE), NULL input skipped
+                    for (int i = 0; i < n; i++) {
+                        if (nulls && nv[i]) continue
+                        int g = gid[i]
+                        d[g] = d[g] + dv[i]
+                        has[g] = true
+                    }
+                    break
+                case Kind.SUM_LONG:
+                    boolean ansi = spec.ansi
+                    for (int i = 0; i < n; i++) {
+                        if (nulls && nv[i]) continue
+                        int g = gid[i]
+                        l[g] = ansi ? Math.addExact(l[g], lv[i]) : l[g] + lv[i]
+                        has[g] = true
+                    }
+                    break
+                case Kind.AVG:
+                    // Spark: sum + coalesce(CAST(x AS DOUBLE), 0.0); count + (x IS NULL ? 0 : 1)
+                    for (int i = 0; i < n; i++) {
+                        int g = gid[i]
+                        if (nulls && nv[i]) { d[g] = d[g] + 0.0d; continue }
+                        d[g] = d[g] + dv[i]
+                        l[g]++
+                    }
+                    break
+                default:
+                    boolean max = agg.kind == Kind.MAX
+                    boolean floating = agg.input instanceof FloatType || agg.input instanceof DoubleType
+                    for (int i = 0; i < n; i++) {
+                        if (nulls && nv[i]) continue
+                        int g = gid[i]
+                        if (floating) {
+                            if (!has[g] || replaces(dv[i], d[g], max)) { d[g] = dv[i]; has[g] = true }
+                        } else {
+                            long v = lv[i]
+                            if (!has[g] || (max ? v > l[g] : v < l[g])) { l[g] = v; has[g] = true }
+                        }
+                    }
+            }
+        }
+
+        // ---- group ids: open addressing, no boxing; a NULL key is its own group ----
+        /** the golden-ratio multiplier, as an int (the hex literal would be a long in Groovy) */
+        private static final int GOLDEN = -1640531527
+        private int nullGroup = -1
+        private int[] slots = filled(64)
+        private long[] longKeys = new long[64]
+        private byte[][] byteKeys = new byte[64][]
+
+        private static int[] filled(int n) { int[] a = new int[n]; Arrays.fill(a, -1); a }
+
+        private void groupIds(ColumnVector[] cols, FieldVector[] arrow, int[] sel, int n) {
+            int[] keys = spec.keys
+            int[] gid = this.gid
+            if (keys.length == 0) { Arrays.fill(gid, 0, n, 0); return }
+            if (keys.length > 1) {
+                for (int i = 0; i < n; i++) {
+                    int r = sel == null ? i : sel[i]
+                    List<Object> k = new ArrayList<>(keys.length)
+                    for (int j = 0; j < keys.length; j++) {
+                        Object v = key(cols[keys[j]], spec.keyTypes[j], r)
+                        k << (v instanceof UTF8String ? ((UTF8String) v).copy() : v)
+                    }
+                    gid[i] = group(k)
+                }
+                return
+            }
+            ColumnVector kc = cols[keys[0]]
+            FieldVector kv = arrow == null ? null : arrow[keys[0]]
+            DataType kt = spec.keyTypes[0]
+            if (kt instanceof StringType) {
+                if (kv instanceof VarCharVector) {
+                    int vc = kv.valueCount
+                    def off = seg(kv.offsetBuffer.memoryAddress(), (vc + 1) * 4L)
+                    // the whole buffer, so a short key can be read as one 8-byte word (masked to its length)
+                    def data = seg(kv.dataBuffer.memoryAddress(), Math.max(kv.dataBuffer.capacity(), (long) off.getAtIndex(ValueLayout.JAVA_INT, vc)))
+                    def vb = seg(kv.validityBuffer.memoryAddress(), (vc + 7) >> 3)
+                    for (int i = 0; i < n; i++) {
+                        int r = sel == null ? i : sel[i]
+                        if (((vb.get(ValueLayout.JAVA_BYTE, r >> 3) >> (r & 7)) & 1) == 0) { gid[i] = nullGroupId(); continue }
+                        int s = off.getAtIndex(ValueLayout.JAVA_INT, r), e = off.getAtIndex(ValueLayout.JAVA_INT, r + 1)
+                        gid[i] = bytesGroup(data, s, e - s)
+                    }
+                } else {
+                    for (int i = 0; i < n; i++) {
+                        int r = sel == null ? i : sel[i]
+                        if (kc.isNullAt(r)) { gid[i] = nullGroupId(); continue }
+                        byte[] b = kc.getUTF8String(r).getBytes()
+                        gid[i] = bytesGroup(MemorySegment.ofArray(b), 0, b.length)
+                    }
+                }
+            } else {
+                boolean lg = kt instanceof LongType
+                for (int i = 0; i < n; i++) {
+                    int r = sel == null ? i : sel[i]
+                    if (kc.isNullAt(r)) { gid[i] = nullGroupId(); continue }
+                    gid[i] = longGroup(lg ? kc.getLong(r) : (long) kc.getInt(r), lg)
+                }
+            }
+        }
+
+        private int nullGroupId() {
+            if (nullGroup < 0) nullGroup = newGroup(null)
+            nullGroup
+        }
+
+        private int longGroup(long k, boolean lg) {
+            int mask = slots.length - 1
+            int h = (int) (k ^ (k >>> 32)) * GOLDEN
+            for (int p = h & mask; ; p = (p + 1) & mask) {
+                int g = slots[p]
+                if (g < 0) { g = newGroup(lg ? (Object) k : (Object) (int) k); slots[p] = g; longKeys[g] = k; maybeGrow(); return g }
+                if (longKeys[g] == k && keyOf[g] != null) return g
+            }
+        }
+
+        private int bytesGroup(MemorySegment data, int start, int len) {
+            boolean small = len <= 8 && start + 8L <= data.byteSize()
+            long w = small ? word(data, start, len) : 0L
+            int h = small ? shortHash(w, len) : longHash(data, start, len)
+            int mask = slots.length - 1
+            for (int p = h & mask; ; p = (p + 1) & mask) {
+                int g = slots[p]
+                if (g < 0) {
+                    byte[] b = new byte[len]
+                    MemorySegment.copy(data, ValueLayout.JAVA_BYTE, start, b, 0, len)
+                    g = newGroup(UTF8String.fromBytes(b)); slots[p] = g; byteKeys[g] = b
+                    longKeys[g] = len <= 8 ? word(MemorySegment.ofArray(Arrays.copyOf(b, 8)), 0, len) : 0L
+                    maybeGrow(); return g
+                }
+                byte[] b = byteKeys[g]
+                if (b == null || b.length != len) continue
+                if (small ? longKeys[g] == w : same(data, start, b)) return g
+            }
+        }
+
+        /** a key of up to 8 bytes as one little-endian word, the bytes past its length cleared */
+        private static final ValueLayout.OfLong LE_LONG = ValueLayout.JAVA_LONG_UNALIGNED.withOrder(java.nio.ByteOrder.LITTLE_ENDIAN)
+
+        private static long word(MemorySegment data, long start, int len) {
+            long w = data.get(LE_LONG, start)
+            len == 8 ? w : w & ((1L << (len * 8)) - 1)
+        }
+
+        private static int shortHash(long w, int len) {
+            long x = (w + len) * -7046029254386353131L
+            (int) (x ^ (x >>> 32))
+        }
+
+        private static int longHash(MemorySegment data, int start, int len) {
+            int h = 1
+            for (int i = 0; i < len; i++) h = 31 * h + data.get(ValueLayout.JAVA_BYTE, start + i)
+            h * GOLDEN
+        }
+
+        private static boolean same(MemorySegment data, int start, byte[] b) {
+            for (int i = 0; i < b.length; i++) if (data.get(ValueLayout.JAVA_BYTE, start + i) != b[i]) return false
+            true
+        }
+
+        /** keep the table at most half full; slots hold group ids, rehashed from the stored keys */
+        private void maybeGrow() {
+            if (size * 2 <= slots.length) return
+            int[] old = slots
+            slots = filled(old.length * 2)
+            if (longKeys.length < slots.length) { longKeys = Arrays.copyOf(longKeys, slots.length); byteKeys = Arrays.copyOf(byteKeys, slots.length) }
+            int mask = slots.length - 1
+            for (int g : old) {
+                if (g < 0) continue
+                int h
+                byte[] b = byteKeys[g]
+                if (b != null) h = b.length <= 8 ? shortHash(longKeys[g], b.length) : longHash(MemorySegment.ofArray(b), 0, b.length)
+                else { long k = longKeys[g]; h = (int) (k ^ (k >>> 32)) * GOLDEN }
+                int p = h & mask
+                while (slots[p] >= 0) p = (p + 1) & mask
+                slots[p] = g
+            }
+        }
+
+        private int newGroup(Object key) { group(key) }
+
+        /** Spark's double ordering: NaN greatest, equal values (0.0 and -0.0 too) keep the first */
+        private static boolean replaces(double v, double cur, boolean max) {
+            if (v == cur) return false
+            int c = Double.compare(v, cur)
+            if (c == 0) return false
+            max ? c > 0 : c < 0
+        }
+
+        /** one UnsafeRow per group: the keys, then each aggregate's buffers */
+        Iterator<InternalRow> rows() {
+            def project = UnsafeProjection.create(spec.outputSchema)
+            int nk = spec.keys.length
+            int width = spec.outputSchema.length()
+            int g = 0
+            new Iterator<InternalRow>() {
+                boolean hasNext() { g < size }
+
+                InternalRow next() {
+                    Object[] v = new Object[width]
+                    Object key = keyOf[g]
+                    if (nk == 1) v[0] = key
+                    else if (nk > 1) { List<Object> ks = (List<Object>) key; for (int j = 0; j < nk; j++) v[j] = ks[j] }
+                    int p = nk
+                    for (int a = 0; a < spec.aggs.size(); a++) {
+                        Agg agg = spec.aggs[a]
+                        boolean h = has[a][g]
+                        switch (agg.kind) {
+                            case Kind.SUM_DOUBLE: v[p++] = h ? (Object) d[a][g] : null; break
+                            case Kind.SUM_LONG: v[p++] = h ? (Object) l[a][g] : null; break
+                            case Kind.COUNT: v[p++] = l[a][g]; break
+                            case Kind.AVG: v[p++] = d[a][g]; v[p++] = l[a][g]; break
+                            default:
+                                if (!h) v[p++] = null
+                                else if (agg.input instanceof FloatType) v[p++] = (float) d[a][g]
+                                else if (agg.input instanceof DoubleType) v[p++] = d[a][g]
+                                else if (agg.input instanceof LongType) v[p++] = l[a][g]
+                                else v[p++] = (int) l[a][g]
+                        }
+                    }
+                    g++
+                    project.apply(new GenericInternalRow(v)).copy()
+                }
+            }
+        }
+    }
+}

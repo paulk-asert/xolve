@@ -28,7 +28,8 @@ expressions and lands in the one fused kernel; one it can't goes back to its eng
   compile into a single generated kernel. Beside DataFusion, an arithmetic-heavy query on the Metal
   GPU took 57 ms against DataFusion's own 104 ms, 1.8× faster ([§5n](DESIGN.md#5n-built-apache-datafusion-java-as-a-peer-engine-xolve-datafusion)).
 - **Under the engines you already use:** Spark, with projections, filters and broadcast hash joins
-  ([§5e](DESIGN.md#5e-built-xolve-under-spark-sql-xolve-spark)); Flink, Beam, Wayang, Calcite SQL and DataFusion; Sedona; and Spring AI and
+  ([§5e](DESIGN.md#5e-built-xolve-under-spark-sql-xolve-spark)), and partial aggregates done inside Xolve's node to Spark's
+  bits, a GROUP BY 1.7× faster than Spark alone ([§5zg](DESIGN.md#5zg-built-sparks-partial-aggregate-inside-xolves-node)); Flink, Beam, Wayang, Calcite SQL and DataFusion; Sedona; and Spring AI and
   LangChain4j. Every integration is tested against the engine's own answers.
 - **Queries in Groovy, as strings or closures:** `filter('price > 20')` or `filter { price > 20 }`;
   a compile-time transform keeps a closure's source, so both give the same plan, and a closure
@@ -143,7 +144,7 @@ are in its header comment).
 | `xolve-langchain4j/` | Xolve as a LangChain4j `EmbeddingStore`, and LangChain4j's chat and decision models behind semantic filters, see DESIGN.md §5z, §5za |
 | `xolve-groovy/` | Xolve expressions as Groovy closures, `filter { price > 20 && qty != null }`: a global AST transform keeps their source, see DESIGN.md §5zb |
 | `xolve-airflow/` | the demo query as an Airflow 3.4 Dag (Java SDK, declared in Groovy), see its README |
-| `xolve-spark/` | Xolve under Spark SQL: a `ColumnarRule` extension (Scala glue, Groovy translator and runtime), see DESIGN.md §5e |
+| `xolve-spark/` | Xolve under Spark SQL: a `ColumnarRule` extension (Scala glue, Groovy translator and runtime) with partial aggregates inside Xolve's node, see DESIGN.md §5e, §5zg |
 | `xolve-jitnn/` | jitNN models inside queries: zero-copy tensors over Arrow columns, k-means demo (needs jitNN installed locally and JDK 25, see DESIGN.md §5c) |
 
 ## Running

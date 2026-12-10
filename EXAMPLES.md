@@ -158,14 +158,18 @@ spark.xolve.backend=gpu
 
 A `ColumnarRule` hands Spark's Project/Filter (and the Parquet scan under them) to Xolve when Xolve
 can match Spark's semantics: ANSI division, NaN ordering, NULLs. Otherwise Spark keeps its plan.
-`./gradlew :xolve-spark:sparkDemo -Pargs="rows=10000000 runs=5"`: all 9 queries give rows identical
-to Spark alone. A heavy FLOAT polynomial runs on the Metal GPU. The honest result: for a single
-Project/Filter, Spark's whole-stage code generation is hard to beat (220 ms against Xolve's 300 ms,
-10M rows), because the boundary back to Spark's rows costs as much as Xolve's work.
+`./gradlew :xolve-spark:sparkDemo -Pargs="rows=10000000 runs=5"`: all 11 queries give rows identical
+to Spark alone. A heavy FLOAT polynomial runs on the Metal GPU. For a single Project/Filter,
+Spark's whole-stage code generation is hard to beat (220 ms against Xolve's 300 ms, 10M rows),
+because the boundary back to Spark's rows costs as much as Xolve's work.
+Under a GROUP BY that boundary goes: Spark's partial aggregate is done inside Xolve's node
+(`XolvePartialAggExec`), so one row per group crosses into Spark. Its sums are Spark's to the bit,
+and the two aggregate queries run 1.7× faster than Spark alone (144 ms against 251 ms on the GPU,
+110 ms against 184 ms on the CPU).
 Spark's broadcast hash joins are handed over too (`XolveJoinExec`). That covers inner, outer, semi
 and anti joins, with INT, BIGINT, string and composite keys, and with AQE on or off, and the rows
 are identical to Spark's.
-[§5e, §5f](DESIGN.md#5e-built-xolve-under-spark-sql-xolve-spark)
+[§5e, §5f](DESIGN.md#5e-built-xolve-under-spark-sql-xolve-spark), [§5zg](DESIGN.md#5zg-built-sparks-partial-aggregate-inside-xolves-node)
 
 ### Apache Gluten
 

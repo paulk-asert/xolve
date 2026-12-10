@@ -6,8 +6,10 @@ import org.apache.spark.sql.{SparkSession, SparkSessionExtensions}
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.expressions.{Alias, And, Attribute, Expression, IsNotNull, NamedExpression}
 import org.apache.spark.sql.catalyst.rules.Rule
-import org.apache.spark.sql.execution.{BinaryExecNode, ColumnarRule, FileSourceScanExec, FilterExec, LeafExecNode, ProjectExec, SparkPlan, UnaryExecNode}
+import org.apache.spark.sql.execution.{BinaryExecNode, ColumnarRule, ColumnarToRowExec, InputAdapter, WholeStageCodegenExec, FileSourceScanExec, FilterExec, LeafExecNode, ProjectExec, SparkPlan, UnaryExecNode}
 import org.apache.spark.sql.execution.joins.{BroadcastHashJoinExec, XolveBroadcastRows}
+import org.apache.spark.sql.execution.aggregate.HashAggregateExec
+import org.apache.spark.sql.catalyst.expressions.aggregate.Partial
 import org.apache.spark.sql.catalyst.optimizer.BuildRight
 import org.apache.spark.sql.catalyst.plans.{Inner, LeftSemi}
 import org.apache.spark.sql.catalyst.plans.physical.{Distribution, Partitioning}
@@ -15,6 +17,7 @@ import org.apache.spark.sql.execution.datasources.parquet.ParquetFileFormat
 import org.apache.spark.sql.vectorized.ColumnarBatch
 
 import scala.jdk.CollectionConverters._
+import scala.reflect.ClassTag
 
 /**
  * Xolve under Spark SQL, the way Gluten puts Velox and Comet puts DataFusion there:
@@ -27,6 +30,9 @@ import scala.jdk.CollectionConverters._
  *  - directly over a local, unpartitioned Parquet scan: [[XolveScanExec]], which scans the files
  *    itself, into device-visible Arrow buffers, and runs the kernel on them in place
  *  - over any other columnar child: [[XolveCalcExec]], which stages Spark's vectors
+ *  - a partial aggregate directly over either: [[XolvePartialAggExec]], which aggregates the kernel's
+ *    results in place, so one row per group crosses into Spark rather than every row
+ *    (`spark.xolve.partialAgg=true`, the default)
  */
 class XolveSparkExtensions extends (SparkSessionExtensions => Unit) {
   override def apply(extensions: SparkSessionExtensions): Unit =
@@ -108,9 +114,7 @@ case class XolveOverrides(session: SparkSession) extends Rule[SparkPlan] {
       else XolveJoinExec(j.output, spec, backend, left, right, buildRight, j.requiredChildDistribution, streamed.outputPartitioning)
     }
 
-    // top-down, so a Project over a Filter becomes one fused node rather than two; if Xolve refuses a
-    // collapsed Project over a Project, the node is left as it is and the patterns below it still apply
-    val calcs = plan.transformDown {
+    val calcRule: PartialFunction[SparkPlan, SparkPlan] = {
       case p @ ProjectExec(upper, ProjectExec(lower, FilterExec(cond, s: FileSourceScanExec))) => replaceScan(p, collapse(upper, lower), Some(cond), s)
       case p @ ProjectExec(upper, ProjectExec(lower, s: FileSourceScanExec)) => replaceScan(p, collapse(upper, lower), None, s)
       case p @ ProjectExec(upper, ProjectExec(lower, FilterExec(cond, child))) if child.supportsColumnar => replace(p, collapse(upper, lower), Some(cond), child)
@@ -122,6 +126,42 @@ case class XolveOverrides(session: SparkSession) extends Rule[SparkPlan] {
       case f @ FilterExec(cond, child) if child.supportsColumnar => replace(f, child.output, Some(cond), child)
       case p @ ProjectExec(list, child) if child.supportsColumnar && !child.isInstanceOf[XolveCalcExec] => replace(p, list, None, child)
     }
+
+    // First, a partial aggregate (the HashAggregateExec below the shuffle) whose input Xolve can
+    // compute: Spark evaluates the aggregate's inputs (SUM(price * qty)) and computed keys inside the
+    // HashAggregateExec, so they go into a Project over its child, which the rule above makes one
+    // Xolve node; the aggregate is then done on that node's results (XolvePartialAggExec). The
+    // aggregate's expressions aren't rewritten: the node replaces it whole, with its output.
+    def partial(h: HashAggregateExec): Boolean =
+      h.aggregateExpressions.nonEmpty && h.aggregateExpressions.forall(_.mode == Partial) &&
+        h.requiredChildDistributionExpressions.isEmpty && h.initialInputBufferOffset == 0
+    def replaceAgg(h: HashAggregateExec): SparkPlan = {
+      val keys = h.groupingExpressions.map { case a: Alias => a.child; case e => e }
+      val values = h.aggregateExpressions.flatMap(_.aggregateFunction.children).filterNot(_.foldable)
+      val inputs = (keys ++ values).foldLeft(Seq.empty[Expression])((acc, e) => if (acc.exists(_.semanticEquals(e))) acc else acc :+ e)
+      val spec = SparkPartialAgg.decide(h.groupingExpressions.map(e => e: Expression).asJava, h.aggregateExpressions.asJava,
+        h.output.asJava, inputs.asJava, ansi)
+      if (spec == null) return h
+      val list: Seq[NamedExpression] = inputs.zipWithIndex.map {
+        case (a: Attribute, _) => a
+        case (e, i) => Alias(e, s"_xolve_agg$i")()
+      }
+      ProjectExec(list, h.child).transformDown(calcRule) match {
+        case x @ (_: XolveScanExec | _: XolveCalcExec) =>
+          XolvePlanning.record(s"partial aggregate in Xolve: $spec")
+          XolvePartialAggExec(h.output, spec, x)
+        case _ =>
+          XolvePlanning.record("keep Spark's partial aggregate: Xolve doesn't run its input")
+          h
+      }
+    }
+    val aggs = if (!conf.get("spark.xolve.partialAgg", "true").toBoolean) plan
+      else plan.transformUp { case h: HashAggregateExec if partial(h) => replaceAgg(h) }
+
+    // then Project and Filter, top-down, so a Project over a Filter becomes one fused node rather
+    // than two; if Xolve refuses a collapsed Project over a Project, the node is left as it is and
+    // the patterns below it still apply
+    val calcs = aggs.transformDown(calcRule)
     // then joins, bottom-up: their streamed sides are what the pass above left
     if (!conf.get("spark.xolve.joins", "true").toBoolean) calcs
     else calcs.transformUp { case j: BroadcastHashJoinExec => replaceJoin(j) }
@@ -179,7 +219,10 @@ case class XolveScanExec(output: Seq[Attribute], translation: SparkTranslator.Tr
   override protected def doExecute(): RDD[InternalRow] =
     throw new UnsupportedOperationException("XolveScanExec is columnar only")
 
-  override protected def doExecuteColumnar(): RDD[ColumnarBatch] = {
+  override protected def doExecuteColumnar(): RDD[ColumnarBatch] = executeWith(it => it.asScala)
+
+  /** each partition's files through an iterator, consumed by `f` (batches out, or a partial aggregate's rows) */
+  def executeWith[T: ClassTag](f: XolveBatchIterator => Iterator[T]): RDD[T] = {
     val t = translation
     val b = backend
     val cols = columns
@@ -190,7 +233,7 @@ case class XolveScanExec(output: Seq[Attribute], translation: SparkTranslator.Tr
       else {
         val it = new XolveBatchIterator(fs.asJava, cols.asJava, t, b, size)
         Option(TaskContext.get()).foreach(_.addTaskCompletionListener[Unit](_ => it.close()))
-        it.asScala
+        f(it)
       }
     }
   }
@@ -208,17 +251,52 @@ case class XolveCalcExec(output: Seq[Attribute], translation: SparkTranslator.Tr
   override protected def doExecute(): RDD[InternalRow] =
     throw new UnsupportedOperationException("XolveCalcExec is columnar only")
 
-  override protected def doExecuteColumnar(): RDD[ColumnarBatch] = {
+  override protected def doExecuteColumnar(): RDD[ColumnarBatch] = executeWith(it => it.asScala)
+
+  /** each partition of the child through an iterator, consumed by `f` */
+  def executeWith[T: ClassTag](f: XolveBatchIterator => Iterator[T]): RDD[T] = {
     val t = translation
     val b = backend
     child.executeColumnar().mapPartitions { batches =>
       val it = new XolveBatchIterator(batches.asJava, t, b)
       Option(TaskContext.get()).foreach(_.addTaskCompletionListener[Unit](_ => it.close()))
-      it.asScala
+      f(it)
     }
   }
 
   override protected def withNewChildInternal(newChild: SparkPlan): XolveCalcExec = copy(child = newChild)
 
   override def simpleString(maxFields: Int): String = s"XolveCalc[$backend] $translation"
+}
+
+/**
+ * Spark's partial aggregate over a Xolve node ([[XolveScanExec]] or [[XolveCalcExec]]), done by the
+ * node's iterator as the kernel's results come out ([[SparkPartialAgg]]): one row per group per task
+ * goes to the shuffle, with the buffers Spark's own partial aggregate would have computed.
+ */
+case class XolvePartialAggExec(output: Seq[Attribute], spec: SparkPartialAgg, child: SparkPlan) extends UnaryExecNode {
+
+  override def outputPartitioning: Partitioning = child.outputPartitioning
+
+  override protected def doExecute(): RDD[InternalRow] = {
+    val s = spec
+    xolve(child) match {
+      case scan: XolveScanExec => scan.executeWith(it => it.aggregate(s).asScala)
+      case calc: XolveCalcExec => calc.executeWith(it => it.aggregate(s).asScala)
+      case other => throw new IllegalStateException(s"XolvePartialAgg over ${other.nodeName}")
+    }
+  }
+
+  // Spark puts a columnar-to-row transition (in a codegen stage) between this row node and Xolve's
+  // columnar one; it is never run, since the aggregate reads the kernel's results itself
+  private def xolve(p: SparkPlan): SparkPlan = p match {
+    case w: WholeStageCodegenExec => xolve(w.child)
+    case c: ColumnarToRowExec => xolve(c.child)
+    case i: InputAdapter => xolve(i.child)
+    case other => other
+  }
+
+  override protected def withNewChildInternal(newChild: SparkPlan): XolvePartialAggExec = copy(child = newChild)
+
+  override def simpleString(maxFields: Int): String = s"XolvePartialAgg $spec"
 }

@@ -180,6 +180,13 @@ roadmap item 11 has what Xolve would need.
   names `SUM(x)` `x` too ("Unsupported function: sum"): order by the alias. Its multi-stage engine
   takes that, and the subqueries Superset's virtual datasets make.
 
+* *[§5zg](DESIGN.md#5zg-built-sparks-partial-aggregate-inside-xolves-node): two hot-loop slips.*
+  `0x9E3779B9` doesn't fit a signed int, so in Groovy it is a `long`, and `@CompileStatic` then
+  refuses the int arithmetic (a named `int` constant fixes it). And
+  `JAVA_LONG_UNALIGNED.withOrder(LITTLE_ENDIAN)` inside the per-row method made a new layout on
+  each call, which the JIT can't treat as a constant. The string-keyed aggregate went from 190 ms
+  to 450 ms; a `static final` layout brought it back to about 110 ms.
+
 ## Upstream asks
 
 Changes in other projects that would make Xolve's integrations simpler or faster.

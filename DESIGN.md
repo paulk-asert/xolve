@@ -480,7 +480,9 @@ about as much as everything Xolve does. With 1M-row batches, the GPU kernels shr
 as Gluten does: partial aggregation inside the stage, so a few rows cross the boundary rather
 than 9M.
 
-**Why that isn't done yet.** The fused aggregate (§5d) accumulates each batch's partials in float
+**Done since, on the host (§5zg).** The partial aggregate is now done inside Xolve's node, in
+double on the host, to Spark's bits; both aggregate queries there beat Spark alone, by 1.7×. Why it
+couldn't use the device's fused aggregate: that (§5d) accumulates each batch's partials in float
 on the device, since Metal has no fp64. Spark's SUM of a FLOAT column is a DOUBLE sum, so
 replacing Spark's partial aggregate would change results in the low bits. That waits for a
 double-capable device path, or a declared approximate mode.
@@ -2416,6 +2418,77 @@ docker exec -u root xolve-superset sh -c 'uv pip install --python /app/.venv/bin
 ./gradlew :xolve-pinot:pinotSupersetDemo -Pargs="user=<user> password=<password> data=$PWD/xolve-pinot/build/pinot-demo/tx-250000"
 ```
 
+## 5zg. Built: Spark's partial aggregate inside Xolve's node
+
+§5f found where Xolve's time under Spark goes: Xolve's parts are each fast, but every result row
+then becomes a Spark row above Xolve's node, and for a GROUP BY Spark's own partial aggregate reads
+all of them. Gluten's answer is to keep the operators above columnar too. Xolve now does the first
+of those: the partial aggregate (the `HashAggregateExec` below the shuffle) is done inside Xolve's
+node, so one row per group per task crosses into Spark rather than every row.
+
+```sql
+SELECT category, SUM(score) AS total, COUNT(*) AS n
+FROM (SELECT category, <a 12-term float polynomial> AS score FROM sales
+      WHERE qty * price > 100 OR qty IS NULL)
+GROUP BY category
+```
+
+**How.** The rule (`XolveOverrides`) looks at each partial aggregate first. Spark evaluates an
+aggregate's inputs (`SUM(price * qty)`) and computed keys inside the `HashAggregateExec` itself,
+so they go into a Project over its child, which becomes one Xolve node as in §5e/§5f, the kernel
+computing them with the rest. `XolvePartialAggExec` then replaces the aggregate whole, with its
+output. Spark's aggregate expressions aren't rewritten: a rewritten function would get new buffer
+ids that the final aggregate doesn't know. `SparkPartialAgg` reads the kernel's results in place,
+with no compaction and no output batches:
+* the filter's selection a byte of its bitmap at a time;
+* values from the Arrow buffers on raw memory, each used column staged once per batch;
+* group ids from open-addressing tables, with no boxing (a string key of up to 8 bytes is hashed
+  and compared as one word).
+
+**Spark's results to the bit.** Each buffer is what Spark's own update expressions compute:
+* SUM of FLOAT or DOUBLE is `coalesce(sum, 0.0) + CAST(x AS DOUBLE)`, NULL until a value arrives;
+* AVG is a DOUBLE sum (adding 0.0 for a NULL, as Spark does) and a BIGINT count;
+* SUM of INT or BIGINT fails on overflow in ANSI mode and wraps outside it;
+* MIN and MAX order NaN greatest and keep the first of equal values (0.0 and -0.0 too);
+* COUNT(*) and COUNT(columns).
+
+Values are added in row order, in double, so each group's partial sum is the one Spark's operator
+would have produced from the same rows. The planner refuses, with the reason, anything else:
+* floating-point keys, which need Spark's NaN and -0.0 normalization;
+* DISTINCT and FILTER clauses;
+* other functions (STDDEV, say);
+* a buffer laid out differently from what it expects.
+
+`SparkPartialAggTest` (6 tests) runs each query three ways over Spark's scan and as the scan:
+Xolve's partial aggregate, Spark's over the same Xolve node, and Spark alone. Its data has NULL
+keys, empty strings and strings longer than 8 bytes, NaN and -0.0, global aggregates, and a filter
+that leaves no rows. Xolve's results equal Spark's over the same input, to the bit, every time;
+over Spark's scan they are Spark alone's too.
+
+As the scan, one caveat that predates this: Xolve's scan has a partition per file in path order,
+while Spark orders files by size and packs small ones together. The final aggregate can then merge
+the same partial sums in another order, and a DOUBLE result can differ from Spark alone's in its
+last bits. The benchmark's files are the same size, so it doesn't show; splitting and ordering
+files as Spark does is roadmap item 13.
+
+**Results.** Spark's comparison (`./gradlew :xolve-spark:sparkDemo`), 10M rows, `local[2]`, best of
+5, rows identical to Spark alone's:
+
+| query | Spark alone | Xolve over Spark's scan | Xolve as the scan |
+|---|---|---|---|
+| float polynomial summed per category (Metal GPU) | 251 ms | 225 ms | **144 ms (1.7×)** |
+| double haversine averaged per region (Xolve CPU) | 184 ms | **110 ms (1.7×)** | 120 ms |
+
+Before this, the GPU query took 369 ms as the scan, against Spark alone's 279 ms (that run). Of that
+time, Xolve's scan took 128 ms and its kernels 88 ms (summed over the two tasks); building the
+filtered output took 101 ms, and then 9.2M rows went through Spark's partial aggregate. The partial
+aggregate in Xolve now takes about 110 ms over the same rows.
+
+**Where it runs.** The partial aggregate is on the host, in double, whichever backend ran the
+kernel; that's what makes it exact on Metal, which has no fp64. Next:
+* the aggregate on the device, where the device has fp64 (an Intel GPU first, then NVIDIA);
+* GPU hash aggregation for keys without a small range (roadmap item 1).
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -2455,7 +2528,7 @@ docker exec -u root xolve-superset sh -c 'uv pip install --python /app/.venv/bin
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zf; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zg; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -2512,8 +2585,12 @@ builds on.
     read-optimized view): splits that need a merge on read, deletion vectors (item 11's second
     step serves both formats), reading by field id, then the device: cuDF reading and compacting,
     as item 9 has.
-13. **Spark:** partial aggregation inside the stage, so only a few rows cross Spark's row boundary
-    (§5f), and a TornadoVM header-less wrap (upstream) for Arrow inputs Xolve didn't allocate.
+13. **Spark:** the partial aggregate is done inside Xolve's node, on the host in double (§5zg).
+    Still to do:
+    * the partial aggregate on the device where it has fp64 (an Intel GPU, then NVIDIA);
+    * Xolve's scan partitioned as Spark's is (large files split by row group, files ordered and
+      packed by size), so even a final DOUBLE sum is Spark alone's to the bit;
+    * a TornadoVM header-less wrap (upstream) for Arrow inputs Xolve didn't allocate.
 14. **Flink:** a columnar output from the accelerator operator, and CASE in the fork's IR (§5b).
 15. **Gluten:** a Xolve batch type with columnar aggregate and shuffle operators, so plans stay
     columnar through Gluten (§5k).
