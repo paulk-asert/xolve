@@ -24,6 +24,10 @@ class Rewrites {
             case JoinMatch: def m = (JoinMatch) e; return new JoinMatch(m.table, substitute(m.key, columns))
             case JoinValue: def j = (JoinValue) e; return new JoinValue(j.table, substitute(j.key, columns), j.column)
             case SpatialRelate: def sr = (SpatialRelate) e; return new SpatialRelate(sr.op, substitute(sr.x, columns), substitute(sr.y, columns), sr.shape)
+            case VectorSimilarity:
+                def vs = (VectorSimilarity) e
+                def c = substitute(vs.column, columns)
+                return c instanceof Col ? new VectorSimilarity(vs.metric, c, vs.query) : vs   // only a renamed column substitutes
         }
         throw new UnsupportedOperationException("can't rewrite $e")
     }
@@ -43,6 +47,7 @@ class Rewrites {
         switch (e) {
             case JoinMatch: case JoinValue: return true
             case SpatialRelate: return hasJoin(((SpatialRelate) e).x) || hasJoin(((SpatialRelate) e).y)
+            case VectorSimilarity: return false
             case Col: case Lit: case PredLit: return false
             case Cast: return hasJoin(((Cast) e).operand)
             case Arith: return hasJoin(((Arith) e).left) || hasJoin(((Arith) e).right)

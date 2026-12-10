@@ -4,6 +4,7 @@ import groovy.transform.CompileStatic
 import org.apache.arrow.memory.ArrowBuf
 import org.apache.arrow.memory.BufferAllocator
 import org.apache.arrow.vector.FieldVector
+import org.apache.arrow.vector.complex.FixedSizeListVector
 import org.apache.arrow.vector.Float4Vector
 import org.apache.arrow.vector.Float8Vector
 import org.apache.arrow.vector.IntVector
@@ -54,6 +55,23 @@ class DeviceColumn implements AutoCloseable {
         isFloat4(type) || isFloat8(type) || isInt32(type)
     }
 
+    /**
+     * A vector column: FixedSizeList<float>(dim), an embedding per row. Kernels see its values as
+     * one FloatArray, row r at [r * dim, (r + 1) * dim); {@link #supports} stays false for it, so
+     * code that handles scalar columns never takes it for one.
+     */
+    static boolean isVector(Field field) {
+        field.type instanceof ArrowType.FixedSizeList && field.children.size() == 1 && isFloat4(field.children[0].type)
+    }
+
+    static int dimension(Field field) { ((ArrowType.FixedSizeList) field.type).listSize }
+
+    /** a nullable column of float vectors of this many dimensions */
+    static Field vector(String name, int dim, boolean nullable = true) {
+        new Field(name, new FieldType(nullable, new ArrowType.FixedSizeList(dim), null),
+                [new Field('item', new FieldType(false, new ArrowType.FloatingPoint(FloatingPointPrecision.SINGLE), null), null)])
+    }
+
     static boolean isFloat8(ArrowType type) {
         type instanceof ArrowType.FloatingPoint && ((ArrowType.FloatingPoint) type).precision == FloatingPointPrecision.DOUBLE
     }
@@ -88,11 +106,13 @@ class DeviceColumn implements AutoCloseable {
     }
 
     DeviceColumn(BufferAllocator allocator, Field field, int capacity) {
-        if (!supports(field.type)) throw new IllegalArgumentException("Not a device-capable type: $field")
+        boolean vectorColumn = isVector(field)
+        if (!supports(field.type) && !vectorColumn) throw new IllegalArgumentException("Not a device-capable type: $field")
         if (capacity % 8 != 0) throw new IllegalArgumentException('capacity must be a multiple of 8')
         this.field = field
         this.capacity = capacity
-        long dataBytes = capacity * (isFloat8(field.type) ? 8L : 4L)
+        this.dim = vectorColumn ? dimension(field) : 1
+        long dataBytes = capacity * (long) dim * (isFloat8(field.type) ? 8L : 4L)
         long bitmapBytes = capacity.intdiv(8) as long
         dataAlloc = allocator.buffer(HEADER + dataBytes)
         validityAlloc = allocator.buffer(HEADER + bitmapBytes)
@@ -100,19 +120,42 @@ class DeviceColumn implements AutoCloseable {
         validityAlloc.setZero(0, validityAlloc.capacity())
 
         vector = field.createVector(allocator)
-        // A null count strictly between 0 and the length makes Arrow adopt our validity buffer
-        // instead of allocating a fresh all-valid/all-null one (BitVectorHelper.loadValidityBuffer).
-        vector.loadFieldBuffers(new ArrowFieldNode(capacity, 1),
-                [validityAlloc.slice(HEADER, bitmapBytes), dataAlloc.slice(HEADER, dataBytes)])
+        if (vectorColumn) {
+            // the list's validity is ours; its float child gets our data and an all-valid bitmap of its own
+            vector.loadFieldBuffers(new ArrowFieldNode(capacity, 1), [validityAlloc.slice(HEADER, bitmapBytes)])
+            long childBits = ((capacity * (long) dim + 7) >> 3)
+            childValidity = allocator.buffer(Math.max(1L, childBits))
+            childValidity.setOne(0, childValidity.capacity())
+            ((FixedSizeListVector) vector).dataVector.loadFieldBuffers(new ArrowFieldNode(capacity * (long) dim, 0),
+                    [childValidity.slice(0, Math.max(1L, childBits)), dataAlloc.slice(HEADER, dataBytes)])
+        } else {
+            // A null count strictly between 0 and the length makes Arrow adopt our validity buffer
+            // instead of allocating a fresh all-valid/all-null one (BitVectorHelper.loadValidityBuffer).
+            vector.loadFieldBuffers(new ArrowFieldNode(capacity, 1),
+                    [validityAlloc.slice(HEADER, bitmapBytes), dataAlloc.slice(HEADER, dataBytes)])
+        }
         vector.valueCount = 0
 
         // exact sizes: the allocator may round capacity() up, and TornadoVM derives the length from it
         def dataSeg = MemorySegment.ofAddress(dataAlloc.memoryAddress()).reinterpret(HEADER + dataBytes)
-        values = isFloat4(field.type) ? FloatArray.fromSegmentShallow(dataSeg)
+        values = vectorColumn || isFloat4(field.type) ? FloatArray.fromSegmentShallow(dataSeg)
                 : isFloat8(field.type) ? DoubleArray.fromSegmentShallow(dataSeg) : IntArray.fromSegmentShallow(dataSeg)
         validity = ByteArray.fromSegmentShallow(MemorySegment.ofAddress(validityAlloc.memoryAddress()).reinterpret(HEADER + bitmapBytes))
-        assert vector.dataBuffer.memoryAddress() == dataAlloc.memoryAddress() + HEADER
+        if (!vectorColumn) assert vector.dataBuffer.memoryAddress() == dataAlloc.memoryAddress() + HEADER
         assert vector.validityBuffer.memoryAddress() == validityAlloc.memoryAddress() + HEADER
+    }
+
+    /** floats per row: 1, or a vector column's dimensions */
+    final int dim
+    private ArrowBuf childValidity
+
+    boolean isVectorColumn() { dim > 1 || isVector(field) }
+
+    /** a vector column's row, from raw little-endian float32 bytes (dim * 4 of them) */
+    void setVectorBytes(int row, byte[] bytes) {
+        if (bytes.length != dim * 4) throw new IllegalArgumentException("a vector of ${bytes.length} bytes, expected ${dim * 4}")
+        ((FixedSizeListVector) vector).setNotNull(row)
+        dataAlloc.setBytes(HEADER + row * (long) dim * 4L, bytes)
     }
 
     String getName() { field.name }
@@ -171,5 +214,6 @@ class DeviceColumn implements AutoCloseable {
         vector.close()
         dataAlloc.close()
         validityAlloc.close()
+        childValidity?.close()
     }
 }

@@ -42,7 +42,8 @@ import java.util.concurrent.Future
  *   ({@code -Dxolve.scan.prefetch=false} turns it off)</li>
  *   <li>the columns of a batch are decoded in parallel ({@code -Dxolve.scan.parallel=false})</li>
  * </ul>
- * Supports FLOAT, DOUBLE, INT32, INT64 (on the host) and BINARY (UTF8) columns, which is enough for the initial version; S3/HDFS/GCS
+ * Supports FLOAT, DOUBLE, INT32, INT64 (on the host), BINARY (UTF8) and float32 vector
+ * (FIXED_LEN_BYTE_ARRAY of dim * 4 bytes, no logical type: an embedding per row) columns, which is enough for the initial version; S3/HDFS/GCS
  * would plug in as other {@code InputFile}s (or Apache OpenDAL).
  */
 @CompileStatic
@@ -197,6 +198,11 @@ class ParquetScan implements Scan, FilterableScan {
             case PrimitiveType.PrimitiveTypeName.INT32: return DeviceColumn.int32(name, nullable)
             case PrimitiveType.PrimitiveTypeName.INT64:   // BIGINT: read on the host (kernels don't compute in int64 yet)
                 return new Field(name, new FieldType(nullable, new ArrowType.Int(64, true), null), null)
+            case PrimitiveType.PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY:
+                // a float32 vector (an embedding): dim little-endian floats, no logical type (Xolve's convention)
+                int length = t.asPrimitiveType().typeLength
+                if (t.logicalTypeAnnotation == null && length % 4 == 0) return DeviceColumn.vector(name, length.intdiv(4) as int, nullable)
+                throw new UnsupportedOperationException("Column '$name' of type $t not supported yet")
             case PrimitiveType.PrimitiveTypeName.BINARY:
                 if (t.logicalTypeAnnotation instanceof LogicalTypeAnnotation.StringLogicalTypeAnnotation) {
                     return new Field(name, new FieldType(nullable, ArrowType.Utf8.INSTANCE, null), null)
@@ -218,7 +224,7 @@ class ParquetScan implements Scan, FilterableScan {
             if (batch == null) {
                 batch = new DeviceBatch(batchSize)
                 fields.each { name, f ->
-                    if (DeviceColumn.supports(f.type)) batch.addDevice(new DeviceColumn(allocator, f, batchSize))
+                    if (DeviceColumn.supports(f.type) || DeviceColumn.isVector(f)) batch.addDevice(new DeviceColumn(allocator, f, batchSize))
                     else if (f.type instanceof ArrowType.Utf8) {
                         def v = (VarCharVector) f.createVector(allocator)
                         v.allocateNew(batchSize * 16L, batchSize)
@@ -325,7 +331,12 @@ class ParquetScan implements Scan, FilterableScan {
         }
         ColumnReader r = readers[c]
         int maxDef = descriptors[c].maxDefinitionLevel
-        if (dc != null && dc.float) {
+        if (dc != null && dc.vectorColumn) {
+            for (int i = offset; i < offset + count; i++) {
+                if (r.currentDefinitionLevel == maxDef) dc.setVectorBytes(i, r.binary.bytesUnsafe) else dc.setNull(i)
+                r.consume()
+            }
+        } else if (dc != null && dc.float) {
             for (int i = offset; i < offset + count; i++) {
                 if (r.currentDefinitionLevel == maxDef) dc.setFloat(i, r.float) else dc.setNull(i)
                 r.consume()

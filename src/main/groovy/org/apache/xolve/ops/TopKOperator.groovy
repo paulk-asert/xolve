@@ -1,0 +1,140 @@
+package org.apache.xolve.ops
+
+import groovy.transform.CompileStatic
+import org.apache.arrow.memory.BufferAllocator
+import org.apache.arrow.vector.BigIntVector
+import org.apache.arrow.vector.FieldVector
+import org.apache.arrow.vector.Float4Vector
+import org.apache.arrow.vector.Float8Vector
+import org.apache.arrow.vector.IntVector
+import org.apache.arrow.vector.VarCharVector
+import org.apache.arrow.vector.types.pojo.Field
+import org.apache.arrow.vector.util.Text
+import org.apache.xolve.memory.DeviceBatch
+import org.apache.xolve.memory.DeviceColumn
+
+import java.nio.charset.StandardCharsets
+
+/**
+ * The k rows with the highest (or lowest) value of a column, in order: ORDER BY column LIMIT k, as
+ * vector search needs it (the scores come from a kernel; choosing the best few is cheap next to
+ * them). A heap of k: a row's values are copied out only when it enters the heap. Ties keep the
+ * earlier row; NULL scores are left out. Vector columns are not carried to the output.
+ */
+@CompileStatic
+class TopKOperator implements Operator {
+    private final Operator child
+    private final String column
+    private final int k
+    private final boolean descending
+    private final BufferAllocator allocator
+    private final Map<String, Field> outFields = new LinkedHashMap<>()
+    private final Stats stats
+    private DeviceBatch result
+    private boolean done
+
+    TopKOperator(Operator child, String column, int k, boolean descending, BufferAllocator allocator) {
+        if (k < 1) throw new IllegalArgumentException("top $k")
+        if (!child.outputFields.containsKey(column)) throw new IllegalArgumentException("top $k by $column: no such column, have ${child.outputFields.keySet()}")
+        this.child = child
+        this.column = column
+        this.k = k
+        this.descending = descending
+        this.allocator = allocator
+        child.outputFields.each { String n, Field f -> if (!DeviceColumn.isVector(f)) outFields[n] = f }
+        stats = new Stats("TopK[$k by $column ${descending ? 'DESC' : 'ASC'}]")
+    }
+
+    Map<String, Field> getOutputFields() { outFields }
+
+    Stats getStats() { stats }
+
+    List<Operator> getChildren() { [child] }
+
+    @CompileStatic
+    private static class Entry {
+        final double score
+        final long seq
+        final Object[] values
+        Entry(double score, long seq, Object[] values) { this.score = score; this.seq = seq; this.values = values }
+    }
+
+    /** worst first: what the heap gives up when a better row comes */
+    private int worstFirst(Entry a, Entry b) {
+        int c = descending ? Double.compare(a.score, b.score) : Double.compare(b.score, a.score)
+        c != 0 ? c : Long.compare(b.seq, a.seq)          // of equal scores, the later row is worse
+    }
+
+    DeviceBatch next() {
+        if (done) return null
+        done = true
+        def heap = new PriorityQueue<Entry>(k + 1, { Entry a, Entry b -> worstFirst(a, b) } as Comparator<Entry>)
+        List<String> names = outFields.keySet().toList()
+        long seq = 0
+        DeviceBatch b
+        while ((b = child.next()) != null) {
+            long start = System.nanoTime()
+            FieldVector scores = b.vector(column)
+            List<FieldVector> vectors = names.collect { b.vector(it) }
+            for (int r = 0; r < b.rowCount; r++) {
+                if (!b.isSelected(r) || scores.isNull(r)) continue
+                double s = ((Number) scores.getObject(r)).doubleValue()
+                long at = seq++
+                if (heap.size() == k) {
+                    def worst = heap.peek()
+                    boolean better = descending ? s > worst.score : s < worst.score
+                    if (!better) continue
+                    heap.poll()
+                }
+                Object[] values = new Object[vectors.size()]
+                for (int c = 0; c < values.length; c++) {
+                    def o = vectors[c].getObject(r)
+                    values[c] = o instanceof Text ? o.toString() : o
+                }
+                heap.add(new Entry(s, at, values))
+            }
+            stats.nanos += System.nanoTime() - start
+        }
+        long start = System.nanoTime()
+        List<Entry> best = []
+        while (!heap.isEmpty()) best.add(0, heap.poll())
+        result = batchOf(best, names)
+        stats.batches = 1
+        stats.rowsOut = best.size()
+        stats.nanos += System.nanoTime() - start
+        result
+    }
+
+    private DeviceBatch batchOf(List<Entry> rows, List<String> names) {
+        int cap = Math.max(8, (rows.size() + 7) & ~7)
+        def out = new DeviceBatch(cap)
+        names.eachWithIndex { String n, int c ->
+            def f = outFields[n]
+            FieldVector v
+            if (DeviceColumn.supports(f.type)) v = out.addDevice(new DeviceColumn(allocator, f, cap)).vector
+            else {
+                v = f.createVector(allocator)
+                v.setInitialCapacity(cap)
+                v.allocateNew()
+                out.addVector(v)
+            }
+            rows.eachWithIndex { Entry e, int r ->
+                def x = e.values[c]
+                if (x == null) { v.setNull(r); return }
+                if (v instanceof IntVector) ((IntVector) v).setSafe(r, ((Number) x).intValue())
+                else if (v instanceof Float4Vector) ((Float4Vector) v).setSafe(r, ((Number) x).floatValue())
+                else if (v instanceof Float8Vector) ((Float8Vector) v).setSafe(r, ((Number) x).doubleValue())
+                else if (v instanceof BigIntVector) ((BigIntVector) v).setSafe(r, ((Number) x).longValue())
+                else if (v instanceof VarCharVector) ((VarCharVector) v).setSafe(r, x.toString().getBytes(StandardCharsets.UTF_8))
+                else throw new UnsupportedOperationException("top-k of a ${v.class.simpleName} column")
+            }
+        }
+        out.rowCount = rows.size()
+        out
+    }
+
+    void close() {
+        result?.close()
+        child.close()
+    }
+}

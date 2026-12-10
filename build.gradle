@@ -153,7 +153,7 @@ tasks.register('testGpu', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(arrowOpens + jvmExtra)
-    finalizedBy 'testFusionGpu', 'testJoinGpu'
+    finalizedBy 'testFusionGpu', 'testJoinGpu', 'testVectorGpu'
 }
 
 tasks.register('testFusionGpu', JavaExec) {
@@ -169,6 +169,15 @@ tasks.register('testJoinGpu', JavaExec) {
     group = 'verification'
     description = "Checks broadcast hash joins fused into kernels on TornadoVM ($tornadoDriver) against the CPU, exactly"
     mainClass = 'org.apache.xolve.JoinTest'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = java21
+    jvmArgs(arrowOpens + jvmExtra)
+}
+
+tasks.register('testVectorGpu', JavaExec) {
+    group = 'verification'
+    description = "Checks vector search (cosine, dot, Euclidean in kernels, then top-k) on TornadoVM ($tornadoDriver) against the host"
+    mainClass = 'org.apache.xolve.VectorTest'
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(arrowOpens + jvmExtra)

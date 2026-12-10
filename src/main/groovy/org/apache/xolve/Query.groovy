@@ -258,6 +258,15 @@ class Query {
         }
     }
 
+    /**
+     * The k rows with the highest values of a column (lowest with {@code descending: false}), best
+     * first: ORDER BY column LIMIT k, for vector search. Vector columns are not in its output.
+     */
+    Query topK(int k, String column, boolean descending = true) {
+        steps << ([kind: 'topk', k: k, column: column, descending: descending] as Map<String, Object>)
+        this
+    }
+
     Query aggregate(List<String> keys, HashAggregate.Agg... aggs) {
         steps << [kind: 'aggregate', keys: keys, aggs: aggs.toList()]
         this
@@ -499,6 +508,9 @@ class Query {
                 case 'enrich':
                     if (needed != null) { needed.remove((String) step.output); needed << (String) step.input }
                     break
+                case 'topk':
+                    needed?.add((String) step.column)
+                    break
                 default:
                     needed = null
             }
@@ -564,6 +576,9 @@ class Query {
                     break
                 case 'join':
                     if (needed != null) { needed.removeAll(joinColumns(step).keySet()); needed.addAll((List<String>) step.probeKeys) }
+                    break
+                case 'topk':
+                    needed?.add((String) step.column)
                     break
                 default:
                     return null
@@ -644,6 +659,9 @@ class Query {
                     break
                 case 'custom':
                     op = attach(((java.util.function.BiFunction<Operator, BufferAllocator, Operator>) step.stage).apply(op, allocator))
+                    break
+                case 'topk':
+                    op = attach(new TopKOperator(op, (String) step.column, (int) step.k, (boolean) step.descending, allocator))
                     break
                 case 'aggregate':
                     op = attach(new HashAggregate(op, (List<String>) step.keys, (List<HashAggregate.Agg>) step.aggs, allocator))

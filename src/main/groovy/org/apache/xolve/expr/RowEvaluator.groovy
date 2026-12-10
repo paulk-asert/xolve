@@ -60,6 +60,9 @@ class RowEvaluator {
                 boolean isNull = eval(n.operand, row) == null
                 return n.negated ? !isNull : isNull
             case Call: return call((Call) e, row)
+            case VectorSimilarity:
+                def vs = (VectorSimilarity) e
+                return Vectors.similarity(vs.metric, (List<? extends Number>) eval(vs.column, row), vs.query)
             case SpatialRelate:
                 def sr = (SpatialRelate) e
                 def sx = eval(sr.x, row), sy = eval(sr.y, row)

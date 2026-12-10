@@ -86,10 +86,11 @@ class KernelGenerator {
         used.each { String name ->
             def f = schema[name]
             if (f == null) throw new IllegalArgumentException("Unknown column '$name', have ${schema.keySet()}")
-            if (!DeviceColumn.supports(f.type)) throw new UnsupportedOperationException("Column '$name' of type ${f.type} can't be used in a kernel")
+            boolean vector = DeviceColumn.isVector(f)
+            if (!DeviceColumn.supports(f.type) && !vector) throw new UnsupportedOperationException("Column '$name' of type ${f.type} can't be used in a kernel")
             int k = inputIndex.size()
             inputIndex[name] = k
-            params << new GeneratedKernel.Param("in$k", arrayType(DeviceColumn.kernelType(f.type)), GeneratedKernel.Role.IN_VALUES, name)
+            params << new GeneratedKernel.Param("in$k", vector ? 'FloatArray' : arrayType(DeviceColumn.kernelType(f.type)), GeneratedKernel.Role.IN_VALUES, name)
             if (f.nullable) params << new GeneratedKernel.Param("in${k}v", 'ByteArray', GeneratedKernel.Role.IN_VALIDITY, name)
         }
     }
@@ -425,6 +426,7 @@ $hostPlan}
                 def c = (Case) e
                 return (int) (c.conditions + c.values).sum(0) { Expr x -> cost(x) } + (c.otherwise ? cost(c.otherwise) : 0) + c.conditions.size()
             case SpatialRelate: return 4 + 4 * ((SpatialRelate) e).shape.edges
+            case VectorSimilarity: return 2 * ((VectorSimilarity) e).query.length
             default: return 1
         }
     }
@@ -506,6 +508,16 @@ $hostPlan}
     private void readColumn(String name) {
         int k = inputIndex[name]
         def f = schema[name]
+        if (DeviceColumn.isVector(f)) {
+            // a vector is read where it is used (VectorSimilarity), element by element; only its validity here
+            String okv = '1'
+            if (f.nullable) {
+                okv = "c${k}ok"
+                line "int $okv = (((int) in${k}v.get(i >> 3)) >> (i & 7)) & 1"
+            }
+            columnVals[name] = new Val("in$k", okv, 'vector')
+            return
+        }
         String type = DeviceColumn.kernelType(f.type)
         String v = "c$k"
         line "$type $v = in${k}.get(i)"
@@ -543,7 +555,9 @@ $hostPlan}
     private Val emitNode(Expr e) {
         switch (e) {
             case Col:
-                return columnVals[((Col) e).name]
+                def cv = columnVals[((Col) e).name]
+                if (cv.type == 'vector') throw new UnsupportedOperationException("vector column ${((Col) e).name} used as a number: use Vectors.cosine, dot or euclidean")
+                return cv
             case Lit:
                 return literal((Lit) e)
             case PredLit:
@@ -607,6 +621,8 @@ $hostPlan}
                 return joinValue((JoinValue) e)
             case SpatialRelate:
                 return spatial((SpatialRelate) e)
+            case VectorSimilarity:
+                return vectorSimilarity((VectorSimilarity) e)
             default:
                 throw new UnsupportedOperationException("No kernel translation for ${e.getClass().simpleName}: $e")
         }
@@ -757,6 +773,56 @@ $hostPlan}
         line "if ($r < 0) { ${probe.safeRow} = 0; ${probe.matched} = 0 }"
         probes[id] = probe
         probe
+    }
+
+    // ---- vector similarity against a constant query vector ----
+
+    private int queries = 0
+
+    private Val vectorSimilarity(VectorSimilarity v) {
+        String name = ((Col) v.column).name
+        def f = schema[name]
+        if (f == null || !DeviceColumn.isVector(f)) throw new UnsupportedOperationException("$name is not a vector column")
+        int dim = DeviceColumn.dimension(f)
+        if (v.query.length != dim) throw new IllegalArgumentException("a query of ${v.query.length} dimensions for $name, of $dim")
+        def col = columnVals[name]
+        String q = "qv${queries++}"
+        params << new GeneratedKernel.Param(q, 'FloatArray', GeneratedKernel.Role.CONSTANT, null,
+                uk.ac.manchester.tornado.api.types.arrays.FloatArray.fromArray(v.query))
+        String acc = fresh(), nn = fresh(), j = fresh(), x = fresh(), d = fresh(), base = fresh()
+        String zero = literal(new Lit(0f, 'float')).value
+        line "float $acc = $zero"
+        line "float $nn = $zero"
+        line "int $base = i * $dim"
+        line "for (int $j = 0; $j < $dim; $j++) {"
+        line "    float $x = ${col.value}.get($base + $j)"
+        if (v.metric == 'euclidean') {
+            line "    float $d = $x - ${q}.get($j)"
+            line "    $acc = $acc + $d * $d"
+        } else {
+            line "    $acc = $acc + $x * ${q}.get($j)"
+            line "    $nn = $nn + $x * $x"
+        }
+        line '}'
+        String t = fresh()
+        switch (v.metric) {
+            case 'dot':
+                line "float $t = $acc"
+                break
+            case 'euclidean':
+                line "float $t = ${Functions.render('sqrt', [acc])}"
+                break
+            default:
+                String qn = literal(new Lit(org.apache.xolve.expr.Vectors.norm(v.query), 'float')).value
+                // in steps, each assigned to a float, as the division above is: a float expression with a
+                // division inside a cast leaves a double in the kernel, which a device without fp64 rejects
+                String den = fresh()
+                line "float $den = ${Functions.render('sqrt', [nn])}"
+                line "$den = $den * $qn"
+                line "float $t = $zero"
+                line "$t = $acc / $den"
+        }
+        new Val(t, col.valid, 'float')
     }
 
     // ---- spatial predicates against a constant shape ----
