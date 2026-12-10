@@ -26,9 +26,12 @@ import java.util.function.Function
  * </pre>
  * Throughput comes from the batch (one score call per batch, the prefix shared), not from parallel
  * calls: one in-process GPU is better fed by one session than contended by several.
- * <p>It classifies the same way ({@link SemanticClassifier}): the labels are numbered options in the
+ * <p>It classifies the same way ({@link SemanticClassifier}): the labels are lettered options in the
  * shared prefix, and each text's probabilities are the softmax of the logits of the first answer
- * token for the numbers 1 to n. So up to 9 labels, each number one token.
+ * token for the letters A to Z. Letters, not numbers: tokenizers such as Mistral's split digits from
+ * a leading space, so a model answering " 1" starts with a bare space token, while " A" is one token.
+ * The instructions, options and text are one user message: with Mistral 7B, options in a system
+ * message gave near-random answers (3 of 12), and in the user message 8 of 12, confident where right.
  */
 @CompileStatic
 class JitLlmJudge implements SemanticModel, SemanticClassifier, AutoCloseable {
@@ -39,7 +42,7 @@ class JitLlmJudge implements SemanticModel, SemanticClassifier, AutoCloseable {
     }
 
     static final String INSTRUCTIONS = 'You judge a text. Answer the question about it with Yes or No, nothing else.'
-    static final String CLASSIFY = 'You classify a text. Answer with the number of the one option that fits it best, nothing else.'
+    static final String CLASSIFY = 'You classify a text. Answer with the letter of the one option that fits it best, nothing else.'
 
     final String name
     private final Scorer scorer
@@ -116,16 +119,17 @@ class JitLlmJudge implements SemanticModel, SemanticClassifier, AutoCloseable {
     }
 
     List<List<Double>> classify(String question, List<String> labels, List<String> texts) {
-        if (labels.size() > 9) throw new IllegalArgumentException("${name}: at most 9 labels (one number token each), not ${labels.size()}")
+        if (labels.size() > 26) throw new IllegalArgumentException("${name}: at most 26 labels (one letter each), not ${labels.size()}")
         Map<Integer, Integer> ids = optionTokens(labels.size(), encode, decode)
         int[] candidates = ids.keySet() as int[]
         int[] labelOf = ids.values() as int[]
-        String system = "${CLASSIFY}\nQuestion: ${question}\nOptions:\n" +
-                labels.withIndex().collect { String l, int i -> "${i + 1}. ${l}" }.join('\n')
+        // all in the user message, the text last: chat formats without a system role (Mistral's) don't
+        // carry the options otherwise, and the instructions and options are still the shared prefix
+        String prefix = "${CLASSIFY}\nQuestion: ${question}\nOptions:\n" +
+                labels.withIndex().collect { String l, int i -> "${letter(i)}. ${l}" }.join('\n') + '\nText: '
         List<List<ChatMessage>> conversations = new ArrayList<>(texts.size())
         for (String t : texts) {
-            conversations << ([ChatMessage.of(ChatRole.SYSTEM, system),
-                               ChatMessage.of(ChatRole.USER, t.length() > maxChars ? t.take(maxChars) : t)] as List<ChatMessage>)
+            conversations << ([ChatMessage.of(ChatRole.USER, prefix + (t.length() > maxChars ? t.take(maxChars) : t))] as List<ChatMessage>)
         }
         int[][] wanted = new int[texts.size()][]
         for (int b = 0; b < wanted.length; b++) wanted[b] = candidates
@@ -133,22 +137,25 @@ class JitLlmJudge implements SemanticModel, SemanticClassifier, AutoCloseable {
         logits.collect { float[] l -> probabilities(l, labelOf, labels.size()) }
     }
 
+    static String letter(int i) { String.valueOf((char) (65 + i)) }      // A, B, C...
+
     /**
-     * The first token of each way of writing option k ("1", " 1"...), kept only if it decodes to
-     * exactly that number: to the label's index.
+     * The first token of each way of writing option k's letter ("A", " A"), kept only if it decodes
+     * to exactly that letter: to the label's index. A letter with no token of its own is refused.
      */
     static Map<Integer, Integer> optionTokens(int n, Function<String, List<Integer>> encode, Function<Integer, String> decode) {
         Map<Integer, Integer> ids = new LinkedHashMap<>()
-        for (int k = 1; k <= n; k++) {
-            for (String w : [String.valueOf(k), ' ' + k]) {
+        for (int k = 0; k < n; k++) {
+            String l = letter(k)
+            for (String w : [l, ' ' + l]) {
                 def tokens = encode.apply(w)
                 if (!tokens) continue
                 int id = tokens[0]
-                if (decode.apply(id)?.trim() != String.valueOf(k)) continue
-                if (ids.containsKey(id) && ids[id] != k - 1) throw new IllegalStateException("token $id starts options ${ids[id] + 1} and $k")
-                ids[id] = k - 1
+                if (decode.apply(id)?.trim() != l) continue
+                if (ids.containsKey(id) && ids[id] != k) throw new IllegalStateException("token $id starts options ${letter(ids[id])} and $l")
+                ids[id] = k
             }
-            if (!ids.values().contains(k - 1)) throw new IllegalStateException("no token for option $k")
+            if (!ids.values().contains(k)) throw new IllegalStateException("no token of its own for option $l")
         }
         ids
     }

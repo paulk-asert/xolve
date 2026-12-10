@@ -2101,10 +2101,15 @@ Query.parquet('reviews').filter('stars <= 3')
   chat models classify with no adapter change. It asks for a JSON array of labels, one per text, and
   asks each text on its own if the reply isn't exactly that. A reply that names no label, or more
   than one, is no answer; labels match case-insensitively, as whole words.
-* **jitLLM in-process** (`JitLlmJudge`): the labels are numbered options in the shared prefix, and
-  each text's probabilities are the softmax of the first answer token's logits for the numbers 1 to
-  n, so a real probability per label from one scored call per batch, and no text generated. Up to 9
-  labels (each number one token); more are refused with the reason.
+* **jitLLM in-process** (`JitLlmJudge`): the labels are lettered options, and each text's
+  probabilities are the softmax of the first answer token's logits for the letters A to Z, so a real
+  probability per label from one scored call per batch, and no text generated. Up to 26 labels; a
+  letter that isn't a token of its own is refused with the reason. Two things a real model showed
+  (the scripted tests couldn't): numbers don't work, since Mistral's tokenizer splits " 1" into a
+  bare space and the digit, so the first answer token is the space; and the options must be in the
+  user message, since Mistral's chat format has no system role, and options put there gave
+  near-random answers. Instructions, options and then the text are one user message, so the shared
+  prefix is still computed once per batch.
 * **`SemanticClassifyOperator`** labels each selected row with its most probable label, and NULL
   where the model gave no answer among the labels, or none as probable as `minProbability`: never a
   label the model didn't give. The optional `confidence` column holds that label's probability, as a
@@ -2115,7 +2120,24 @@ Query.parquet('reviews').filter('stars <= 3')
 `SemanticClassifyTest` checks the labels, the NULLs and the confidences against a keyword
 classifier, what reached the model (each distinct text once, after the cheap filter), the budget,
 the label checks, and `ChatJudge`'s parsing; `JitLlmJudgeTest` checks the option tokens, the
-softmax and the prompt against a scripted scorer. Not yet run against a real model.
+softmax and the prompt against a scripted scorer.
+
+With real models, 12 reviews against hand labels (delivery, taste, price, quality; one review fits
+two), `gradle :xolve-spring-ai:classifyDemo -Pargs="model=qwen3:8b"` and
+`gradle :xolve-jitllm:judgeDemo -Pargs="gguf=... classify"`:
+
+| path | model | agrees | 12 reviews |
+|---|---|---|---|
+| Spring AI chat, a generated JSON array (the model may think first) | qwen3:8b (Ollama) | 12 of 12 | 21.7 s |
+| jitLLM, the first answer token scored, one batch | Qwen3 8B | 9 of 12 | 5.4 s |
+| jitLLM, the same | Mistral 7B | 8 of 12 | 5.1 s |
+
+Scoring reads exactly what the model would answer first: asked the same lettered prompt through
+Ollama with thinking off, Qwen3 gives the same letters, misses included ("Smells odd and the colour
+is wrong" is delivery). What it adds is the probability: Mistral was 0.99 to 1.00 where right, and
+0.58 on "Arrived on time but the lid was cracked", which `minProbability` would leave NULL. A model
+that thinks before it answers does better on the hard cases, at four times the time and with no
+probability; scoring is the fast, calibrated path for many rows.
 
 ## 5zb. Built: expressions as Groovy closures (`xolve-groovy/`)
 
@@ -2390,8 +2412,8 @@ builds on.
     scoring models (float outputs), fit as a query step; `Tensor.of(FloatArray...)` upstream (§5c).
 22. **Semantic filters and LLM functions** (§5za has the filter and classification steps, their
    budget, Spring AI's and LangChain4j's models behind them, and jitLLM in-process on the GPU). Next:
-   * classification run against real models (jitLLM, Ollama through Spring AI), and a probability
-     column for the filter as classification has;
+   * a probability column for the filter, as classification has; label descriptions in the prompt
+     (a label's meaning, not just its word), which scored classification needs most;
    * parallel calls for the remote adapters;
    * `AI_FILTER`- and `AI_CLASSIFY`-style functions in Calcite and the Spark rule;
    * LLM functions that produce values, in order of how far their answers can be checked:

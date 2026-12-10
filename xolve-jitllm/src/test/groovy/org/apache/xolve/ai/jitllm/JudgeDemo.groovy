@@ -16,6 +16,7 @@ import java.nio.file.Path
  * service, no text generated. Any GGUF file will do, Ollama's blobs included:
  * gradle :xolve-jitllm:judgeDemo -PjvmFlags="-Duse.tornadovm=true -Dtornado.device.memory=12GB" \
  *        -Pargs="gguf=/path/to/model.gguf name=mistral:7b threshold=0.5"
+ * With {@code classify}, it classifies the reviews instead: a probability per label, then the query.
  */
 class JudgeDemo {
     static final List<List<Object>> REVIEWS = [
@@ -34,6 +35,40 @@ class JudgeDemo {
     ]
     static final String QUESTION = 'Is this review complaining about delivery or shipping (late, lost, or not arrived)?'
 
+    static final List<String> LABELS = ['delivery', 'taste', 'price', 'quality']
+    static final String TOPIC_QUESTION = 'What is this review mainly about?'
+    /** the hand labels, one per review; review 8 ("Fast delivery, lovely product!") fits two */
+    static final List<List<String>> TOPICS = [['delivery'], ['taste'], ['delivery'], ['taste'], ['delivery'], ['price'],
+                                              ['quality'], ['delivery'], ['delivery', 'quality'], ['quality'], ['delivery'], ['price']]
+
+    static void classify(JitLlmJudge judge) {
+        long t = System.nanoTime()
+        def ps = judge.classify(TOPIC_QUESTION, LABELS, REVIEWS.collect { (String) it[1] })
+        println "Probabilities for all ${REVIEWS.size()} reviews, one batch: ${String.format('%.0f', (System.nanoTime() - t) / 1e6)} ms"
+        println '  ' + LABELS.collect { String.format('%-8s', it) }.join(' ')
+        REVIEWS.eachWithIndex { r, int i -> println '  ' + ps[i].collect { String.format('%-8.3f', it) }.join(' ') + "  ${r[1]}" }
+
+        def path = Files.createTempDirectory('xolve-classify').resolve('reviews.parquet')
+        def type = MessageTypeParser.parseMessageType('message r { required int32 id; required int32 stars; required binary text (UTF8); }')
+        def f = new SimpleGroupFactory(type)
+        def w = ExampleParquetWriter.builder(new LocalOutputFile(path)).withConf(new PlainParquetConfiguration()).withType(type).build()
+        REVIEWS.eachWithIndex { r, int i -> w.write(f.newGroup().append('id', i).append('stars', (int) r[0]).append('text', (String) r[1])) }
+        w.close()
+        long start = System.nanoTime()
+        def result = Query.parquet(path)
+                .semanticClassify(column: 'text', output: 'topic', confidence: 'p', labels: LABELS, model: judge, batch: 16, TOPIC_QUESTION)
+                .execute(new CpuBackend())
+        println "\nThe query: ${String.format('%.0f', (System.nanoTime() - start) / 1e6)} ms"
+        int right = 0
+        result.rows.sort { it.id }.each { row ->
+            boolean ok = row.topic != null && row.topic.toString() in TOPICS[(int) row.id]
+            if (ok) right++
+            println String.format('  %-9s %.3f %s %s', row.topic ?: 'NULL', (row.p ?: 0f) as float, ok ? ' ' : 'x', row.text)
+        }
+        result.profile.each { println "  $it" }
+        println "Agrees with the hand labels on $right of ${result.rows.size()} reviews"
+    }
+
     static void main(String[] argv) {
         def opts = argv.collectEntries { String a -> def kv = a.split('=', 2); [kv[0], kv.length > 1 ? kv[1] : 'true'] }
         if (!opts.gguf) throw new IllegalArgumentException('give gguf=PATH')
@@ -44,6 +79,10 @@ class JudgeDemo {
         def judge = new JitLlmJudge(Path.of((String) opts.gguf), org.beehive.jitllm.api.ModelOptions.builder().contextLength(context).build(),
                 2000, (String) opts.name)
         println "Loaded ${judge.name} in ${String.format('%.1f', (System.nanoTime() - load) / 1e9)} s"
+        if (opts.classify) {
+            try { classify(judge) } finally { judge.close() }
+            return
+        }
         try {
             // the probabilities themselves, one scored batch
             long t = System.nanoTime()

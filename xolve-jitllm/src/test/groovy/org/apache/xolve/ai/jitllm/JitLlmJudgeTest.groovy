@@ -24,9 +24,9 @@ class JitLlmJudgeTest {
     // a tokenizer where " Yes" and " No" start with a bare space token, which says nothing
     static final Map<String, List<Integer>> ENCODE = [Yes: [10], yes: [11], ' Yes': [1, 10], ' yes': [1, 11], YES: [12],
                                                       No: [20], no: [21], ' No': [1, 20], ' no': [1, 21], NO: [22],
-                                                      '1': [31], ' 1': [1, 31], '2': [32], ' 2': [1, 32], '3': [33], ' 3': [41]]
+                                                      A: [31], ' A': [1, 31], B: [32], ' B': [1, 32], C: [33], ' C': [41]]
     static final Map<Integer, String> DECODE = [1: ' ', 10: 'Yes', 11: 'yes', 12: 'YES', 20: 'No', 21: 'no', 22: 'NO',
-                                                31: '1', 32: '2', 33: '3', 41: ' 3']
+                                                31: 'A', 32: 'B', 33: 'C', 41: ' C']
 
     /** high "Yes" logits for texts about delivery, and the calls it got */
     static class Scripted implements JitLlmJudge.Scorer {
@@ -55,16 +55,16 @@ class JitLlmJudgeTest {
         float[][] score(List<List<ChatMessage>> conversations, int[][] wanted) {
             calls << conversations
             conversations.collect { List<ChatMessage> c ->
-                boolean about = c[1].content()[0].toString() =~ /late|courier/
+                boolean about = c[0].content()[0].toString().split('Text: ')[-1] =~ /late|courier/
                 wanted[0].collect { int id -> id == 31 ? (about ? 5f : 0f) : id == 32 ? (about ? 0f : 3f) : 0f } as float[]
             } as float[][]
         }
     }
 
     @Test
-    void optionTokensAreTheNumbersFirstTokens() {
+    void optionTokensAreTheLettersFirstTokens() {
         def ids = JitLlmJudge.optionTokens(3, { String w -> ENCODE[w] } as Function<String, List<Integer>>, { Integer id -> DECODE[id] } as Function<Integer, String>)
-        assertEquals([31: 0, 32: 1, 33: 2, 41: 2], ids)                  // " 3" is a token of its own; " 1" starts with a bare space
+        assertEquals([31: 0, 32: 1, 33: 2, 41: 2], ids)                  // " C" is a token of its own; " A" starts with a bare space
     }
 
     @Test
@@ -72,14 +72,17 @@ class JitLlmJudgeTest {
         def s = new ScriptedOptions()
         def out = judge(s).classify('What is it about?', ['delivery', 'taste', 'price'], ['arrived late', 'too sweet'])
         assertEquals(1, s.calls.size())
-        String system = s.calls[0][0][0].content()[0].toString()
-        assertTrue(system.contains('1. delivery\n2. taste\n3. price'), system)
+        assertEquals(1, s.calls[0][0].size())                            // one user message: options, then the text
+        String user = s.calls[0][0][0].content()[0].toString()
+        assertTrue(user.contains('A. delivery\nB. taste\nC. price\nText: arrived late'), user)
         // softmax over the candidates [31, 32, 33, 41], summed per label
         double z1 = Math.exp(5) + 3, z2 = Math.exp(3) + 3
         def close = { List<Double> want, List<Double> got -> want.indices.each { assertEquals(want[it], got[it], 1e-12d) } }
         close([Math.exp(5) / z1, 1 / z1, 2 / z1], out[0])
         close([1 / z2, Math.exp(3) / z2, 2 / z2], out[1])
-        assertThrows(IllegalArgumentException) { judge(s).classify('q', (1..10).collect { "l$it".toString() }, ['x']) }
+        assertThrows(IllegalArgumentException) { judge(s).classify('q', (1..27).collect { "l$it".toString() }, ['x']) }
+        // a letter with no token of its own is refused, not guessed
+        assertThrows(IllegalStateException) { judge(s).classify('q', ['a', 'b', 'c', 'd'], ['x']) }
     }
 
     @Test

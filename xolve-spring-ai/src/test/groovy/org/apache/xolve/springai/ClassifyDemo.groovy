@@ -1,0 +1,58 @@
+package org.apache.xolve.springai
+
+import org.apache.parquet.conf.PlainParquetConfiguration
+import org.apache.parquet.example.data.simple.SimpleGroupFactory
+import org.apache.parquet.hadoop.example.ExampleParquetWriter
+import org.apache.parquet.io.LocalOutputFile
+import org.apache.parquet.schema.MessageTypeParser
+import org.apache.xolve.Query
+import org.apache.xolve.exec.CpuBackend
+import org.springframework.ai.ollama.OllamaChatModel
+import org.springframework.ai.ollama.api.OllamaApi
+import org.springframework.ai.ollama.api.OllamaChatOptions
+
+import java.nio.file.Files
+
+/**
+ * Semantic classification with a real model, through Spring AI's Ollama ChatModel (a local Ollama, no keys):
+ * gradle :xolve-spring-ai:classifyDemo -Pargs="model=qwen3:8b"
+ */
+class ClassifyDemo {
+    static final List<String> LABELS = ['delivery', 'taste', 'price', 'quality']
+    static final String QUESTION = 'What is this review mainly about?'
+    /** the hand labels, one per review of SemanticDemo.REVIEWS; review 8 ("Fast delivery, lovely product!") fits two */
+    static final List<List<String>> TOPICS = [['delivery'], ['taste'], ['delivery'], ['taste'], ['delivery'], ['price'],
+                                              ['quality'], ['delivery'], ['delivery', 'quality'], ['quality'], ['delivery'], ['price']]
+
+    static void main(String[] argv) {
+        def opts = argv.collectEntries { String a -> def kv = a.split('=', 2); [kv[0], kv.length > 1 ? kv[1] : 'true'] }
+        String model = opts.model ?: 'qwen3:8b'
+        def chat = OllamaChatModel.builder().ollamaApi(OllamaApi.builder().baseUrl(opts.url ?: 'http://localhost:11434').build())
+                .options(OllamaChatOptions.builder().model(model).temperature(0.0d).build()).build()
+        def path = Files.createTempDirectory('xolve-classify').resolve('reviews.parquet')
+        def type = MessageTypeParser.parseMessageType('message r { required int32 id; required int32 stars; required binary text (UTF8); }')
+        def f = new SimpleGroupFactory(type)
+        def w = ExampleParquetWriter.builder(new LocalOutputFile(path)).withConf(new PlainParquetConfiguration()).withType(type).build()
+        SemanticDemo.REVIEWS.eachWithIndex { r, int i -> w.write(f.newGroup().append('id', i).append('stars', (int) r[0]).append('text', (String) r[1])) }
+        w.close()
+
+        def classifier = new SpringAiSemanticModel(chat, model)
+        long start = System.nanoTime()
+        def result = Query.parquet(path)
+                .semanticClassify(column: 'text', output: 'topic', labels: LABELS, model: classifier, batch: 12, QUESTION)
+                .execute(new CpuBackend())
+        double ms = (System.nanoTime() - start) / 1e6
+        println "Model: $model (Ollama, through Spring AI), ${String.format('%.0f', ms)} ms"
+        int right = 0
+        result.rows.sort { it.id }.each { row ->
+            def want = TOPICS[(int) row.id]
+            boolean ok = row.topic != null && row.topic.toString() in want
+            if (ok) right++
+            println String.format('  %-9s %s %s', row.topic ?: 'NULL', ok ? ' ' : 'x', row.text)
+        }
+        println 'Profile:'
+        result.profile.each { println "  $it" }
+        println "Agrees with the hand labels on $right of ${result.rows.size()} reviews"
+        println "By topic: ${result.rows.countBy { it.topic?.toString() }}"
+    }
+}

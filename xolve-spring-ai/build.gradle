@@ -59,3 +59,13 @@ tasks.register('semanticDemo', JavaExec) {
     jvmArgs jvmFlags
     args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
 }
+
+tasks.register('classifyDemo', JavaExec) {
+    group = 'application'
+    description = 'Runs a semantic classification through Spring AI and a local Ollama model'
+    mainClass = 'org.apache.xolve.springai.ClassifyDemo'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}

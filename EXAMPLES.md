@@ -328,8 +328,10 @@ Query.parquet('reviews').filter('stars <= 3')
      .aggregate(['topic'], count())
 ```
 
-A label the model didn't give is NULL, never guessed. Chat models through Spring AI and LangChain4j
-classify as they judge; jitLLM reads a probability per label from one scored call per batch.
+A label the model didn't give is NULL, never guessed. On 12 hand-labelled reviews, `qwen3:8b`
+through Spring AI agreed on all 12 (21.7 s); in-process through jitLLM, scoring the first answer
+token, Qwen3 8B agreed on 9 and Mistral 7B on 8, in about 5 s, with a probability per label that
+marks the unsure ones.
 [§5za](DESIGN.md#5za-built-semantic-filters-a-models-yesno-per-row)
 
 ## 4. Your data, where it lives
