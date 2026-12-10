@@ -74,6 +74,19 @@ use the same IR shape behind a Gluten-style `ColumnarRule`.
     That is the design Xolve's executor should grow into: fuse a whole pipeline, not one operator;
   * its Vector API CPU backend is prior art for the open question of Xolve's CPU performance.
 
+### Iceberg v4 column updates
+
+The [proposal](https://github.com/apache/iceberg/issues/15146) (open; design doc linked there) and
+Lisa N. Cao's [walk-through](https://blog.dataengineerthings.org/apache-iceberg-v4-column-updates-are-about-to-change-feature-engineering-9551b3acd62c)
+of the v4 draft: a column file holds one or more whole fields for every row of a base file and is
+listed on the base file's manifest entry. A one-column backfill of a 300.9 MB, 200-column file
+writes about 1.6 MB instead of 301.1 MB. Readers substitute the column file's array for the base
+file's ("reference substitution"), slice batches where row groups differ, and apply the deletion
+vector after stitching. The every-row layout, rather than sparse changed-rows files, was chosen
+because contiguous Arrow arrays (arrow-rs, PyArrow, arrow-go) can't redirect per row, which is
+Xolve's case too. It is a write-side saving; reads cost a little more until compaction. DESIGN.md
+roadmap item 11 has what Xolve would need.
+
 ## Alternatives not taken
 
 * *[§5g](DESIGN.md#5g-built-xolve-as-an-apache-wayang-platform-xolve-wayang).* Wayang's SQL API

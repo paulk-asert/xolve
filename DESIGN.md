@@ -2198,7 +2198,19 @@ builds on.
    device-scan hook (§5b).
 10. **Object stores:** measuring against a real store, fetching column chunks in parallel (§5p),
    and ORC over OpenDAL paths (§5q).
-11. **Iceberg:** row-level deletes and field-id reads (§5m).
+11. **Iceberg, toward v4 column updates** (§5m), in this order:
+    1. reading columns by field id (schema evolution, and needed for column files);
+    2. v3 deletion vectors, applied as a kernel mask: a bitmap of positions, like the mask Xolve's
+       filters already write. This also lifts the refusal of most deleted rows, since a v4 column
+       update folds earlier deletes, equality deletes included, into the file's deletion vector;
+    3. reading v4 column files. A column file holds every row of its base file, in order, so
+       stitching is substituting the column's buffer, with no copy where row groups line up and
+       batches cut at both files' boundaries where they don't. Row-group pruning (§5w) must use
+       the column file's statistics for an updated field, never the base file's, which are stale;
+    4. writing column files: a score or embedding computed in the fused kernel, written as one
+       column file per base file (every row, in base-file order, nulls at deleted positions, and
+       `_last_updated_sequence_number` for row lineage), once Iceberg's writer API for them lands.
+    Format v4 isn't adopted yet; until each step lands, Xolve refuses such tables with the reason.
 12. **Spark:** partial aggregation inside the stage, so only a few rows cross Spark's row boundary
     (§5f), and a TornadoVM header-less wrap (upstream) for Arrow inputs Xolve didn't allocate.
 13. **Flink:** a columnar output from the accelerator operator, and CASE in the fork's IR (§5b).
