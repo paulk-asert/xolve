@@ -481,7 +481,7 @@ as Gluten does: partial aggregation inside the stage, so a few rows cross the bo
 than 9M.
 
 **Done since, on the host (§5zg).** The partial aggregate is now done inside Xolve's node, in
-double on the host, to Spark's bits; both aggregate queries there beat Spark alone, by 1.7×. Why it
+double on the host, to Spark's bits; both aggregate queries there beat Spark alone, by 2.1× and 1.6×. Why it
 couldn't use the device's fused aggregate: that (§5d) accumulates each batch's partials in float
 on the device, since Metal has no fp64. Spark's SUM of a FLOAT column is a DOUBLE sum, so
 replacing Spark's partial aggregate would change results in the low bits. That waits for a
@@ -2443,7 +2443,14 @@ with no compaction and no output batches:
 * the filter's selection a byte of its bitmap at a time;
 * values from the Arrow buffers on raw memory, each used column staged once per batch;
 * group ids from open-addressing tables, with no boxing (a string key of up to 8 bytes is hashed
-  and compared as one word).
+  and compared as one word);
+* as the scan, a string key's groups by code rather than by its bytes. Parquet writers
+  dictionary-encode low-cardinality strings, so each row of a column chunk is already an id into the
+  chunk's dictionary. Xolve's scan maps each chunk's dictionary to scan-wide codes once
+  (`StringCodes`: work per dictionary entry, not per row) and hands each batch's codes over with
+  its strings. A page written without the dictionary (after it overflows) is coded a row at a
+  time. Finding a row's group is then an array lookup. This is what Velox's dictionary vectors and
+  cuDF's dictionary columns do.
 
 **Spark's results to the bit.** Each buffer is what Spark's own update expressions compute:
 * SUM of FLOAT or DOUBLE is `coalesce(sum, 0.0) + CAST(x AS DOUBLE)`, NULL until a value arrives;
@@ -2476,18 +2483,28 @@ files as Spark does is roadmap item 13.
 
 | query | Spark alone | Xolve over Spark's scan | Xolve as the scan |
 |---|---|---|---|
-| float polynomial summed per category (Metal GPU) | 251 ms | 225 ms | **144 ms (1.7×)** |
-| double haversine averaged per region (Xolve CPU) | 184 ms | **110 ms (1.7×)** | 120 ms |
+| float polynomial summed per category (Metal GPU) | 282 ms | 226 ms | **132 ms (2.1×)** |
+| double haversine averaged per region (Xolve CPU) | 186 ms | **119 ms (1.6×)** | **119 ms (1.6×)** |
+
+(Best of 10.) For the first, the string key's codes took the aggregate from about 110 ms to about
+40 ms, summed over the two tasks.
 
 Before this, the GPU query took 369 ms as the scan, against Spark alone's 279 ms (that run). Of that
 time, Xolve's scan took 128 ms and its kernels 88 ms (summed over the two tasks); building the
 filtered output took 101 ms, and then 9.2M rows went through Spark's partial aggregate. The partial
-aggregate in Xolve now takes about 110 ms over the same rows.
+aggregate in Xolve now takes about 40 ms over the same rows, so the scan (about 120 ms) is the
+largest part left. The scan still decodes the key's strings, though the aggregate reads only their
+codes; skipping them is next.
 
 **Where it runs.** The partial aggregate is on the host, in double, whichever backend ran the
-kernel; that's what makes it exact on Metal, which has no fp64. Next:
-* the aggregate on the device, where the device has fp64 (an Intel GPU first, then NVIDIA);
-* GPU hash aggregation for keys without a small range (roadmap item 1).
+kernel; that's what makes it exact on Metal, which has no fp64. A device-side aggregate can't give
+Spark's DOUBLE sums to the bit even with fp64: a parallel reduction adds in another order. COUNT,
+MIN, MAX and integer sums don't depend on the order, so those would stay exact, and DOUBLE sums would
+need opting in. Next:
+* skipping the key's strings in the scan when only their codes are read;
+* the aggregate on the device over the codes (small-range INT keys, which §5d's fused aggregate
+  already handles), on an Intel GPU and then NVIDIA;
+* GPU hash aggregation for keys without a dictionary (roadmap item 1).
 
 ## 6. Orchestration (the Hamilton / Airflow question)
 

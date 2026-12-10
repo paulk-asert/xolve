@@ -29,7 +29,7 @@ expressions and lands in the one fused kernel; one it can't goes back to its eng
   GPU took 57 ms against DataFusion's own 104 ms, 1.8× faster ([§5n](DESIGN.md#5n-built-apache-datafusion-java-as-a-peer-engine-xolve-datafusion)).
 - **Under the engines you already use:** Spark, with projections, filters and broadcast hash joins
   ([§5e](DESIGN.md#5e-built-xolve-under-spark-sql-xolve-spark)), and partial aggregates done inside Xolve's node to Spark's
-  bits, a GROUP BY 1.7× faster than Spark alone ([§5zg](DESIGN.md#5zg-built-sparks-partial-aggregate-inside-xolves-node)); Flink, Beam, Wayang, Calcite SQL and DataFusion; Sedona; and Spring AI and
+  bits, a GROUP BY up to 2.1× faster than Spark alone ([§5zg](DESIGN.md#5zg-built-sparks-partial-aggregate-inside-xolves-node)); Flink, Beam, Wayang, Calcite SQL and DataFusion; Sedona; and Spring AI and
   LangChain4j. Every integration is tested against the engine's own answers.
 - **Queries in Groovy, as strings or closures:** `filter('price > 20')` or `filter { price > 20 }`;
   a compile-time transform keeps a closure's source, so both give the same plan, and a closure

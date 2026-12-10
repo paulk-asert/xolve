@@ -105,6 +105,10 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
     }
 
     private ColumnVector[] stepIn
+    /** as the scan: the scan's batch behind the current step */
+    private DeviceBatch stepScan
+    /** as the scan: string columns the scan also codes (for a partial aggregate's key) */
+    private final Set<String> codedColumns = [] as Set
     private DeviceBatch stepOut
     private int stepN
 
@@ -123,6 +127,14 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
      */
     Iterator<org.apache.spark.sql.catalyst.InternalRow> aggregate(SparkPartialAgg spec) {
         def state = spec.newState()
+        // as the scan, a single string key passed through from the files: the scan gives its rows
+        // scan-wide codes (StringCodes), and the groups are found by code rather than by hashing bytes
+        String coded = null
+        if (files != null && spec.keys.length == 1 && spec.keyTypes[0] instanceof StringType) {
+            int p = t.passthrough[spec.keys[0]]
+            if (p >= 0) coded = scanColumns[p]
+        }
+        if (coded != null && scan == null) codedColumns << coded
         int arity = t.passthrough.size()
         ColumnVector[] cols = new ColumnVector[arity]
         FieldVector[] arrow = new FieldVector[arity]
@@ -140,7 +152,7 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
                 arrow[j] = p >= 0 ? (inArrow != null ? inArrow[p] : null) : stepOut.vector("o$j".toString())
                 cols[j] = p >= 0 ? stepIn[p] : new Borrowed(arrow[j])
             }
-            state.add(cols, arrow, sel, k)
+            state.add(cols, arrow, coded == null ? null : stepScan.stringCodes[coded], sel, k)
             outputNanos.addAndGet(System.nanoTime() - start)
             rowsOut.addAndGet(k)
         }
@@ -180,6 +192,7 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
             if (scanned !== boundScan) { bindScan(scanned); boundScan = scanned }
             inArrow = scanColumns.collect { String c -> scanned.vector(c) } as FieldVector[]
             in = inArrow.collect { FieldVector v -> (ColumnVector) new Borrowed(v) } as ColumnVector[]
+            stepScan = scanned
             scanned = null
         }
         source.armed = true
@@ -197,6 +210,7 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
     private void openScan() {
         allocator = new RootAllocator()
         scan = new ParquetScan(files, scanColumns, allocator, scanBatchSize)
+        scan.codedColumns = codedColumns
     }
 
     /** the kernel reads the scan's own buffers, under the translator's column names */

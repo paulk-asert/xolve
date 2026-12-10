@@ -28,6 +28,7 @@ import org.apache.spark.sql.types.StringType
 import org.apache.spark.sql.types.StructType
 import org.apache.spark.sql.vectorized.ColumnVector
 import org.apache.spark.unsafe.types.UTF8String
+import org.apache.xolve.io.StringCodes
 import org.apache.arrow.vector.BigIntVector
 import org.apache.arrow.vector.FieldVector
 import org.apache.arrow.vector.Float4Vector
@@ -228,9 +229,13 @@ class SparkPartialAgg implements Serializable {
          * position; {@code arrow} has the Arrow vector behind each where there is one (read on raw memory),
          * null where only Spark's vector is (read through it).
          */
-        void add(ColumnVector[] cols, FieldVector[] arrow, int[] sel, int n) {
+        void add(ColumnVector[] cols, FieldVector[] arrow, StringCodes codes, int[] sel, int n) {
             if (gid.length < n) { gid = new int[n]; dv = new double[n]; lv = new long[n]; nv = new boolean[n] }
-            groupIds(cols, arrow, sel, n)
+            if (codes != null) codedGroupIds(codes, sel, n)
+            else {
+                if (byCode) throw new IllegalStateException('a batch without codes after batches with them')
+                groupIds(cols, arrow, sel, n)
+            }
             int staged = -1
             for (int a = 0; a < spec.aggs.size(); a++) {
                 Agg agg = spec.aggs[a]
@@ -350,6 +355,28 @@ class SparkPartialAgg implements Serializable {
                             if (!has[g] || (max ? v > l[g] : v < l[g])) { l[g] = v; has[g] = true }
                         }
                     }
+            }
+        }
+
+        // ---- group ids from the scan's codes: an array lookup per row ----
+        private boolean byCode
+        private int[] codeToGroup = new int[0]
+
+        private void codedGroupIds(StringCodes codes, int[] sel, int n) {
+            if (!byCode && size > (spec.keys.length == 0 ? 1 : 0)) throw new IllegalStateException('codes after batches without them')
+            byCode = true
+            if (codeToGroup.length < codes.size()) {
+                int old = codeToGroup.length
+                codeToGroup = Arrays.copyOf(codeToGroup, Math.max(codes.size(), old * 2))
+                Arrays.fill(codeToGroup, old, codeToGroup.length, -1)
+            }
+            int[] c = codes.codes, map = codeToGroup, gid = this.gid
+            for (int i = 0; i < n; i++) {
+                int code = c[sel == null ? i : sel[i]]
+                if (code < 0) { gid[i] = nullGroupId(); continue }
+                int g = map[code]
+                if (g < 0) { g = newGroup(UTF8String.fromBytes(codes.values[code])); map[code] = g }
+                gid[i] = g
             }
         }
 

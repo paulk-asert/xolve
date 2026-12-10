@@ -61,6 +61,8 @@ final class ColumnChunkDecoder {
 
     private int[] defBuf = new int[0]
     private int[] idBuf = new int[0]
+    /** this chunk's dictionary id -> the scan-wide code (StringCodes), made on first use */
+    private int[] remap
 
     /** flat column, encodings this decoder handles, and a type it can write */
     static boolean canDecode(ColumnDescriptor d, ColumnChunkMetaData meta) {
@@ -153,8 +155,13 @@ final class ColumnChunkDecoder {
         }
     }
 
-    /** decodes the next {@code count} strings into rows [offset, offset+count) */
-    void read(VarCharVector v, int offset, int count) {
+    /**
+     * decodes the next {@code count} strings into rows [offset, offset+count), and with {@code sc}
+     * their scan-wide codes (-1 for NULL) into the same rows of {@code sc.codes}
+     */
+    void read(VarCharVector v, int offset, int count, StringCodes sc = null) {
+        if (sc != null && remap == null && dictBinary != null) remap = sc.remap(dictBinary)
+        int[] codes = sc?.codes
         while (count > 0) {
             if (pageLeft == 0) nextPage()
             int take = Math.min(count, pageLeft)
@@ -165,13 +172,20 @@ final class ColumnChunkDecoder {
             }
             int k = 0
             for (int i = 0; i < take; i++) {
-                if (valid != take && defBuf[i] != maxDef) { v.setNull(offset + i); continue }
+                if (valid != take && defBuf[i] != maxDef) {
+                    v.setNull(offset + i)
+                    if (codes != null) codes[offset + i] = -1
+                    continue
+                }
                 if (ids != null) {
-                    byte[] b = dictBinary[idBuf[k++]]
+                    int id = idBuf[k++]
+                    byte[] b = dictBinary[id]
                     v.setSafe(offset + i, b, 0, b.length)
+                    if (codes != null) codes[offset + i] = remap[id]
                 } else {
                     int len = data.getInt(dataPos)
                     v.setSafe(offset + i, data, dataPos + 4, len)
+                    if (codes != null) codes[offset + i] = sc.code(data, dataPos + 4, len)
                     dataPos += 4 + len
                 }
             }

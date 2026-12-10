@@ -29,6 +29,8 @@ class DeviceBatch implements AutoCloseable {
     int rowCount
     /** selected rows, or null when every row is selected */
     Bitmap selection
+    /** string columns a scan also gave scan-wide codes for (see StringCodes), by name */
+    final Map<String, org.apache.xolve.io.StringCodes> stringCodes = [:]
 
     DeviceBatch(int capacity) {
         this.capacity = capacity

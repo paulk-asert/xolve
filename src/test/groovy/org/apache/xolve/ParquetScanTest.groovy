@@ -67,6 +67,46 @@ class ParquetScanTest {
         }
     }
 
+    /**
+     * Scan-wide string codes (StringCodes) over the same files: dictionary pages, plain pages after a
+     * dictionary overflows, and plain-only files, by the page decoder and by ColumnReader. Each row's
+     * code is -1 exactly when it is NULL, else names its own string, one code per distinct string.
+     */
+    @Test
+    void stringCodesNameEachRowsString() {
+        [[name: 'v1-dict', version: ParquetProperties.WriterVersion.PARQUET_1_0, dict: true, codec: CompressionCodecName.UNCOMPRESSED],
+         [name: 'v2-plain', version: ParquetProperties.WriterVersion.PARQUET_2_0, dict: false, codec: CompressionCodecName.UNCOMPRESSED]].each { v ->
+            Path file = write(tmp.resolve("codes-${v.name}.parquet"), 30_000, v)
+            [true, false].each { boolean fast ->
+                new RootAllocator().withCloseable { alloc ->
+                    def scan = new ParquetScan([file], ['id', 's'], alloc, 4096)
+                    scan.fastDecoder = fast
+                    scan.codedColumns = ['s'] as Set
+                    Map<String, Integer> codeOf = [:]
+                    int rows = 0
+                    try {
+                        def b
+                        while ((b = scan.next()) != null) {
+                            def sv = (VarCharVector) b.vector('s')
+                            def sc = b.stringCodes['s']
+                            for (int r = 0; r < b.rowCount; r++, rows++) {
+                                int code = sc.codes[r]
+                                if (sv.isNull(r)) { assert code == -1, "${v.name} fast=$fast row $rows"; continue }
+                                String str = new String(sv.get(r), 'UTF-8')
+                                assert new String(sc.values[code], 'UTF-8') == str, "${v.name} fast=$fast row $rows"
+                                assert codeOf.computeIfAbsent(str) { code } == code
+                            }
+                        }
+                    } finally {
+                        scan.close()
+                    }
+                    assert rows == 30_000
+                    assert codeOf.values().toSet().size() == codeOf.size()   // one code per distinct string
+                }
+            }
+        }
+    }
+
     static Path write(Path file, int rows, Map v) {
         def random = new Random(7)
         def factory = new SimpleGroupFactory(SCHEMA)

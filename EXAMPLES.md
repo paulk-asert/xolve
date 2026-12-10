@@ -164,8 +164,9 @@ Spark's whole-stage code generation is hard to beat (220 ms against Xolve's 300 
 because the boundary back to Spark's rows costs as much as Xolve's work.
 Under a GROUP BY that boundary goes: Spark's partial aggregate is done inside Xolve's node
 (`XolvePartialAggExec`), so one row per group crosses into Spark. Its sums are Spark's to the bit,
-and the two aggregate queries run 1.7× faster than Spark alone (144 ms against 251 ms on the GPU,
-110 ms against 184 ms on the CPU).
+and the two aggregate queries run 2.1× and 1.6× faster than Spark alone (132 ms against 282 ms on
+the GPU, 119 ms against 186 ms on the CPU). As the scan, a string key's groups come from Parquet's
+dictionary ids, so finding a row's group is an array lookup.
 Spark's broadcast hash joins are handed over too (`XolveJoinExec`). That covers inner, outer, semi
 and anti joins, with INT, BIGINT, string and composite keys, and with AQE on or off, and the rows
 are identical to Spark's.

@@ -72,6 +72,12 @@ class ParquetScan implements Scan, FilterableScan {
     /** settable before the first batch; defaults from the system properties */
     boolean fastDecoder = FAST_DECODER, prefetch = PREFETCH, parallel = PARALLEL
 
+    /**
+     * String columns to also give scan-wide codes for (StringCodes, in the batch's
+     * {@code stringCodes}): what a group-by on them uses. Settable before the first batch.
+     */
+    Set<String> codedColumns = [] as Set
+
     private DeviceBatch batch
     // read by the I/O thread only (or by next() when not prefetching)
     private int fileIndex = -1
@@ -236,6 +242,10 @@ class ParquetScan implements Scan, FilterableScan {
                     }
                 }
             }
+            if (batch.stringCodes.isEmpty()) codedColumns.each { String c ->
+                if (!(fields[c]?.type instanceof ArrowType.Utf8)) throw new IllegalArgumentException("$c is not a string column")
+                batch.stringCodes[c] = new org.apache.xolve.io.StringCodes(c, batchSize)
+            }
             batch.columnNames.each { String c -> if (!batch.device(c) && batch.vector(c) instanceof VarCharVector) ((VarCharVector) batch.vector(c)).reset() }
             int n = 0
             while (n < batchSize) {
@@ -326,7 +336,7 @@ class ParquetScan implements Scan, FilterableScan {
         DeviceColumn dc = batch.device(c)
         ColumnChunkDecoder fast = decoders[c]
         if (fast != null) {
-            if (dc != null) fast.read(dc, offset, count) else fast.read((VarCharVector) batch.vector(c), offset, count)
+            if (dc != null) fast.read(dc, offset, count) else fast.read((VarCharVector) batch.vector(c), offset, count, batch.stringCodes[c])
             return
         }
         ColumnReader r = readers[c]
@@ -359,8 +369,16 @@ class ParquetScan implements Scan, FilterableScan {
             }
         } else {
             def v = (VarCharVector) batch.vector(c)
+            def sc = batch.stringCodes[c]
             for (int i = offset; i < offset + count; i++) {
-                if (r.currentDefinitionLevel == maxDef) v.setSafe(i, r.binary.bytes) else v.setNull(i)
+                if (r.currentDefinitionLevel == maxDef) {
+                    byte[] b = r.binary.bytes
+                    v.setSafe(i, b)
+                    if (sc != null) sc.codes[i] = sc.code(b)
+                } else {
+                    v.setNull(i)
+                    if (sc != null) sc.codes[i] = -1
+                }
                 r.consume()
             }
         }
