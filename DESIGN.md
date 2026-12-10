@@ -2330,6 +2330,38 @@ executable is 56 MB and builds in about 40 s. 1M rows, 4 files, one process:
 
 Before the cast fix (§4) the native scan took 2.6 s.
 
+## 5ze. Built: approximate aggregates with Apache DataSketches
+
+```groovy
+Query.parquet('events').aggregate(['region'], approxCountDistinct('user'), approxQuantile('amount', 0.5),
+                                              approxQuantile('amount', 0.99, 'p99'), hllSketch('user'))
+```
+
+Approximation only when asked for by name: `approxCountDistinct` (HLL, BIGINT; about 1.6% relative
+error at Spark's default `lgK` of 12), `approxQuantile` (KLL with k = 200, DOUBLE; about 1.65% rank
+error) and `hllSketch` (the HLL sketch itself, binary, in the updatable form Spark's
+`hll_sketch_agg` returns). Exact aggregates are never swapped for these. datasketches-java 6.2.0,
+the version Spark 4.3 pins, so modules that share a class path with Spark agree.
+
+* **In `HashAggregate`, never fused:** each group keeps a sketch (HLL_8, Spark's type) beside its
+  sums and counts, in typed arrays, so the per-row loops have no cast (§4). The planner plans a
+  query with a sketch aggregate unfused, on the host.
+* **Values go in as Spark feeds them:** INT and BIGINT as longs, strings as their UTF-8 bytes with
+  empty strings skipped. FLOAT and DOUBLE go in as doubles, which Spark's sketch functions don't
+  take. NULLs are skipped; a group with no values estimates 0 distinct and a NULL quantile.
+* **Interoperable, tested:** over the same Parquet, written by Spark in 3 partitions, Xolve's
+  sketches have exactly the registers of Spark's `hll_sketch_agg` for INT, BIGINT and string
+  columns in every group: their composite estimates are equal alone and in a union either way
+  round. Spark's `hll_sketch_estimate` reads Xolve's bytes and returns Xolve's estimates. Plain
+  estimates can differ slightly: one sketch built in a single pass uses HLL's order-dependent HIP
+  estimator, while Spark merges its partitions' sketches, which can't. Both are within the error.
+  Druid and Pinot use the same library and format, untested here.
+
+`SketchAggTest` checks each estimate against a sketch built directly over the same values (equal),
+and against the exact answers (within 3%), quantile ranks, serialising and merging, the empty and
+NULL cases, and that sketches stay unfused; `SparkSketchTest` (xolve-spark) checks the registers
+against Spark's.
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -2369,7 +2401,7 @@ Before the cast fix (§4) the native scan took 2.6 s.
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zd; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5ze; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -2489,14 +2521,14 @@ builds on.
     in an image at the JVM's speed (§5zd); what's left is the kernels.
 
 **Analytics, continued**
-31. **Approximate aggregates with Apache DataSketches** (datasketches-java): distinct counts (HLL,
-    theta), quantiles (KLL) and frequent items, asked for by name (`approxCountDistinct`,
-    `approxQuantile`), never swapped in for an exact aggregate, with the sketches' error bounds as
-    columns if wanted. Sketches merge like Xolve's partial aggregates (per batch, file and
-    partition, §5i, §5n), and serialise in a format Spark (`hll_sketch_agg`, `kll_sketch_agg` in
-    Spark 4.3, on datasketches-java 6.2.0), Druid, Pinot and Hive read, so the Spark rule could take
-    over Spark's sketch aggregates with identical answers (its older `approx_count_distinct` is HLL++,
-    a different algorithm, and stays refused). On the host first, updating sketches over each batch's
-    columns; a GPU HLL update (a hash and a register max) later, which must match DataSketches' hash
-    and register layout bit for bit. In the Spark module, Spark's pinned version; that the formats
-    agree across versions is to be tested, not assumed.
+31. **More from Apache DataSketches** (§5ze has HLL distinct counts, KLL quantiles and Spark-readable
+    HLL sketches, on the host). Next:
+    * the Spark rule taking over Spark's sketch aggregates (`hll_sketch_agg`, `kll_sketch_agg`),
+      whose registers Xolve's already match (its older `approx_count_distinct` is HLL++, a different
+      algorithm, and stays refused); `APPROX_COUNT_DISTINCT` and `APPROX_PERCENTILE` in Xolve SQL;
+    * merging partial sketches across partitions (§5i, §5n), the sketches' error bounds as columns,
+      theta sketches (set operations) and frequent items;
+    * a GPU HLL update (a hash and a register max) whose registers match DataSketches' bit for bit,
+      checked as `SparkSketchTest` checks Spark's; then a three-way comparison of update throughput:
+      datasketches-java on the host, datasketches-rust (whose binary format is to be checked against
+      Java's) and the GPU kernel, with identical registers as the gate before any timing.

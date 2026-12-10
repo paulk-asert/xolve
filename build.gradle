@@ -30,6 +30,9 @@ java {
 dependencies {
     implementation "org.apache.groovy:groovy:$groovyVersion"
     implementation "org.apache.groovy:groovy-json:$groovyVersion"   // FraudModel weights
+    // approximate aggregates (HLL distinct counts, KLL quantiles): the version Spark 4.3 pins, so
+    // modules that share a class path with Spark agree
+    implementation 'org.apache.datasketches:datasketches-java:6.2.0'
     implementation project(':gpukernel')
 
     // memory spine and storage format

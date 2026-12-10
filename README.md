@@ -55,7 +55,9 @@ expressions and lands in the one fused kernel; one it can't goes back to its eng
   0.21 s for the whole process; kernels built into the image are next
   ([§5zd](DESIGN.md#5zd-built-start-up-with-a-leyden-aot-cache-and-an-on-disk-kernel-cache)).
 - **Honest by construction:** what Xolve can't compute exactly as the engine would is refused with
-  the reason, never approximated, and every query runs within a memory budget
+  the reason, never approximated. Approximation happens only when asked for by name: DataSketches
+  distinct counts and quantiles, whose HLL sketches have exactly Spark's registers
+  ([§5ze](DESIGN.md#5ze-built-approximate-aggregates-with-apache-datasketches)). Every query runs within a memory budget
   ([§5x](DESIGN.md#5x-built-memory-budgets-per-query)).
 - **Plays with the tools around it:** Arrow Flight SQL with a Superset dashboard
   ([§5s](DESIGN.md#5s-built-arrow-flight-sql-and-an-apache-superset-dashboard-over-xolve)), Jupyter, Airflow and DolphinScheduler.

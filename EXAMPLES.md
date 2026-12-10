@@ -338,6 +338,19 @@ without), in 5.5 s, with a probability per label that marks the unsure ones; `qw
 Spring AI's chat model agreed on 12 either way, thinking first, in 22 to 56 s.
 [§5za](DESIGN.md#5za-built-semantic-filters-a-models-yesno-per-row)
 
+### Approximate aggregates, with Apache DataSketches
+
+```groovy
+Query.parquet('events')
+     .aggregate(['region'], approxCountDistinct('user'), approxQuantile('amount', 0.99, 'p99'), hllSketch('user'))
+```
+
+Asked for by name, never swapped in for an exact aggregate: HLL distinct counts (about 1.6% error),
+KLL quantiles (about 1.65% rank error), and the HLL sketch itself. Over the same Parquet, Xolve's
+sketches have exactly the registers of Spark's `hll_sketch_agg` (INT, BIGINT and string columns),
+and Spark's `hll_sketch_estimate` reads them.
+[§5ze](DESIGN.md#5ze-built-approximate-aggregates-with-apache-datasketches)
+
 ## 4. Your data, where it lives
 
 ### Apache Iceberg

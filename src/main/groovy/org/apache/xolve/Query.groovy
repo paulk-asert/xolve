@@ -373,6 +373,7 @@ class Query {
     /** the fused operator, or null if the kernel can't do it (DOUBLE values, a non-device column...) */
     private List fused(Scan scan, Expr filter, String key, int[] range, List<HashAggregate.Agg> aggs,
                        Map<String, Expr> projections, Backend backend, BufferAllocator allocator, int i) {
+        if (aggs.any { it.fn in HashAggregate.SKETCHES }) return null     // sketches live on the host
         List<Expr> values = aggs.collect { HashAggregate.Agg a ->
             a.column == null ? (Expr) null : projections != null && projections.containsKey(a.column) ? projections[a.column]
                     : (Expr) new org.apache.xolve.expr.Col(a.column)
