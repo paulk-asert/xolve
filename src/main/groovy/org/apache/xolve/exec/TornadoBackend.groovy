@@ -29,11 +29,20 @@ class TornadoBackend implements Backend {
      * device rounds +, -, *, / and sqrt as the JVM does. Off trades exactness for speed.
      */
     boolean strictFloatingPoint = !Boolean.getBoolean('xolve.fastMath')
+    /**
+     * Run kernels calling SIN, EXP, POW... (Functions.DRIFT_SENSITIVE) on the device, where their
+     * results may differ from java.lang.Math in the last bits. Off by default, so they run on the CPU
+     * backend, which calls java.lang.Math; a model's expressions (Exprs.model) are allowed either way.
+     * {@code -Dxolve.allowDrift=true}.
+     */
+    boolean allowDrift = Boolean.getBoolean('xolve.allowDrift')
 
     String getName() { 'tornado' }
 
     /** kernels (by class name) the device couldn't run: later binds go straight to the CPU */
     private static final Set<String> FAILED = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    /** kernels kept on the CPU for drift, each logged once */
+    private static final Set<String> DRIFTING = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private static volatile Boolean fp64
 
     /** whether the default device computes in double (Metal doesn't) */
@@ -75,6 +84,10 @@ class TornadoBackend implements Backend {
         }
         if (kernel.costPerRow < minCostForGpu) return onCpu(cpu, "cost ${kernel.costPerRow} < ${minCostForGpu}")
         if (FAILED.contains(kernel.className)) return onCpu(cpu, 'the device failed this kernel before')
+        if (kernel.drift && !allowDrift) {
+            if (DRIFTING.add(kernel.className)) System.err.println "[xolve] ${kernel.className}: calls ${kernel.drift.toUpperCase()}, whose device result may differ from java.lang.Math, using the CPU (-Dxolve.allowDrift=true allows it)"
+            return onCpu(cpu, "${kernel.drift.toUpperCase()} may drift on the device")
+        }
         if (kernel.usesDouble && !fp64Supported()) {
             if (FAILED.add(kernel.className)) System.err.println "[xolve] ${kernel.className}: computes in double and the device has no fp64, using the CPU"
             return onCpu(cpu, 'double, no fp64 on the device')

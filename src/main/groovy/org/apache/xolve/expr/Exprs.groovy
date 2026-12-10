@@ -26,6 +26,30 @@ class Exprs {
         new Case([Expr.lift(cond)], [Expr.lift(value)], null)
     }
 
+    /**
+     * Marks an expression as a model's (a trained network compiled into Xolve expressions): its
+     * functions may then drift on the device from java.lang.Math in their last bits by default, where
+     * other expressions keep such functions off the GPU unless {@code -Dxolve.allowDrift=true}.
+     * Marks in place; returns the expression.
+     */
+    static <T extends Expr> T model(T e) {
+        switch (e) {
+            case Call: def c = (Call) e; c.model = true; c.args.each { model(it) }; break
+            case Cast: model(((Cast) e).operand); break
+            case Arith: model(((Arith) e).left); model(((Arith) e).right); break
+            case Cmp: model(((Cmp) e).left); model(((Cmp) e).right); break
+            case Logic: model(((Logic) e).left); model(((Logic) e).right); break
+            case Not: model(((Not) e).operand); break
+            case IsNull: model(((IsNull) e).operand); break
+            case Case:
+                def c = (Case) e
+                (c.conditions + c.values).each { model(it) }
+                if (c.otherwise) model(c.otherwise)
+                break
+        }
+        e
+    }
+
     /** Parse Groovy-syntax expression text, e.g. {@code 'price > 10 && qty != null'} */
     static Expr expr(String text) { ExprParser.parse(text) }
 }

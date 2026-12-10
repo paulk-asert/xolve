@@ -16,7 +16,7 @@ class Rewrites {
             case Logic: def g = (Logic) e; return new Logic(g.op, substitute(g.left, columns), substitute(g.right, columns))
             case Not: return new Not(substitute(((Not) e).operand, columns))
             case IsNull: def n = (IsNull) e; return new IsNull(substitute(n.operand, columns), n.negated)
-            case Call: def c = (Call) e; return new Call(c.function, c.args.collect { substitute(it, columns) }, c.type)
+            case Call: def c = (Call) e; return new Call(c.function, c.args.collect { substitute(it, columns) }, c.type, c.model)
             case Case:
                 def c = (Case) e
                 return new Case(c.conditions.collect { substitute(it, columns) }, c.values.collect { substitute(it, columns) },

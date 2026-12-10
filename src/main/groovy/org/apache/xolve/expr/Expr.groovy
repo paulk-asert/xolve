@@ -161,6 +161,11 @@ class Call extends Expr {
     List<Expr> args
     /** the type it is computed in: 'float' or 'double'; null means double if any argument is, else float */
     String type
+    /**
+     * part of a model's expression (Exprs.model): a device result that drifts from java.lang.Math in
+     * its last bits is allowed for it by default, as a model's output is a score, not an exact value
+     */
+    boolean model
     boolean isPredicate() { false }
     void collectColumns(Set<String> into) { args*.collectColumns(into) }
     String toString() { "$function(${args.join(', ')})" }

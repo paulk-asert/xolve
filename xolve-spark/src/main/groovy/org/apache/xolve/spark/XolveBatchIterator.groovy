@@ -231,7 +231,8 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
     }
 
     private Backend backend() {
-        backendName == 'cpu' ? new CpuBackend() : new TornadoBackend(minCostForGpu: 0)
+        // the planner decided (XolvePlanning): the cost floor and drift (spark.xolve.allowDrift) are settled
+        backendName == 'cpu' ? new CpuBackend() : new TornadoBackend(minCostForGpu: 0, allowDrift: true)
     }
 
     private void open(int capacity) {

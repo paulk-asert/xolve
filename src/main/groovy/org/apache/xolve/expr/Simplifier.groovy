@@ -55,7 +55,7 @@ class Simplifier {
                     def folded = fold(c.function, args.collect { ((Lit) it).value.floatValue() })
                     if (folded != null) return new Lit(folded)
                 }
-                return new Call(c.function, args, c.type)
+                return new Call(c.function, args, c.type, c.model)
             case Case:
                 return caseWhen((Case) e)
             default:

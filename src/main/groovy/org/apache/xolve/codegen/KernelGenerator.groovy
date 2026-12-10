@@ -408,7 +408,10 @@ $hostPlan}
         kernel
     }
 
-    /** the first drift-sensitive function (Functions.DRIFT_SENSITIVE) an expression calls, or null */
+    /**
+     * the first drift-sensitive function (Functions.DRIFT_SENSITIVE) an expression calls, or null; a
+     * model's calls (Exprs.model) don't count: drift is allowed for them
+     */
     static String drift(Expr e) {
         switch (e) {
             case Cast: return drift(((Cast) e).operand)
@@ -419,7 +422,7 @@ $hostPlan}
             case IsNull: return drift(((IsNull) e).operand)
             case Call:
                 def c = (Call) e
-                return c.function in Functions.DRIFT_SENSITIVE ? c.function : c.args.findResult { Expr x -> drift(x) }
+                return c.function in Functions.DRIFT_SENSITIVE && !c.model ? c.function : c.args.findResult { Expr x -> drift(x) }
             case Case:
                 def c = (Case) e
                 return (c.conditions + c.values).findResult { Expr x -> drift(x) } ?: (c.otherwise ? drift(c.otherwise) : null)

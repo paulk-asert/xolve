@@ -148,15 +148,20 @@ Query.parquet('build/sales')
   different, up to 23 ulp), and in a *filter* that changes which rows a query returns.
   `Functions.DRIFT_SENSITIVE` lists them, and each generated kernel names the first it calls
   (`GeneratedKernel.drift`). The Flink and Spark translators keep a filter that uses one with the
-  engine, since it could select different rows. Under Spark, a projection that uses one stays
-  off the GPU too, so the results are Spark's exactly: it goes to Xolve's CPU backend, which calls
-  `java.lang.Math` as Spark does, or stays with Spark. `spark.xolve.allowDrift=true` accepts the
-  difference. Measured on an Intel GPU (OpenCL, fp64) before the rule: the double haversine query
+  engine, since it could select different rows. Any other kernel that calls one runs on the CPU
+  backend, which calls `java.lang.Math` as the engines do, so the results stay exact:
+  * **Elsewhere, opt in.** The core backend does this for every engine on the GPU (Calcite, Beam,
+    Wayang, DataFusion, Flink's accelerator, the Groovy DSL); `-Dxolve.allowDrift=true` lets them
+    drift. Under Spark the planner decides, and such a projection stays with Spark unless
+    `spark.xolve.allowDrift=true`.
+  * **Models, allowed by default.** A model's output is a score, not an exact value, so a model
+    compiled into Xolve expressions (`Exprs.model`, which `FraudModel.expr()` calls) keeps its EXP,
+    TANH, LN, SIN and COS on the GPU. Only Xolve's API knows an expression is a model's: the same
+    network sent to an engine as SQL text (`FraudModel.byRegionSql`) is ordinary SQL, so the Beam
+    fraud demo opts in (`-Dxolve.allowDrift=true` in `beamFraudDemo`). Measured on an Intel GPU (OpenCL, fp64) before the rule: the double haversine query
   ran on the GPU at about Spark's speed (395 ms against 416 ms, 10M rows), and its distances
   differed from Spark's in the last bit or two (118.43563429303603 against 118.43563429303606). The
-  comparison now reports such rows as "within N ulp" when drift is allowed. Making this every
-  engine's rule (Calcite, Beam, Wayang, the DSL; the fraud-scoring network calls `exp`) is roadmap
-  item 6.
+  comparison now reports such rows as "within N ulp" when drift is allowed.
 * **A cast in `@CompileStatic` code can be a lock.** A cast from an interface to a class
   (`(IntVector) v` for a `FieldVector v`) compiles to an `invokedynamic` cast (Groovy 4, 5 and 6
   alike), not a `checkcast`. When several classes pass one such site, it looks up Groovy's
@@ -2567,11 +2572,10 @@ builds on.
 4. **A Vector API CPU backend** for the generated kernels (jitNN's CPU backend is the model).
 5. **Types:** int64 and double on the device (with the fp64 check), dates, decimals on the CPU,
    and strings or dictionaries in kernels (including a string column's validity, §5h).
-6. **Drift-aware placement for every engine:** Spark keeps drift-sensitive functions off the GPU
-   unless `spark.xolve.allowDrift=true` (§4). The same rule in the core backend would cover
-   Calcite, Beam, Wayang, DataFusion and the Groovy DSL. One trade-off has to be settled first: the
-   fraud-scoring network (§5o) calls `exp`, so under the rule it would leave the GPU unless drift is
-   allowed. Also `EXPLAIN` with reasons.
+6. **Drift-aware placement** is built (§4): drift-sensitive functions stay off the GPU unless drift
+   is allowed, except in a model's expressions. Still to do: a way to mark a model that arrives as
+   SQL (a hint or a registered function, so the Beam demo needn't allow all drift), and `EXPLAIN`
+   with reasons.
 
 7. **Joins beyond the broadcast hash join** (§5u): Flink's lookup joins and DataFusion's hash joins
    handed over (Spark's `BroadcastHashJoinExec` and Calcite's joins are done, §5e, §5h); for Spark,

@@ -86,8 +86,9 @@ class FraudModel {
             for (int i = 0; i < f.size(); i++) h = new Arith('+', h, new Arith('*', lit(w1[j][i]), f[i]))
             z = new Arith('+', z, new Arith('*', lit(w2[j]), new Call('tanh', [h], 'float')))
         }
-        // sigmoid; the denominator is at least 1
-        new Arith('/', lit(1f), new Arith('+', lit(1f), new Call('exp', [(Expr) new Arith('-', lit(0f), z)], 'float')))
+        // sigmoid; the denominator is at least 1. A model's expression: its LN, SIN, COS, TANH and EXP
+        // may drift on the device in their last bits by default (Exprs.model)
+        Exprs.model(new Arith('/', lit(1f), new Arith('+', lit(1f), new Call('exp', [(Expr) new Arith('-', lit(0f), z)], 'float'))))
     }
 
     private static Expr lit(float v) { new Lit(v, 'float') }

@@ -76,6 +76,7 @@ tasks.register('beamFraudDemo', JavaExec) {
     mainClass = 'org.apache.xolve.beam.BeamFraudDemo'
     classpath = sourceSets.test.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
-    jvmArgs jvmFlags + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])
+    // the model arrives as SQL text (EXP, TANH, LN...), not marked as a model's: allow its drift on the GPU
+    jvmArgs jvmFlags + ['-Dxolve.allowDrift=true'] + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])
     args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
 }
