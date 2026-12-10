@@ -118,7 +118,7 @@ class JitLlmJudge implements SemanticModel, SemanticClassifier, AutoCloseable {
         logits.collect { float[] l -> probability(l, yes) }
     }
 
-    List<List<Double>> classify(String question, List<String> labels, List<String> texts) {
+    List<List<Double>> classify(String question, List<String> labels, List<String> descriptions, List<String> texts) {
         if (labels.size() > 26) throw new IllegalArgumentException("${name}: at most 26 labels (one letter each), not ${labels.size()}")
         Map<Integer, Integer> ids = optionTokens(labels.size(), encode, decode)
         int[] candidates = ids.keySet() as int[]
@@ -126,7 +126,7 @@ class JitLlmJudge implements SemanticModel, SemanticClassifier, AutoCloseable {
         // all in the user message, the text last: chat formats without a system role (Mistral's) don't
         // carry the options otherwise, and the instructions and options are still the shared prefix
         String prefix = "${CLASSIFY}\nQuestion: ${question}\nOptions:\n" +
-                labels.withIndex().collect { String l, int i -> "${letter(i)}. ${l}" }.join('\n') + '\nText: '
+                labels.indices.collect { int i -> "${letter(i)}. ${SemanticClassifier.option(labels, descriptions, i)}" }.join('\n') + '\nText: '
         List<List<ChatMessage>> conversations = new ArrayList<>(texts.size())
         for (String t : texts) {
             conversations << ([ChatMessage.of(ChatRole.USER, prefix + (t.length() > maxChars ? t.take(maxChars) : t))] as List<ChatMessage>)

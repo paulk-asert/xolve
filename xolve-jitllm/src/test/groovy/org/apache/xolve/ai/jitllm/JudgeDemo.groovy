@@ -16,7 +16,8 @@ import java.nio.file.Path
  * service, no text generated. Any GGUF file will do, Ollama's blobs included:
  * gradle :xolve-jitllm:judgeDemo -PjvmFlags="-Duse.tornadovm=true -Dtornado.device.memory=12GB" \
  *        -Pargs="gguf=/path/to/model.gguf name=mistral:7b threshold=0.5"
- * With {@code classify}, it classifies the reviews instead: a probability per label, then the query.
+ * With {@code classify}, it classifies the reviews instead: a probability per label, then the query
+ * ({@code describe} adds what each label means to the prompt).
  */
 class JudgeDemo {
     static final List<List<Object>> REVIEWS = [
@@ -41,9 +42,18 @@ class JudgeDemo {
     static final List<List<String>> TOPICS = [['delivery'], ['taste'], ['delivery'], ['taste'], ['delivery'], ['price'],
                                               ['quality'], ['delivery'], ['delivery', 'quality'], ['quality'], ['delivery'], ['price']]
 
-    static void classify(JitLlmJudge judge) {
+    /** what each label means, for the prompt (with {@code describe}) */
+    static final Map<String, String> DESCRIBED = [
+        delivery: 'getting the order: late, lost, sent to the wrong place, or not arrived',
+        taste   : 'the flavour',
+        price   : 'the cost, or value for money',
+        quality : 'the product itself: damaged, broken, faulty, or not as described']
+
+    static void classify(JitLlmJudge judge, boolean describe) {
+        List<String> descriptions = describe ? LABELS.collect { DESCRIBED[it] } : null
+        println describe ? 'With label descriptions' : 'Labels only'
         long t = System.nanoTime()
-        def ps = judge.classify(TOPIC_QUESTION, LABELS, REVIEWS.collect { (String) it[1] })
+        def ps = judge.classify(TOPIC_QUESTION, LABELS, descriptions, REVIEWS.collect { (String) it[1] })
         println "Probabilities for all ${REVIEWS.size()} reviews, one batch: ${String.format('%.0f', (System.nanoTime() - t) / 1e6)} ms"
         println '  ' + LABELS.collect { String.format('%-8s', it) }.join(' ')
         REVIEWS.eachWithIndex { r, int i -> println '  ' + ps[i].collect { String.format('%-8.3f', it) }.join(' ') + "  ${r[1]}" }
@@ -56,7 +66,8 @@ class JudgeDemo {
         w.close()
         long start = System.nanoTime()
         def result = Query.parquet(path)
-                .semanticClassify(column: 'text', output: 'topic', confidence: 'p', labels: LABELS, model: judge, batch: 16, TOPIC_QUESTION)
+                .semanticClassify(column: 'text', output: 'topic', confidence: 'p', labels: describe ? DESCRIBED : LABELS, model: judge,
+                        batch: 16, TOPIC_QUESTION)
                 .execute(new CpuBackend())
         println "\nThe query: ${String.format('%.0f', (System.nanoTime() - start) / 1e6)} ms"
         int right = 0
@@ -80,7 +91,7 @@ class JudgeDemo {
                 2000, (String) opts.name)
         println "Loaded ${judge.name} in ${String.format('%.1f', (System.nanoTime() - load) / 1e9)} s"
         if (opts.classify) {
-            try { classify(judge) } finally { judge.close() }
+            try { classify(judge, opts.describe as boolean) } finally { judge.close() }
             return
         }
         try {

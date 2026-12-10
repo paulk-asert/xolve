@@ -26,7 +26,7 @@ import org.apache.xolve.memory.DeviceColumn
 class SemanticClassifyOperator implements Operator {
     private final Operator child
     private final String column, output, confidence, question
-    private final List<String> labels
+    private final List<String> labels, descriptions
     private final SemanticClassifier model
     private final double minProbability
     private final int batch, maxCalls
@@ -42,7 +42,8 @@ class SemanticClassifyOperator implements Operator {
     private long classified, cached, calls, unlabelled
 
     SemanticClassifyOperator(Operator child, String column, String output, String confidence, String question, List<String> labels,
-                             SemanticClassifier model, double minProbability, int batch, int maxCalls, BufferAllocator allocator) {
+                             List<String> descriptions, SemanticClassifier model, double minProbability, int batch, int maxCalls,
+                             BufferAllocator allocator) {
         def f = child.outputFields[column]
         if (f == null) throw new IllegalArgumentException("semantic classification of $column: no such column, have ${child.outputFields.keySet()}")
         if (!(f.type instanceof ArrowType.Utf8)) throw new IllegalArgumentException("semantic classification of $column: a string column, not ${f.type}")
@@ -55,6 +56,7 @@ class SemanticClassifyOperator implements Operator {
         this.confidence = confidence
         this.question = question
         this.labels = labels
+        this.descriptions = descriptions
         this.model = model
         this.minProbability = minProbability
         this.batch = batch
@@ -96,7 +98,7 @@ class SemanticClassifyOperator implements Operator {
                         "($classified text(s) classified so far, ${ask.size() - from} still to ask in this batch). Filter more first, or raise maxCalls.")
             }
             def chunk = ask.subList(from, Math.min(ask.size(), from + batch))
-            def answers = model.classify(question, labels, chunk)
+            def answers = model.classify(question, labels, descriptions, chunk)
             if (answers.size() != chunk.size()) throw new IllegalStateException("${model.name} answered ${answers.size()} of ${chunk.size()} texts")
             calls++
             chunk.eachWithIndex { String t, int i ->

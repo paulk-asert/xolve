@@ -51,14 +51,16 @@ ${texts.withIndex().collect { String t, int i -> "${i + 1}. ${oneLine(t)}" }.joi
         values.collect { String v -> v in ['true', 'yes'] ? 1d : 0d }
     }
 
-    List<List<Double>> classify(String question, List<String> labels, List<String> texts) {
+    List<List<Double>> classify(String question, List<String> labels, List<String> descriptions, List<String> texts) {
         String choices = labels.collect { '"' + it + '"' }.join(', ')
-        String prompt = """Put each of the numbered texts below into exactly one of these labels: ${choices}.
+        String meanings = descriptions?.any() ? '\nWhat the labels mean:\n' +
+                labels.indices.collect { int i -> '- ' + SemanticClassifier.option(labels, descriptions, i) }.join('\n') : ''
+        String prompt = """Put each of the numbered texts below into exactly one of these labels: ${choices}.${meanings}
 Reply with nothing but a JSON array of labels, one per text, in order (${texts.size()} values), each exactly as written above.
 Question: ${question}
 ${texts.withIndex().collect { String t, int i -> "${i + 1}. ${oneLine(t)}" }.join('\n')}"""
         List<Integer> picked = parseLabels(ask.apply(prompt), labels, texts.size())
-        if (picked == null) picked = texts.collect { String t -> oneLabel(question, labels, choices, t) }
+        if (picked == null) picked = texts.collect { String t -> oneLabel(question, labels, choices + meanings, t) }
         picked.collect { Integer i -> i == null ? null : (0..<labels.size()).collect { int j -> j == i ? 1d : 0d } }
     }
 

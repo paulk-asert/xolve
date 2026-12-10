@@ -2126,11 +2126,21 @@ With real models, 12 reviews against hand labels (delivery, taste, price, qualit
 two), `gradle :xolve-spring-ai:classifyDemo -Pargs="model=qwen3:8b"` and
 `gradle :xolve-jitllm:judgeDemo -Pargs="gguf=... classify"`:
 
-| path | model | agrees | 12 reviews |
+| path | model | labels only | with descriptions |
 |---|---|---|---|
-| Spring AI chat, a generated JSON array (the model may think first) | qwen3:8b (Ollama) | 12 of 12 | 21.7 s |
-| jitLLM, the first answer token scored, one batch | Qwen3 8B | 9 of 12 | 5.4 s |
-| jitLLM, the same | Mistral 7B | 8 of 12 | 5.1 s |
+| Spring AI chat, a generated JSON array (the model may think first) | qwen3:8b (Ollama) | 12 of 12, 21.7 s | 12 of 12, 56.5 s |
+| jitLLM, the first answer token scored, one batch | Qwen3 8B | 9 of 12, 5.4 s | **12 of 12, 5.5 s** |
+| jitLLM, the same | Mistral 7B | 8 of 12, 5.1 s | 9 of 12, 5.2 s |
+
+**Label descriptions** (`labels: [delivery: 'getting the order: late, lost, sent to the wrong
+place, or not arrived', taste: 'the flavour', ...]`) say what a label means: a map of label to
+description instead of a list. The prompt lists each label with its meaning (`A. delivery: getting
+the order...` for jitLLM; a "What the labels mean" list for chat models), and the column still
+holds the label. A model scored on its first answer has no room to work out what "quality" covers,
+so that path gains most: Qwen3 8B in-process matches the thinking chat model, at a quarter of the
+time, with a probability (its one answer below 0.99 was the ambiguous "Fast delivery, lovely
+product!", 0.75). The descriptions were written knowing the 12 reviews, so take the agreement as a
+check of the mechanism, not a benchmark.
 
 Scoring reads exactly what the model would answer first: asked the same lettered prompt through
 Ollama with thinking off, Qwen3 gives the same letters, misses included ("Smells odd and the colour
@@ -2412,8 +2422,7 @@ builds on.
     scoring models (float outputs), fit as a query step; `Tensor.of(FloatArray...)` upstream (§5c).
 22. **Semantic filters and LLM functions** (§5za has the filter and classification steps, their
    budget, Spring AI's and LangChain4j's models behind them, and jitLLM in-process on the GPU). Next:
-   * a probability column for the filter, as classification has; label descriptions in the prompt
-     (a label's meaning, not just its word), which scored classification needs most;
+   * a probability column for the filter, as classification has;
    * parallel calls for the remote adapters;
    * `AI_FILTER`- and `AI_CLASSIFY`-style functions in Calcite and the Spark rule;
    * LLM functions that produce values, in order of how far their answers can be checked:

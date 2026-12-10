@@ -321,17 +321,21 @@ probability, which later steps can filter on.
 
 ```groovy
 Query.parquet('reviews').filter('stars <= 3')
-     .semanticClassify(column: 'text', output: 'topic', confidence: 'p',
-                       labels: ['delivery', 'quality', 'price', 'other'], model: judge,
+     .semanticClassify(column: 'text', output: 'topic', confidence: 'p', model: judge,
+                       labels: [delivery: 'getting the order: late, lost, or not arrived',
+                                taste   : 'the flavour',
+                                price   : 'the cost, or value for money',
+                                quality : 'the product itself: damaged, faulty, or not as described'],
                        'What is this review mainly about?')
      .filter('p >= 0.6')
      .aggregate(['topic'], count())
 ```
 
-A label the model didn't give is NULL, never guessed. On 12 hand-labelled reviews, `qwen3:8b`
-through Spring AI agreed on all 12 (21.7 s); in-process through jitLLM, scoring the first answer
-token, Qwen3 8B agreed on 9 and Mistral 7B on 8, in about 5 s, with a probability per label that
-marks the unsure ones.
+`labels:` is a list, or a map from each label to what it means, for the prompt; the column holds the
+label, and one the model didn't give is NULL, never guessed. On 12 hand-labelled reviews, Qwen3 8B
+in-process through jitLLM, scoring the first answer token, agreed on all 12 with descriptions (9
+without), in 5.5 s, with a probability per label that marks the unsure ones; `qwen3:8b` through
+Spring AI's chat model agreed on 12 either way, thinking first, in 22 to 56 s.
 [§5za](DESIGN.md#5za-built-semantic-filters-a-models-yesno-per-row)
 
 ## 4. Your data, where it lives

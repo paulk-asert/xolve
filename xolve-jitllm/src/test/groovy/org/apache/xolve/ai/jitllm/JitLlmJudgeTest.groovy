@@ -80,6 +80,9 @@ class JitLlmJudgeTest {
         def close = { List<Double> want, List<Double> got -> want.indices.each { assertEquals(want[it], got[it], 1e-12d) } }
         close([Math.exp(5) / z1, 1 / z1, 2 / z1], out[0])
         close([1 / z2, Math.exp(3) / z2, 2 / z2], out[1])
+        // descriptions follow their letter's label
+        judge(s).classify('q', ['delivery', 'taste', 'price'], ['late or lost', null, 'cost'], ['arrived late'])
+        assertTrue(s.calls.last()[0][0].content()[0].toString().contains('A. delivery: late or lost\nB. taste\nC. price: cost\nText: '))
         assertThrows(IllegalArgumentException) { judge(s).classify('q', (1..27).collect { "l$it".toString() }, ['x']) }
         // a letter with no token of its own is refused, not guessed
         assertThrows(IllegalStateException) { judge(s).classify('q', ['a', 'b', 'c', 'd'], ['x']) }

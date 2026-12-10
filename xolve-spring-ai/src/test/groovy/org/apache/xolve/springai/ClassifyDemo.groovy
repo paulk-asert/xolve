@@ -20,6 +20,12 @@ import java.nio.file.Files
 class ClassifyDemo {
     static final List<String> LABELS = ['delivery', 'taste', 'price', 'quality']
     static final String QUESTION = 'What is this review mainly about?'
+    /** what each label means, for the prompt (with {@code describe}; the same as JudgeDemo's) */
+    static final Map<String, String> DESCRIBED = [
+        delivery: 'getting the order: late, lost, sent to the wrong place, or not arrived',
+        taste   : 'the flavour',
+        price   : 'the cost, or value for money',
+        quality : 'the product itself: damaged, broken, faulty, or not as described']
     /** the hand labels, one per review of SemanticDemo.REVIEWS; review 8 ("Fast delivery, lovely product!") fits two */
     static final List<List<String>> TOPICS = [['delivery'], ['taste'], ['delivery'], ['taste'], ['delivery'], ['price'],
                                               ['quality'], ['delivery'], ['delivery', 'quality'], ['quality'], ['delivery'], ['price']]
@@ -39,7 +45,8 @@ class ClassifyDemo {
         def classifier = new SpringAiSemanticModel(chat, model)
         long start = System.nanoTime()
         def result = Query.parquet(path)
-                .semanticClassify(column: 'text', output: 'topic', labels: LABELS, model: classifier, batch: 12, QUESTION)
+                .semanticClassify(column: 'text', output: 'topic', model: classifier, batch: 12, QUESTION,
+                        labels: opts.describe ? DESCRIBED : LABELS)
                 .execute(new CpuBackend())
         double ms = (System.nanoTime() - start) / 1e6
         println "Model: $model (Ollama, through Spring AI), ${String.format('%.0f', ms)} ms"

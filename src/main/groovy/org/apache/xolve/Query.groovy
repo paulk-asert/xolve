@@ -287,7 +287,8 @@ class Query {
      * {@code labels}, the most probable one, or NULL where the model gave no answer among the labels
      * (never a label it didn't give). The planner runs the cheap filters first, so the model sees only
      * the rows they keep. Options: {@code column}, {@code output} (the label column's name),
-     * {@code labels} (a list of strings) and {@code model} (a {@link org.apache.xolve.ai.SemanticClassifier}),
+     * {@code labels} (a list of strings, or a map of each label to what it means, for the prompt:
+     * the column still holds the label) and {@code model} (a {@link org.apache.xolve.ai.SemanticClassifier}),
      * all required; {@code confidence} (a FLOAT column with the label's probability, which later
      * steps can filter on), {@code minProbability} (below it the label is NULL, default 0),
      * {@code batch} (texts per model call, default 16), {@code maxCalls} (default 100: past it the
@@ -303,12 +304,15 @@ class Query {
         if (options.column == null || options.output == null || !(options.model instanceof org.apache.xolve.ai.SemanticClassifier)) {
             throw new IllegalArgumentException('semanticClassify: give column:, output:, labels: and model: (a SemanticClassifier)')
         }
-        List<String> labels = (options.labels instanceof Collection ? (Collection) options.labels : []).collect { it?.toString()?.trim() }
+        Map<?, ?> described = options.labels instanceof Map ? (Map) options.labels : null
+        List<String> labels = (described != null ? described.keySet() : options.labels instanceof Collection ? (Collection) options.labels : [])
+                .collect { it?.toString()?.trim() }
+        List<String> descriptions = described == null ? null : described.values().collect { it?.toString()?.trim() ?: null }
         if (labels.size() < 2 || labels.any { !it } || labels.toSet().size() != labels.size()) {
             throw new IllegalArgumentException("semanticClassify: labels: two or more distinct, non-blank labels, not ${options.labels}")
         }
         steps << ([kind: 'classify', question: question, column: options.column.toString(), output: options.output.toString(),
-                   confidence: options.confidence?.toString(), labels: labels, model: options.model,
+                   confidence: options.confidence?.toString(), labels: labels, descriptions: descriptions, model: options.model,
                    minProbability: options.minProbability == null ? 0d : ((Number) options.minProbability).doubleValue(),
                    batch: options.batch == null ? 16 : ((Number) options.batch).intValue(),
                    maxCalls: options.maxCalls == null ? 100 : ((Number) options.maxCalls).intValue()] as Map<String, Object>)
@@ -750,7 +754,8 @@ class Query {
                     break
                 case 'classify':
                     op = attach(new SemanticClassifyOperator(op, (String) step.column, (String) step.output, (String) step.confidence,
-                            (String) step.question, (List<String>) step.labels, (org.apache.xolve.ai.SemanticClassifier) step.model,
+                            (String) step.question, (List<String>) step.labels, (List<String>) step.descriptions,
+                            (org.apache.xolve.ai.SemanticClassifier) step.model,
                             (double) step.minProbability, (int) step.batch, (int) step.maxCalls, allocator))
                     break
                 case 'semantic':

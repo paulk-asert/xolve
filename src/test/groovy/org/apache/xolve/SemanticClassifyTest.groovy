@@ -43,7 +43,9 @@ class SemanticClassifyTest {
         final List<List<String>> calls = []
         String getName() { 'keywords' }
 
-        List<List<Double>> classify(String question, List<String> labels, List<String> texts) {
+        List<String> descriptionsSeen
+        List<List<Double>> classify(String question, List<String> labels, List<String> descriptions, List<String> texts) {
+            descriptionsSeen = descriptions
             calls << new ArrayList<String>(texts)
             texts.collect { String t -> probabilities(labels, t) }
         }
@@ -126,6 +128,28 @@ class SemanticClassifyTest {
         }
         assertEquals(3, model.calls.size())
         assertTrue(e.message.contains('budget of 3'), e.message)
+    }
+
+    @Test
+    void labelsCanSayWhatTheyMean() {
+        def model = new KeywordClassifier()
+        def r = reviewsQ().filter('stars == 1')
+                .semanticClassify(column: 'text', output: 'topic', model: model, 'topic?',
+                        labels: [delivery: 'late, lost or not arrived', taste: 'flavour', price: null, packaging: 'the box'])
+                .aggregate(['topic'], count()).execute(new CpuBackend())
+        assertEquals(['late, lost or not arrived', 'flavour', null, 'the box'], model.descriptionsSeen)
+        assertTrue(r.rows*.topic.every { it == null || it.toString() in LABELS })       // the column holds labels, not descriptions
+    }
+
+    @Test
+    void chatPromptsCarryTheDescriptions() {
+        List<String> prompts = []
+        def judge = chat({ String p -> prompts << p; '["delivery"]' } as Function<String, String>)
+        judge.classify('topic?', ['delivery', 'price'], ['late or lost', null], ['x'])
+        assertTrue(prompts[0].contains('- delivery: late or lost\n- price\n'), prompts[0])
+        prompts.clear()
+        judge.classify('topic?', ['delivery', 'price'], ['x'])
+        assertFalse(prompts[0].contains('What the labels mean'), prompts[0])
     }
 
     @Test

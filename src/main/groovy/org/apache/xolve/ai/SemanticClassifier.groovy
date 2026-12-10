@@ -15,7 +15,19 @@ interface SemanticClassifier {
     /**
      * Per text, in order, a probability for each label (in the labels' order, summing to at most 1),
      * or null where the model gave no answer among the labels. A model that picks one label without
-     * a probability gives that label 1 and the others 0.
+     * a probability gives that label 1 and the others 0. {@code descriptions} (null, or one per label,
+     * each possibly null) say what a label means, for the prompt: the answer is still the label.
      */
-    List<List<Double>> classify(String question, List<String> labels, List<String> texts)
+    List<List<Double>> classify(String question, List<String> labels, List<String> descriptions, List<String> texts)
+
+    /** without descriptions */
+    default List<List<Double>> classify(String question, List<String> labels, List<String> texts) {
+        classify(question, labels, null, texts)
+    }
+
+    /** a label as an option in a prompt: the label, then what it means if that's given */
+    static String option(List<String> labels, List<String> descriptions, int i) {
+        String d = descriptions == null ? null : descriptions[i]
+        d ? "${labels[i]}: ${d}".toString() : labels[i]
+    }
 }
