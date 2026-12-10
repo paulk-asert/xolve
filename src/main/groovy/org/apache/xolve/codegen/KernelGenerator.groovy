@@ -288,6 +288,7 @@ ${gpuCapable ? hostPlanAggregate(className, groups, nAggs) : ''}}
 """
         int cost = (filter ? cost(filter) : 0) + (int) aggs.sum(0) { AggSpec a -> a.value ? cost(a.value) + 1 : 1 }
         def kernel = new GeneratedKernel(className, source, params, gpuCapable, cost, [:], false)
+        kernel.drift = (filter ? drift(filter) : null) ?: aggs.findResult { AggSpec a -> a.value ? drift(a.value) : null }
         kernel.rowsPerItem = rowsPerItem
         kernel.reduceSlots = slots
         kernel
@@ -402,7 +403,28 @@ $hostPlan}
 """
         int cost = (filter ? cost(filter) : 0) + (int) outputs.values().sum(0) { Expr e -> cost(e) }
         boolean usesDouble = source.contains('double ') || source.contains('DoubleArray')
-        new GeneratedKernel(className, source, params, params.size() <= MAX_GPU_PARAMS, cost, outputTypes, usesDouble)
+        def kernel = new GeneratedKernel(className, source, params, params.size() <= MAX_GPU_PARAMS, cost, outputTypes, usesDouble)
+        kernel.drift = (filter ? drift(filter) : null) ?: outputs.values().findResult { Expr e -> drift(e) }
+        kernel
+    }
+
+    /** the first drift-sensitive function (Functions.DRIFT_SENSITIVE) an expression calls, or null */
+    static String drift(Expr e) {
+        switch (e) {
+            case Cast: return drift(((Cast) e).operand)
+            case Arith: return drift(((Arith) e).left) ?: drift(((Arith) e).right)
+            case Cmp: return drift(((Cmp) e).left) ?: drift(((Cmp) e).right)
+            case Logic: return drift(((Logic) e).left) ?: drift(((Logic) e).right)
+            case Not: return drift(((Not) e).operand)
+            case IsNull: return drift(((IsNull) e).operand)
+            case Call:
+                def c = (Call) e
+                return c.function in Functions.DRIFT_SENSITIVE ? c.function : c.args.findResult { Expr x -> drift(x) }
+            case Case:
+                def c = (Case) e
+                return (c.conditions + c.values).findResult { Expr x -> drift(x) } ?: (c.otherwise ? drift(c.otherwise) : null)
+            default: return null
+        }
     }
 
     /**

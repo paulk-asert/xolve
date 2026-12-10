@@ -59,8 +59,9 @@ expressions and lands in the one fused kernel; one it can't goes back to its eng
   ([§5zd](DESIGN.md#5zd-built-start-up-with-a-leyden-aot-cache-and-an-on-disk-kernel-cache)).
 - **Honest by construction:** what Xolve can't compute exactly as the engine would is refused with
   the reason, never approximated. Approximation happens only when asked for by name: DataSketches
-  distinct counts and quantiles, whose HLL sketches have exactly Spark's registers
-  ([§5ze](DESIGN.md#5ze-built-approximate-aggregates-with-apache-datasketches)). Every query runs within a memory budget
+  distinct counts and quantiles, whose HLL sketches have exactly Spark's registers, and, under
+  Spark, a GPU's last-bit drift in SIN or EXP (`spark.xolve.allowDrift`; the other engines' GPU
+  paths still allow it, roadmap item 6) ([§5ze](DESIGN.md#5ze-built-approximate-aggregates-with-apache-datasketches)). Every query runs within a memory budget
   ([§5x](DESIGN.md#5x-built-memory-budgets-per-query)).
 - **Plays with the tools around it:** Arrow Flight SQL with a Superset dashboard
   ([§5s](DESIGN.md#5s-built-arrow-flight-sql-and-an-apache-superset-dashboard-over-xolve)); Apache Pinot serving Xolve's

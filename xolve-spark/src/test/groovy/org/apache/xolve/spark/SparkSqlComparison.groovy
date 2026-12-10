@@ -24,8 +24,10 @@ class SparkSqlComparison {
             'SELECT id, price * qty AS revenue FROM sales WHERE qty IS NOT NULL', [:]],
         'double haversine, ANSI mode: its division keeps it in Spark': [
             "SELECT id, $HAVERSINE AS km FROM sales", [:]],
-        'double haversine, ANSI off: GPU without fp64 declines': [
+        'double haversine, ANSI off: the GPU declines (its trig functions may drift)': [
             "SELECT id, $HAVERSINE AS km FROM sales", ['spark.sql.ansi.enabled': 'false']],
+        'double haversine, ANSI off, drift allowed: on an fp64 GPU': [
+            "SELECT id, $HAVERSINE AS km FROM sales", ['spark.sql.ansi.enabled': 'false', 'spark.xolve.allowDrift': 'true']],
         'double haversine, ANSI off, on Xolve\'s CPU backend': [
             "SELECT id, $HAVERSINE AS km FROM sales", ['spark.xolve.backend': 'cpu', 'spark.sql.ansi.enabled': 'false']],
         'NaN ordering: sqrt of negatives compared (CPU backend)': [
@@ -74,6 +76,7 @@ class SparkSqlComparison {
             println "\n=== $name"
             spark.conf().set('spark.xolve.backend', settings['spark.xolve.backend'] ?: 'gpu')
             spark.conf().set('spark.sql.ansi.enabled', settings['spark.sql.ansi.enabled'] ?: 'true')
+            spark.conf().set('spark.xolve.allowDrift', settings['spark.xolve.allowDrift'] ?: 'false')
             def (List<String> plain, long plainMs) = run(spark, sql, false, runs)
             Map<String, Long> times = [:]
             ['false': "over Spark's scan", 'true': 'as the scan'].each { String scan, String how ->
@@ -126,7 +129,31 @@ class SparkSqlComparison {
 
     static String compare(List<String> expected, List<String> actual) {
         if (expected == actual) return "identical (${String.format('%,d', expected.size())} rows)"
+        String ulps = expected.size() == actual.size() ? withinUlps(expected, actual) : null
+        if (ulps) return ulps
         def missing = expected - actual, extra = actual - expected
         "DIFFERENT: ${expected.size()} vs ${actual.size()} rows; e.g. Spark ${missing.take(2)} vs Xolve ${extra.take(2)}"
+    }
+
+    /**
+     * Rows that differ only in floating-point values, row for row (sorted alike): how many differ and
+     * by at most how many ulps; null when any other value differs. What drift looks like.
+     */
+    static String withinUlps(List<String> expected, List<String> actual) {
+        long maxUlps = 0
+        int rows = 0
+        for (int i = 0; i < expected.size(); i++) {
+            if (expected[i] == actual[i]) continue
+            def a = expected[i].tokenize('[],'), b = actual[i].tokenize('[],')
+            if (a.size() != b.size()) return null
+            for (int j = 0; j < a.size(); j++) {
+                if (a[j] == b[j]) continue
+                if (!a[j].isDouble() || !b[j].isDouble()) return null
+                double x = a[j] as double, y = b[j] as double
+                maxUlps = Math.max(maxUlps, Math.abs(Double.doubleToLongBits(x) - Double.doubleToLongBits(y)))
+            }
+            rows++
+        }
+        "within ${maxUlps} ulp: ${String.format('%,d', rows)} of ${String.format('%,d', expected.size())} rows differ in their last bits (drift allowed)"
     }
 }

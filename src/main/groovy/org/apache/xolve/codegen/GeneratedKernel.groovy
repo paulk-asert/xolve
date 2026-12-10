@@ -39,4 +39,10 @@ class GeneratedKernel {
     int rowsPerItem = 8
     /** for fused aggregation: work items of the second (reduce) kernel; 0 if there is none */
     int reduceSlots = 0
+    /**
+     * the first function the kernel calls whose device result may differ from java.lang.Math in its
+     * last bits (Functions.DRIFT_SENSITIVE), or null: a planner that promises the engine's results
+     * exactly keeps such a kernel off the GPU unless drift is allowed
+     */
+    String drift
 }

@@ -27,6 +27,11 @@ import java.util.concurrent.CopyOnWriteArrayList
  *   <li>{@code spark.xolve.backend=cpu}: Xolve's CPU backend for anything it can translate (useful to
  *   check semantics; for cheap expressions Spark's own codegen is the better choice)</li>
  * </ul>
+ * On the GPU, an expression calling a function whose device result may differ from java.lang.Math
+ * in its last bits (SIN, EXP, POW...: Functions.DRIFT_SENSITIVE) stays with Spark, so the results are
+ * Spark's exactly, unless {@code spark.xolve.allowDrift=true} accepts the difference. Xolve's CPU
+ * backend calls java.lang.Math, as Spark does, so it takes them either way. A filter that calls one
+ * stays with Spark even then: it could select different rows.
  */
 @CompileStatic
 class XolvePlanning {
@@ -54,8 +59,9 @@ class XolvePlanning {
      * {@code scanProblem} is what the Scala side found (partitioning, bucketing, format), or null.
      */
     static Decision decideScan(List<NamedExpression> projectList, Expression condition, List<Attribute> input,
-                               boolean ansi, String backend, int minCost, List<String> files, String scanProblem) {
-        def d = decide(projectList, condition, input, ansi, backend, minCost)
+                               boolean ansi, String backend, int minCost, List<String> files, String scanProblem,
+                               boolean allowDrift = false) {
+        def d = decide(projectList, condition, input, ansi, backend, minCost, allowDrift)
         if (!d.accepted) return d
         String problem = scanProblem ?: problemReading(input, files)
         if (problem) {
@@ -88,16 +94,17 @@ class XolvePlanning {
     }
 
     static Decision decide(List<NamedExpression> projectList, Expression condition, List<Attribute> input,
-                           boolean ansi, String backend, int minCost) {
+                           boolean ansi, String backend, int minCost, boolean allowDrift = false) {
         try {
             def t = SparkTranslator.translate(projectList, condition, input, ansi)
             def kernel = KernelGenerator.generate(t.deviceSchema(), t.filter, t.computed)
             if (backend == 'cpu') return accept(t, 'cpu', "cost/row ${kernel.costPerRow}")
+            if (kernel.drift && !allowDrift) return refuse("the expression uses ${kernel.drift.toUpperCase()}, whose device result may differ from java.lang.Math in its last bits (spark.xolve.allowDrift=true accepts that; spark.xolve.backend=cpu is exact)")
             if (!TornadoBackend.available()) return refuse('no TornadoVM runtime in this JVM')
             if (!kernel.gpuCapable) return refuse('too many columns for one TornadoVM task')
             if (kernel.usesDouble && !fp64()) return refuse("the expression computes in DOUBLE and the device has no fp64")
             if (kernel.costPerRow < minCost) return refuse("cost/row ${kernel.costPerRow} is below spark.xolve.minCost=$minCost: Spark's codegen is faster")
-            accept(t, 'gpu', "cost/row ${kernel.costPerRow}")
+            accept(t, 'gpu', "cost/row ${kernel.costPerRow}${kernel.drift ? ", ${kernel.drift.toUpperCase()} may drift: allowed" : ''}")
         } catch (SparkTranslator.Refused r) {
             refuse(r.message)
         } catch (Throwable e) {

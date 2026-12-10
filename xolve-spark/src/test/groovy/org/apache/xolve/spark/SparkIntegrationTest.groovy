@@ -66,6 +66,36 @@ class SparkIntegrationTest {
         same('SELECT id, price > 100 AS big, CAST(price AS DOUBLE) * 1.5 AS p FROM t WHERE qty > 3')
     }
 
+    /**
+     * On the GPU, a function whose device result may drift from java.lang.Math keeps the expression
+     * with Spark unless spark.xolve.allowDrift=true; Xolve's CPU backend takes it either way.
+     */
+    @Test
+    void driftSensitiveFunctionsStayOffTheGpu() {
+        String sql = 'SELECT id, SIN(price) * 2 + COS(price) AS w FROM t'
+        try {
+            spark.conf().set('spark.xolve.backend', 'gpu')
+            spark.conf().set('spark.xolve.minCost', '0')
+            XolvePlanning.decisions.clear()
+            assert rows(sql, true) == rows(sql, false)
+            assert XolvePlanning.decisions.any { it.startsWith('keep') && it.contains('SIN') && it.contains('allowDrift') }, "${XolvePlanning.decisions}"
+
+            spark.conf().set('spark.xolve.allowDrift', 'true')
+            XolvePlanning.decisions.clear()
+            rows(sql, true)
+            // without a GPU in the test JVM it is then refused for that, not for drift
+            assert !XolvePlanning.decisions.any { it.contains('allowDrift') }, "${XolvePlanning.decisions}"
+
+            spark.conf().set('spark.xolve.backend', 'cpu')
+            spark.conf().set('spark.xolve.allowDrift', 'false')
+            same(sql)
+        } finally {
+            spark.conf().set('spark.xolve.backend', 'cpu')
+            spark.conf().set('spark.xolve.allowDrift', 'false')
+            spark.conf().unset('spark.xolve.minCost')
+        }
+    }
+
     @Test
     void refusalsKeepSparksPlan() {
         XolvePlanning.decisions.clear()

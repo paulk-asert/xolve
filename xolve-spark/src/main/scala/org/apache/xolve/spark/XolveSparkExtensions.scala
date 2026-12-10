@@ -24,6 +24,7 @@ import scala.reflect.ClassTag
  * {{{
  *   spark.sql.extensions=org.apache.xolve.spark.XolveSparkExtensions
  *   spark.xolve.backend=gpu|cpu   spark.xolve.minCost=40   spark.xolve.scan=true   spark.xolve.batchSize=65536
+ *   spark.xolve.partialAgg=true   spark.xolve.allowDrift=false
  * }}}
  * Before Spark inserts its row/columnar transitions, Project and Filter nodes are replaced when
  * Xolve can reproduce Spark's result; otherwise the plan is left alone and the reason logged:
@@ -52,9 +53,10 @@ case class XolveOverrides(session: SparkSession) extends Rule[SparkPlan] {
     val minCost = conf.get("spark.xolve.minCost", "40").toInt
     val takeScans = conf.get("spark.xolve.scan", "true").toBoolean
     val batchSize = conf.get("spark.xolve.batchSize", "65536").toInt
+    val allowDrift = conf.get("spark.xolve.allowDrift", "false").toBoolean
 
     def replace(node: SparkPlan, projectList: Seq[NamedExpression], condition: Option[Expression], child: SparkPlan): SparkPlan = {
-      val d = XolvePlanning.decide(projectList.asJava, condition.orNull, child.output.asJava, ansi, backend, minCost)
+      val d = XolvePlanning.decide(projectList.asJava, condition.orNull, child.output.asJava, ansi, backend, minCost, allowDrift)
       if (d.isAccepted) XolveCalcExec(node.output, d.getTranslation, d.getBackend, child) else node
     }
 
@@ -69,7 +71,7 @@ case class XolveOverrides(session: SparkSession) extends Rule[SparkPlan] {
       val problem = scanProblem(s)
       val files = if (problem == null) s.relation.location.inputFiles.toSeq.sorted else Seq.empty[String]
       val d = XolvePlanning.decideScan(projectList.asJava, condition.orNull, s.output.asJava, ansi, backend, minCost,
-        files.asJava, problem)
+        files.asJava, problem, allowDrift)
       if (d.isAccepted && d.isScan)
         XolveScanExec(node.output, d.getTranslation, d.getBackend, d.getFiles.asScala.toSeq, d.getColumns.asScala.toSeq, batchSize)
       else if (d.isAccepted) XolveCalcExec(node.output, d.getTranslation, d.getBackend, s)
