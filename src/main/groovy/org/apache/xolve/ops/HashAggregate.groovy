@@ -16,6 +16,7 @@ import org.apache.arrow.vector.types.pojo.Field
 import org.apache.arrow.vector.types.pojo.FieldType
 import org.apache.xolve.memory.DeviceBatch
 import org.apache.xolve.memory.DeviceColumn
+import org.apache.datasketches.cpc.CpcSketch
 import org.apache.datasketches.hll.HllSketch
 import org.apache.datasketches.hll.TgtHllType
 import org.apache.datasketches.kll.KllDoublesSketch
@@ -31,16 +32,17 @@ import org.apache.datasketches.quantilescommon.QuantileSearchCriteria
  * Approximate aggregates, asked for by name, keep an Apache DataSketches sketch per group:
  * {@link #approxCountDistinct} (HLL), {@link #approxQuantile} (KLL) and {@link #hllSketch} (the HLL
  * sketch itself, serialised as Spark's {@code hll_sketch_agg} does, for Spark, Druid or Pinot to
- * merge). Values go in as Spark feeds them: integers as longs, strings as their UTF-8 bytes (empty
+ * merge), and {@link #cpcSketch} and {@link #kllSketch} (serialised CPC and KLL sketches, which Apache
+ * Pinot merges at query time from BYTES columns). Values go in as Spark feeds them: integers as longs, strings as their UTF-8 bytes (empty
  * strings skipped); floats and doubles as doubles, which Spark's sketch functions don't take. They
  * never run in a fused kernel.
  */
 @CompileStatic
 class HashAggregate implements Operator {
-    enum Fn { SUM, COUNT, COUNT_STAR, AVG, MIN, MAX, APPROX_COUNT_DISTINCT, APPROX_QUANTILE, HLL_SKETCH }
+    enum Fn { SUM, COUNT, COUNT_STAR, AVG, MIN, MAX, APPROX_COUNT_DISTINCT, APPROX_QUANTILE, HLL_SKETCH, CPC_SKETCH, KLL_SKETCH }
 
     /** the aggregates that keep a sketch per group (host only, never fused) */
-    static final Set<Fn> SKETCHES = EnumSet.of(Fn.APPROX_COUNT_DISTINCT, Fn.APPROX_QUANTILE, Fn.HLL_SKETCH)
+    static final Set<Fn> SKETCHES = EnumSet.of(Fn.APPROX_COUNT_DISTINCT, Fn.APPROX_QUANTILE, Fn.HLL_SKETCH, Fn.CPC_SKETCH, Fn.KLL_SKETCH)
 
     @CompileStatic
     @TupleConstructor
@@ -71,6 +73,19 @@ class HashAggregate implements Operator {
         new Agg(Fn.APPROX_QUANTILE, c, as ?: "q${Math.round(fraction * 100)}_$c".toString(), fraction)
     }
 
+    /**
+     * the CPC sketch of the non-null values (lgK 11, DataSketches' default), serialised: what Apache
+     * Pinot's DISTINCTCOUNTCPCSKETCH merges from a BYTES column (Pinot reads no DataSketches HLL)
+     */
+    static Agg cpcSketch(String c, String as = null, int lgK = 11) {
+        new Agg(Fn.CPC_SKETCH, c, as ?: "cpc_$c".toString(), lgK)
+    }
+
+    /** the KLL sketch (k = 200) of the non-null values, serialised: what Pinot's PERCENTILEKLL merges */
+    static Agg kllSketch(String c, String as = null) {
+        new Agg(Fn.KLL_SKETCH, c, as ?: "kll_$c".toString())
+    }
+
     /** the HLL sketch of the non-null values, serialised as Spark's hll_sketch_agg (HLL_8, updatable form) */
     static Agg hllSketch(String c, String as = null, int lgK = HllSketch.DEFAULT_LG_K) {
         new Agg(Fn.HLL_SKETCH, c, as ?: "hll_$c".toString(), lgK)
@@ -91,12 +106,12 @@ class HashAggregate implements Operator {
         this.allocator = allocator
         keys.each { outFields[it] = child.outputFields[it] }
         aggs.each { Agg a ->
-            if (a.fn == Fn.APPROX_QUANTILE && !(child.outputFields[a.column]?.type instanceof ArrowType.FloatingPoint
+            if (a.fn in [Fn.APPROX_QUANTILE, Fn.KLL_SKETCH] && !(child.outputFields[a.column]?.type instanceof ArrowType.FloatingPoint
                     || child.outputFields[a.column]?.type instanceof ArrowType.Int)) {
                 throw new IllegalArgumentException("approxQuantile of ${a.column}: a numeric column, not ${child.outputFields[a.column]?.type}")
             }
             def type = a.fn in [Fn.COUNT, Fn.COUNT_STAR, Fn.APPROX_COUNT_DISTINCT] ? new ArrowType.Int(64, true)
-                    : a.fn == Fn.HLL_SKETCH ? (ArrowType) ArrowType.Binary.INSTANCE
+                    : a.fn in [Fn.HLL_SKETCH, Fn.CPC_SKETCH, Fn.KLL_SKETCH] ? (ArrowType) ArrowType.Binary.INSTANCE
                     : new ArrowType.FloatingPoint(FloatingPointPrecision.DOUBLE)
             outFields[a.alias] = new Field(a.alias, new FieldType(true, type, null), null)
         }
@@ -123,6 +138,7 @@ class HashAggregate implements Operator {
      */
     private HllSketch[][] hlls
     private KllDoublesSketch[][] klls
+    private CpcSketch[][] cpcs
 
     DeviceBatch next() {
         if (done) return null
@@ -131,8 +147,10 @@ class HashAggregate implements Operator {
         counts = new long[aggs.size()][1024]
         hlls = new HllSketch[aggs.size()][]
         klls = new KllDoublesSketch[aggs.size()][]
+        cpcs = new CpcSketch[aggs.size()][]
         for (int a = 0; a < aggs.size(); a++) {
-            if (aggs[a].fn == Fn.APPROX_QUANTILE) klls[a] = new KllDoublesSketch[1024]
+            if (aggs[a].fn in [Fn.APPROX_QUANTILE, Fn.KLL_SKETCH]) klls[a] = new KllDoublesSketch[1024]
+            else if (aggs[a].fn == Fn.CPC_SKETCH) cpcs[a] = new CpcSketch[1024]
             else if (aggs[a].fn in SKETCHES) hlls[a] = new HllSketch[1024]
         }
         DeviceBatch batch
@@ -194,6 +212,7 @@ class HashAggregate implements Operator {
                 counts[a] = Arrays.copyOf(counts[a], slot * 2)
                 if (hlls[a] != null) hlls[a] = Arrays.copyOf(hlls[a], slot * 2)
                 if (klls[a] != null) klls[a] = Arrays.copyOf(klls[a], slot * 2)
+                if (cpcs[a] != null) cpcs[a] = Arrays.copyOf(cpcs[a], slot * 2)
             }
         }
         for (int a = 0; a < aggs.size(); a++) {
@@ -201,6 +220,7 @@ class HashAggregate implements Operator {
             if (aggs[a].fn == Fn.MAX) values[a][slot] = Double.NEGATIVE_INFINITY
             if (klls[a] != null) klls[a][slot] = KllDoublesSketch.newHeapInstance()
             if (hlls[a] != null) hlls[a][slot] = new HllSketch((int) aggs[a].param, TgtHllType.HLL_8)
+            if (cpcs[a] != null) cpcs[a][slot] = new CpcSketch((int) aggs[a].param)
         }
         slot
     }
@@ -237,7 +257,8 @@ class HashAggregate implements Operator {
     /** each selected, non-null value into its group's sketch; one loop per column type */
     private void sketch(int a, FieldVector v, int[] slots, int n) {
         long[] cnt = counts[a]
-        if (aggs[a].fn == Fn.APPROX_QUANTILE) {
+        if (aggs[a].fn == Fn.CPC_SKETCH) { cpc(a, v, slots, n); return }
+        if (aggs[a].fn in [Fn.APPROX_QUANTILE, Fn.KLL_SKETCH]) {
             KllDoublesSketch[] kl = klls[a]
             for (int row = 0; row < n; row++) {
                 int s = slots[row]
@@ -271,6 +292,46 @@ class HashAggregate implements Operator {
                 if (s < 0 || sv.isNull(row)) continue
                 byte[] b = sv.get(row)
                 if (b.length == 0) continue                    // as Spark: an empty string isn't counted
+                cnt[s]++
+                sk[s].update(b)
+            }
+        } else {
+            for (int row = 0; row < n; row++) {
+                int s = slots[row]
+                if (s < 0 || v.isNull(row)) continue
+                cnt[s]++
+                sk[s].update(numberAt(v, row))
+            }
+        }
+    }
+
+    /** as the HLL loops: integers as longs, strings as UTF-8 bytes (empty ones skipped), others as doubles */
+    private void cpc(int a, FieldVector v, int[] slots, int n) {
+        long[] cnt = counts[a]
+        CpcSketch[] sk = cpcs[a]
+        if (v instanceof IntVector) {
+            IntVector iv = v
+            for (int row = 0; row < n; row++) {
+                int s = slots[row]
+                if (s < 0 || iv.isNull(row)) continue
+                cnt[s]++
+                sk[s].update((long) iv.get(row))
+            }
+        } else if (v instanceof BigIntVector) {
+            BigIntVector bv = v
+            for (int row = 0; row < n; row++) {
+                int s = slots[row]
+                if (s < 0 || bv.isNull(row)) continue
+                cnt[s]++
+                sk[s].update(bv.get(row))
+            }
+        } else if (v instanceof VarCharVector) {
+            VarCharVector sv = v
+            for (int row = 0; row < n; row++) {
+                int s = slots[row]
+                if (s < 0 || sv.isNull(row)) continue
+                byte[] b = sv.get(row)
+                if (b.length == 0) continue
                 cnt[s]++
                 sk[s].update(b)
             }
@@ -376,6 +437,10 @@ class HashAggregate implements Operator {
                 def kv = keyList[i]
                 if (kv == null) v.setNull(row)
                 else if (v instanceof IntVector) ((IntVector) v).setSafe(row, (int) kv)
+                // a key computed by a projection comes as FLOAT (kernels widen computed INTs), or BIGINT or DOUBLE
+                else if (v instanceof Float4Vector) ((Float4Vector) v).setSafe(row, ((Number) kv).floatValue())
+                else if (v instanceof Float8Vector) ((Float8Vector) v).setSafe(row, ((Number) kv).doubleValue())
+                else if (v instanceof BigIntVector) ((BigIntVector) v).setSafe(row, ((Number) kv).longValue())
                 else ((VarCharVector) v).setSafe(row, kv.toString().getBytes('UTF-8'))
             }
             for (int a = 0; a < aggs.size(); a++) {
@@ -384,6 +449,8 @@ class HashAggregate implements Operator {
                 long count = counts[a][row]
                 if (fn == Fn.APPROX_COUNT_DISTINCT) ((BigIntVector) v).setSafe(row, Math.round(hlls[a][row].estimate))
                 else if (fn == Fn.HLL_SKETCH) ((VarBinaryVector) v).setSafe(row, hlls[a][row].toUpdatableByteArray())
+                else if (fn == Fn.CPC_SKETCH) ((VarBinaryVector) v).setSafe(row, cpcs[a][row].toByteArray())
+                else if (fn == Fn.KLL_SKETCH) ((VarBinaryVector) v).setSafe(row, klls[a][row].toByteArray())
                 else if (fn == Fn.APPROX_QUANTILE) {
                     if (count == 0) v.setNull(row)
                     else ((Float8Vector) v).setSafe(row, klls[a][row].getQuantile(aggs[a].param, QuantileSearchCriteria.INCLUSIVE))

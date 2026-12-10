@@ -351,6 +351,19 @@ sketches have exactly the registers of Spark's `hll_sketch_agg` (INT, BIGINT and
 and Spark's `hll_sketch_estimate` reads them.
 [§5ze](DESIGN.md#5ze-built-approximate-aggregates-with-apache-datasketches)
 
+### Apache Pinot serving Xolve's fraud scores
+
+```groovy
+PinotFraudJob.hourly(model, transactions)      // score, then per region and hour: sums and sketches
+     .write('fraud_hourly.parquet')            // KLL and CPC sketches as BYTES, which Pinot merges
+```
+
+Xolve scores 1M transactions with the fraud model and writes 192 hourly rows with sketches in 1.65 s;
+Pinot ingests them and answers any range of hours and regions in milliseconds (13 ms over every
+hour, 7 ms over the night), merging the sketches at query time: p99 fraud scores, median amounts,
+distinct transactions. Pinot's answers match Xolve's own.
+[§5zf](DESIGN.md#5zf-built-apache-pinot-as-the-serving-layer-xolve-pinot)
+
 ## 4. Your data, where it lives
 
 ### Apache Iceberg

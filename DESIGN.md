@@ -2362,6 +2362,37 @@ and against the exact answers (within 3%), quantile ranks, serialising and mergi
 NULL cases, and that sketches stay unfused; `SparkSketchTest` (xolve-spark) checks the registers
 against Spark's.
 
+## 5zf. Built: Apache Pinot as the serving layer (`xolve-pinot/`)
+
+Pinot calls itself a database "for user-facing and agent-facing real-time analytics", and names
+fraud detection decision engines as a use case, with fraud features computed elsewhere and
+consumed by models. Xolve is that elsewhere: it scans the transactions, runs the fraud model fused
+into the kernel (§5o), and aggregates per region and hour into rows that add up (counts, sums) and
+sketches that merge. Pinot ingests the rows and serves any range of hours and regions in
+milliseconds, merging the sketches at query time, to dashboards or to LLM agents writing SQL.
+
+* **The sketches are the kinds Pinot reads from BYTES columns:** `cpcSketch` (DataSketches CPC, for
+  `DISTINCTCOUNTCPCSKETCH`) and `kllSketch` (KLL, for `PERCENTILEKLL`), beside §5ze's. Pinot reads no
+  DataSketches HLL: its HLL functions use stream-lib's format.
+* **`PinotFraudJob`** writes the hourly rows as one Parquet file (192 rows for 8 regions; the writer
+  now writes binary columns as plain BINARY, Pinot's BYTES). `PinotRest` creates the schema and table
+  and ingests the file through the controller's `ingestFromFile`, then queries the broker: the JDK's
+  HTTP client, no Pinot jars.
+* **`PinotFraudTest`** runs against a QuickStart on localhost (and is skipped without one): Pinot's
+  per-region sums equal Xolve's by-region query; its CPC distinct counts equal the same sketches
+  merged by DataSketches (Pinot runs datasketches-java 9.1.0 and reads sketches written by 6.2.0)
+  and are within 3% of the exact count; its p99 scores are within KLL's rank error of the exact ones.
+
+```
+docker run -d --name xolve-pinot -p 127.0.0.1:9000:9000 -p 127.0.0.1:8000:8000 apachepinot/pinot:1.6.0 QuickStart -type EMPTY
+gradle :xolve-pinot:test :xolve-pinot:pinotDemo
+```
+
+`pinotDemo`, 1M transactions on the CPU: Xolve scores and aggregates them into 192 hourly rows with
+sketches (1.3 MB of Parquet) in 1.65 s; Pinot ingests them in 0.5 s, then answers "by region, every
+hour" in 13 ms and "by region, the night" in 7 ms, merging 24 and 6 hourly sketches per region. The
+night stands out: p99 fraud scores of 0.55 to 0.71 against 0.25 to 0.44 over the whole day.
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -2401,7 +2432,7 @@ against Spark's.
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5ze; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zf; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -2532,3 +2563,9 @@ builds on.
       checked as `SparkSketchTest` checks Spark's; then a three-way comparison of update throughput:
       datasketches-java on the host, datasketches-rust (whose binary format is to be checked against
       Java's) and the GPU kernel, with identical registers as the gate before any timing.
+32. **Apache Pinot, the live direction** (§5zf has the batch hand-over): Pinot's broker gRPC API can
+    return results in Arrow encoding, so Xolve could take fresh rows from Pinot as Arrow batches and
+    run its fused queries over them (the fraud model over the last minutes of transactions). Which
+    release first has the Arrow encoding is to be checked. Later, Pinot's multi-stage engine: it is
+    built on Calcite but row-oriented, with an open proposal for Arrow blocks between stages, the
+    natural hook for Xolve to run stages.

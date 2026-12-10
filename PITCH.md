@@ -91,6 +91,9 @@ earlier batches, and NaN and -0.0 ordering in DataFusion pushdown.
 - **Iceberg:** Xolve executes over Iceberg tables, with partition pruning and time travel.
 - **Paimon:** the same over Paimon tables: append tables, and primary-key tables once compacted
   or through their read-optimized view.
+- **Pinot:** Xolve does the heavy work behind Pinot's user- and agent-facing analytics: it scores
+  transactions with a fraud model and writes hourly rows with DataSketches sketches, which Pinot
+  merges at query time in milliseconds, with answers that match Xolve's own.
 - **Arrow:** a pure-Java (FFM) Arrow C Data exporter, Flight into Python (pyarrow, pandas,
   Hamilton), and Arrow Flight SQL, so ADBC and other SQL tools can query Xolve.
 - **Superset:** a dashboard over Xolve through Flight SQL, ADBC and a small SQLAlchemy dialect. Its

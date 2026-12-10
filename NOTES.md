@@ -172,6 +172,12 @@ roadmap item 11 has what Xolve would need.
   a cast per row in the null-handling loop. GraalVM CE has no profile-guided optimisation, but
   that wasn't the cause.
 
+* *[§5zf](DESIGN.md#5zf-built-apache-pinot-as-the-serving-layer-xolve-pinot).* The JDK's HTTP client
+  asks a plain-http server to upgrade to HTTP/2 (h2c); Pinot's controller (Grizzly) then times out
+  reading the request body, so `PinotRest` speaks HTTP/1.1. A table dropped a moment ago can't be
+  recreated until Pinot's clean-up finishes (HTTP 409, "external view still exists"), so
+  `addTable` retries. Pinot's single-stage engine rejects `ORDER BY SUM(x)`; order by the alias.
+
 ## Upstream asks
 
 Changes in other projects that would make Xolve's integrations simpler or faster.

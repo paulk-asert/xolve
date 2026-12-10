@@ -7,6 +7,7 @@ import org.apache.arrow.vector.FieldVector
 import org.apache.arrow.vector.Float4Vector
 import org.apache.arrow.vector.Float8Vector
 import org.apache.arrow.vector.IntVector
+import org.apache.arrow.vector.VarBinaryVector
 import org.apache.arrow.vector.VarCharVector
 import org.apache.arrow.vector.types.FloatingPointPrecision
 import org.apache.arrow.vector.types.pojo.ArrowType
@@ -73,6 +74,7 @@ class ParquetBatchWriter implements WriteFormat.BatchWriter {
             else if (t instanceof ArrowType.FloatingPoint && ((ArrowType.FloatingPoint) t).precision == FloatingPointPrecision.DOUBLE) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.DOUBLE, rep).named(name))
             else if (t instanceof ArrowType.Bool) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.BOOLEAN, rep).named(name))
             else if (t instanceof ArrowType.Utf8) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.BINARY, rep).as(LogicalTypeAnnotation.stringType()).named(name))
+            else if (t instanceof ArrowType.Binary) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.BINARY, rep).named(name))   // sketches: Pinot's BYTES
             else throw new UnsupportedOperationException("Parquet: can't write column '$name' of type $t")
         }
         b.named('xolve')
@@ -117,7 +119,8 @@ class ParquetBatchWriter implements WriteFormat.BatchWriter {
                 def v = batch.vector(names[c])
                 vectors[c] = v
                 kinds[c] = v instanceof IntVector ? 0 : v instanceof BigIntVector ? 1 : v instanceof Float4Vector ? 2 :
-                        v instanceof Float8Vector ? 3 : v instanceof BitVector ? 4 : v instanceof VarCharVector ? 5 : -1
+                        v instanceof Float8Vector ? 3 : v instanceof BitVector ? 4 : v instanceof VarCharVector ? 5 :
+                        v instanceof VarBinaryVector ? 6 : -1
                 if (kinds[c] < 0) throw new UnsupportedOperationException("Parquet: can't write column '${names[c]}' (${v.class.simpleName})")
             }
             vectorList = new ArrayList<Object>(Arrays.asList(vectors))
@@ -152,6 +155,9 @@ class ParquetBatchWriter implements WriteFormat.BatchWriter {
                     if (v.isNull(r)) continue
                     out.startField(ns.get(c), c); out.addBoolean(v.get(r) != 0)
                 } else if (v instanceof VarCharVector) {
+                    if (v.isNull(r)) continue
+                    out.startField(ns.get(c), c); out.addBinary(Binary.fromConstantByteArray(v.get(r)))
+                } else if (v instanceof VarBinaryVector) {
                     if (v.isNull(r)) continue
                     out.startField(ns.get(c), c); out.addBinary(Binary.fromConstantByteArray(v.get(r)))
                 }

@@ -54,6 +54,9 @@ include 'xolve-iceberg'
 // Apache Paimon tables read by Xolve
 include 'xolve-paimon'
 
+// Apache Pinot as the serving layer over Xolve's work (DataSketches columns it merges at query time)
+include 'xolve-pinot'
+
 // Apache DataFusion Java as a peer engine over Xolve tables
 include 'xolve-datafusion'
 

@@ -1,0 +1,40 @@
+plugins { id 'groovy' }
+
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+// Apache Pinot as the serving layer over Xolve's work: Xolve scores and aggregates, writing Parquet with
+// DataSketches columns Pinot merges at query time; Pinot is reached over its REST APIs (no Pinot jars)
+dependencies {
+    implementation rootProject
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.groovy:groovy-json:$groovyVersion"
+    implementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    implementation "org.apache.parquet:parquet-hadoop:$parquetVersion"
+    implementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    implementation 'org.apache.datasketches:datasketches-java:6.2.0'
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED', '--enable-preview',
+                '-Dorg.slf4j.simpleLogger.defaultLogLevel=warn']
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+}
+
+// the fraud story end to end against a local Pinot (see DESIGN.md §5zf): Xolve scores and aggregates,
+// Pinot ingests and answers
+tasks.register('pinotDemo', JavaExec) {
+    group = 'application'
+    description = 'Xolve scores transactions into hourly sketches; Pinot (on localhost) ingests and answers'
+    mainClass = 'org.apache.xolve.pinot.PinotFraudDemo'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}
