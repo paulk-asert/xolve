@@ -262,7 +262,10 @@ Query.parquet('reviews').filter('stars <= 3')
 The fused filter runs first. The model sees only the rows it keeps, in batches, each distinct text
 once, within a budget of calls. With a local `qwen3:8b` through Spring AI's Ollama `ChatModel`, it
 agreed with the hand labels on all 10 reviews the star filter kept. A LangChain4j `DecisionModel`
-(local `tev1`, calibrated probabilities against the threshold) agreed on all 10 too, in 6 s.
+(local `tev1`, calibrated probabilities against the threshold) agreed on all 10 too, in 6 s. And
+in-process: `JitLlmJudge` runs Mistral 7B through jitLLM on the same GPU as the query. It scores
+the whole batch at once, reading P(yes) from the next-token logits, with no service: 4.8 s for the
+query, 10 of 10 at threshold 0.4.
 [§5za](DESIGN.md#5za-built-semantic-filters-a-models-yesno-per-row)
 
 ## 4. Your data, where it lives

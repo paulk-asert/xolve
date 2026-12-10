@@ -2134,11 +2134,44 @@ threshold then decides on. A refusal is no answer. A decision model is asked onc
 `gradle :xolve-langchain4j:decisionDemo -Pargs="model=tev1"`, on the same reviews: all 10 agree with
 the labels, in 6 s against 25 s for `qwen3:8b` as a chat model.
 
+**jitLLM, in the query's own JVM** (`xolve-jitllm`): `JitLlmJudge` runs a GGUF model through
+jitLLM's `DecisionSession`, which scores instead of generating:
+* each row's text is a branch of one score call, behind a shared prefix (the instructions and the
+  question), prefilled once;
+* for each branch, the logits of the first answer token are read for the ways of writing Yes and No.
+  The candidates are each spelling's first token, kept only if it decodes to the start of the answer,
+  so a bare-space token is dropped;
+* P(yes) is their softmax, yes candidates summed against no ones: a real probability for the
+  threshold, with no text generated and no service.
+
+A batch is one call, so throughput comes from batching, not from parallel calls: one in-process
+GPU is better fed by one session than contended by several. Parallel calls are for the remote
+adapters. `JitLlmJudgeTest` checks the logic without a model, with a scripted scorer: the answer
+tokens, the probability, one scored call per batch, the shared system message.
+
+`gradle :xolve-jitllm:judgeDemo -PjvmFlags="-Duse.tornadovm=true -Dtornado.device.memory=12GB"
+-Pargs="gguf=... name=mistral:7b"` points it at Ollama's own blob for `mistral:7b`, which is a GGUF
+file. On the Metal GPU:
+* **Probabilities:** P(yes) is 1.000 for the four clear delivery complaints and at most 0.038 for the
+  others. The one hedged review ("Shipping was slow, otherwise a good product") gets 0.417.
+* **Timing:** 12 reviews in one batch take 13 s cold (the GPU kernels being compiled), then the query
+  takes 4.8 s.
+* **Agreement:** 9 of 10 with the labels at threshold 0.5, and 10 of 10 at 0.4.
+
+What it took:
+* `-Duse.tornadovm=true`: without it jitLLM runs on the CPU. There, through the Vector API, Mistral
+  7B had used 90 CPU-minutes without finishing, so it was stopped.
+* A context of 1,024 tokens (`ModelOptions.contextLength`), so the KV cache fits.
+* More TornadoVM device memory: the default ran out of device memory building the plan.
+
+Ollama's `tinyllama` doesn't load: jitLLM's Llama tokenizer expects Llama 3's 128K vocabulary, and
+TinyLlama has Llama 2's 32K.
+
 **Not done:**
 * a probability column as well as the filter;
-* model calls in parallel;
+* model calls in parallel (for the remote adapters);
 * SQL's `AI_FILTER`-style function in Calcite and the Spark rule;
-* jitLLM as an in-process, on-GPU judge.
+* jitLLM's batched decode for the judge's branches.
 
 ## 5. Engine integration: other routes
 
@@ -2255,7 +2288,8 @@ builds on.
     and Spark. More jitNN operators: ONNX sessions,
     scoring models (float outputs), fit as a query step; `Tensor.of(FloatArray...)` upstream (§5c).
 21. **Semantic filters** (§5za has the step, its budget, and Spring AI's and LangChain4j's chat and
-   decision models behind it): next, jitLLM in-process, parallel calls, a probability column, and an
+   decision models behind it, and jitLLM in-process on the GPU): next, parallel calls for the remote
+   adapters, a probability column, and an
    `AI_FILTER`-style function in Calcite and the Spark rule.
 22. **Superset:** time columns (Superset's time grains) and joins (§5s).
 23. **Apache Ossie (incubating):** a semantic layer, the specification (formerly Open Semantic

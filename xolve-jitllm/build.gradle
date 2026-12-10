@@ -10,4 +10,38 @@ dependencies {
     // jitLLM: pure-Java LLM inference on TornadoVM (Beehive Lab, Apache-2.0). Running it needs a GGUF
     // model and the TornadoVM runtime; compiling against it does not.
     implementation 'io.github.beehive-lab:jitllm:3.1.0-jdk21'
+    // the query engine's kernels compile against TornadoVM's API (its runtime is only for the GPU)
+    implementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    implementation "org.apache.arrow:arrow-vector:$arrowVersion"
+}
+
+dependencies {
+    testImplementation "org.apache.parquet:parquet-hadoop:$parquetVersion"
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED', '--enable-preview']
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+}
+
+configurations { tornadoRuntime }
+dependencies {
+    tornadoRuntime "io.github.beehive-lab:tornado-runtime:$tornadoVersion"
+    tornadoRuntime "io.github.beehive-lab:tornado-drivers-${rootProject.ext.tornadoDriver}:$tornadoVersion"
+}
+
+// a semantic filter judged in-process by jitLLM (a GGUF model, e.g. one of Ollama's blobs), on the GPU
+tasks.register('judgeDemo', JavaExec) {
+    group = 'application'
+    description = 'Runs a semantic filter judged in-process by a GGUF model through jitLLM (gguf=PATH)'
+    mainClass = 'org.apache.xolve.ai.jitllm.JudgeDemo'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    // jitLLM's CPU paths use the Vector API (an incubator module in JDK 21)
+    jvmArgs jvmFlags + ['--add-modules', 'jdk.incubator.vector'] + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
 }

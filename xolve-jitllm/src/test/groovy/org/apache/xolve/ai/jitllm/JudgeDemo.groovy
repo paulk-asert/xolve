@@ -1,0 +1,74 @@
+package org.apache.xolve.ai.jitllm
+
+import org.apache.parquet.conf.PlainParquetConfiguration
+import org.apache.parquet.example.data.simple.SimpleGroupFactory
+import org.apache.parquet.hadoop.example.ExampleParquetWriter
+import org.apache.parquet.io.LocalOutputFile
+import org.apache.parquet.schema.MessageTypeParser
+import org.apache.xolve.Query
+import org.apache.xolve.exec.CpuBackend
+
+import java.nio.file.Files
+import java.nio.file.Path
+
+/**
+ * A semantic filter judged in-process by jitLLM: P(yes) from a GGUF model's next-token logits, no
+ * service, no text generated. Any GGUF file will do, Ollama's blobs included:
+ * gradle :xolve-jitllm:judgeDemo -PjvmFlags="-Duse.tornadovm=true -Dtornado.device.memory=12GB" \
+ *        -Pargs="gguf=/path/to/model.gguf name=mistral:7b threshold=0.5"
+ */
+class JudgeDemo {
+    static final List<List<Object>> REVIEWS = [
+        [1, 'The parcel turned up two weeks late and the box was soaked.', true],
+        [2, 'Tastes of cardboard, I will not buy it again.', false],
+        [1, 'Courier left it at the wrong house, I had to chase it for days.', true],
+        [3, 'Fine, but far too sweet for my liking.', false],
+        [2, 'Tracking said delivered but nothing arrived.', true],
+        [1, 'Way overpriced for such a small jar.', false],
+        [2, 'Arrived on time but the lid was cracked.', false],
+        [3, 'Shipping was slow, otherwise a good product.', true],
+        [5, 'Fast delivery, lovely product!', false],
+        [1, 'Smells odd and the colour is wrong.', false],
+        [2, 'Still waiting for my order after a month.', true],
+        [4, 'Good value, would recommend.', false],
+    ]
+    static final String QUESTION = 'Is this review complaining about delivery or shipping (late, lost, or not arrived)?'
+
+    static void main(String[] argv) {
+        def opts = argv.collectEntries { String a -> def kv = a.split('=', 2); [kv[0], kv.length > 1 ? kv[1] : 'true'] }
+        if (!opts.gguf) throw new IllegalArgumentException('give gguf=PATH')
+        double threshold = (opts.threshold ?: '0.5') as double
+        long load = System.nanoTime()
+        // a judge reads a question and one text: a short context keeps the KV cache (and device memory) small
+        int context = (opts.context ?: '1024') as int
+        def judge = new JitLlmJudge(Path.of((String) opts.gguf), org.beehive.jitllm.api.ModelOptions.builder().contextLength(context).build(),
+                2000, (String) opts.name)
+        println "Loaded ${judge.name} in ${String.format('%.1f', (System.nanoTime() - load) / 1e9)} s"
+        try {
+            // the probabilities themselves, one scored batch
+            long t = System.nanoTime()
+            def ps = judge.judge(QUESTION, REVIEWS.collect { (String) it[1] })
+            println "P(yes) for all ${REVIEWS.size()} reviews, one batch: ${String.format('%.0f', (System.nanoTime() - t) / 1e6)} ms"
+            REVIEWS.eachWithIndex { r, int i -> println String.format('  %.3f %s  %s', ps[i], r[2] ? '(delivery)' : '          ', r[1]) }
+
+            def path = Files.createTempDirectory('xolve-judge').resolve('reviews.parquet')
+            def type = MessageTypeParser.parseMessageType('message r { required int32 id; required int32 stars; required binary text (UTF8); }')
+            def f = new SimpleGroupFactory(type)
+            def w = ExampleParquetWriter.builder(new LocalOutputFile(path)).withConf(new PlainParquetConfiguration()).withType(type).build()
+            REVIEWS.eachWithIndex { r, int i -> w.write(f.newGroup().append('id', i).append('stars', (int) r[0]).append('text', (String) r[1])) }
+            w.close()
+            long start = System.nanoTime()
+            def result = Query.parquet(path).filter('stars <= 3')
+                    .semanticFilter(column: 'text', model: judge, threshold: threshold, batch: 16, QUESTION)
+                    .execute(new CpuBackend())
+            println "\nThe query, threshold $threshold: ${String.format('%.0f', (System.nanoTime() - start) / 1e6)} ms"
+            result.rows.each { println "  [${it.stars}*] ${it.text}" }
+            result.profile.each { println "  $it" }
+            def kept = result.rows*.id as Set
+            def candidates = REVIEWS.withIndex().findAll { r, int i -> (int) r[0] <= 3 }
+            println "Agrees with the labels on ${candidates.count { r, int i -> kept.contains(i) == r[2] }} of ${candidates.size()} reviews the star filter kept"
+        } finally {
+            judge.close()
+        }
+    }
+}

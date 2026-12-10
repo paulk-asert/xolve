@@ -1,0 +1,85 @@
+package org.apache.xolve.ai.jitllm
+
+import org.apache.parquet.conf.PlainParquetConfiguration
+import org.apache.parquet.example.data.simple.SimpleGroupFactory
+import org.apache.parquet.hadoop.example.ExampleParquetWriter
+import org.apache.parquet.io.LocalOutputFile
+import org.apache.parquet.schema.MessageTypeParser
+import org.apache.xolve.Query
+import org.apache.xolve.exec.CpuBackend
+import org.beehive.jitllm.api.ChatMessage
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+
+import java.nio.file.Path
+import java.util.function.Function
+
+import static org.junit.jupiter.api.Assertions.*
+
+/** The jitLLM judge's logic without a model: answer tokens, the probability, one scored batch per call, the shared prefix. */
+class JitLlmJudgeTest {
+    @TempDir
+    Path dir
+
+    // a tokenizer where " Yes" and " No" start with a bare space token, which says nothing
+    static final Map<String, List<Integer>> ENCODE = [Yes: [10], yes: [11], ' Yes': [1, 10], ' yes': [1, 11], YES: [12],
+                                                      No: [20], no: [21], ' No': [1, 20], ' no': [1, 21], NO: [22]]
+    static final Map<Integer, String> DECODE = [1: ' ', 10: 'Yes', 11: 'yes', 12: 'YES', 20: 'No', 21: 'no', 22: 'NO']
+
+    /** high "Yes" logits for texts about delivery, and the calls it got */
+    static class Scripted implements JitLlmJudge.Scorer {
+        final List<List<List<ChatMessage>>> calls = []
+        int[] candidates
+
+        float[][] score(List<List<ChatMessage>> conversations, int[][] wanted) {
+            calls << conversations
+            candidates = wanted[0]
+            conversations.collect { List<ChatMessage> c ->
+                String text = c[1].content()[0].toString()
+                boolean about = text =~ /late|courier|arrived|waiting/
+                wanted[0].collect { int id -> id in [10, 11, 12] ? (about ? 4f : -2f) : (about ? -1f : 3f) } as float[]
+            } as float[][]
+        }
+    }
+
+    static JitLlmJudge judge(Scripted s) {
+        new JitLlmJudge('scripted', s, { String w -> ENCODE[w] } as Function<String, List<Integer>>, { Integer id -> DECODE[id] } as Function<Integer, String>)
+    }
+
+    @Test
+    void theAnswerTokensLeaveOutABareSpace() {
+        def ids = JitLlmJudge.answerTokens({ String w -> ENCODE[w] } as Function<String, List<Integer>>, { Integer id -> DECODE[id] } as Function<Integer, String>)
+        assertEquals([10: true, 11: true, 12: true, 20: false, 21: false, 22: false], ids)
+    }
+
+    @Test
+    void theProbabilityIsTheSoftmaxOfYesAgainstNo() {
+        boolean[] yes = [true, false] as boolean[]
+        assertEquals(0.5d, JitLlmJudge.probability([1f, 1f] as float[], yes), 1e-12d)
+        assertEquals(1d / (1d + Math.exp(-2d)), JitLlmJudge.probability([3f, 1f] as float[], yes), 1e-12d)
+        // several spellings of each: summed
+        assertEquals(2d / 3d, JitLlmJudge.probability([0f, 0f, 0f] as float[], [true, true, false] as boolean[]), 1e-12d)
+    }
+
+    @Test
+    void aBatchIsOneScoredCallSharingTheQuestion() {
+        def path = dir.resolve('reviews.parquet')
+        def type = MessageTypeParser.parseMessageType('message r { required int32 id; required int32 stars; required binary text (UTF8); }')
+        def f = new SimpleGroupFactory(type)
+        def w = ExampleParquetWriter.builder(new LocalOutputFile(path)).withConf(new PlainParquetConfiguration()).withType(type).build()
+        def texts = ['arrived late', 'tasty', 'the courier lost it', 'too sweet', 'still waiting', 'nice box']
+        (0..<60).each { int i -> w.write(f.newGroup().append('id', i).append('stars', i % 5 + 1).append('text', texts[i % texts.size()])) }
+        w.close()
+
+        def s = new Scripted()
+        def r = Query.parquet(path).filter('stars <= 3')
+                .semanticFilter(column: 'text', model: judge(s), batch: 8, 'Is this about delivery?')
+                .execute(new CpuBackend())
+        assertEquals(['arrived late', 'the courier lost it', 'still waiting'] as Set, r.rows*.text as Set)
+        assertEquals(1, s.calls.size())                                   // 6 distinct texts, one batch
+        assertEquals(6, s.calls[0].size())
+        assertEquals(1, s.calls[0]*.get(0).collect { it.content()[0].toString() }.toSet().size())   // the same system message: the prefix
+        assertTrue(s.calls[0][0][0].content()[0].toString().contains('Question: Is this about delivery?'))
+        assertEquals([10, 11, 12, 20, 21, 22], s.candidates as List)
+    }
+}
