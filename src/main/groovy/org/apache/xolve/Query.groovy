@@ -15,6 +15,8 @@ import org.apache.xolve.expr.JoinValue
 import org.apache.xolve.expr.Logic
 import org.apache.xolve.expr.Not
 import org.apache.xolve.expr.Rewrites
+import org.apache.xolve.memory.MemoryBudget
+import org.apache.xolve.memory.MemoryBudgetExceeded
 import org.apache.xolve.io.WriteFormat
 import org.apache.xolve.memory.DeviceBatch
 import org.apache.xolve.ops.*
@@ -45,6 +47,8 @@ class Query {
     private Map<Path, List<Integer>> rowGroups
     private List<String> columns
     private int batchSize = 64 * 1024
+    /** this query's memory budget in bytes; null: the default ({@link MemoryBudget#DEFAULT}) */
+    private Long memoryLimit
     /** fuse filter + projection + GROUP BY into one kernel pipeline where possible (-Dxolve.fuse=false to compare) */
     boolean fuse = !'false'.equals(System.getProperty('xolve.fuse'))
     private final List<Map<String, Object>> steps = []
@@ -98,6 +102,7 @@ class Query {
         q.rowGroups = slices.values().any { it != null } ? new LinkedHashMap<Path, List<Integer>>(slices) : null
         q.columns = columns
         q.batchSize = batchSize
+        q.memoryLimit = memoryLimit
         q.fuse = fuse
         q.wanted = wanted
         q.steps.addAll(steps)
@@ -109,6 +114,17 @@ class Query {
     }
 
     Query batchSize(int rows) { batchSize = rows; this }
+
+    /**
+     * The most memory this query may use: a number of bytes, or a string such as {@code '512m'} or
+     * {@code '2g'}. Arrow's allocators count every buffer against it, and a join's build table is
+     * charged too; past it the query stops with {@link MemoryBudgetExceeded}, naming the operator.
+     * Default: {@code -Dxolve.memory}, or half the machine's memory.
+     */
+    Query memory(Object budget) { memoryLimit = MemoryBudget.parse(budget); this }
+
+    /** the budget this query runs with, in bytes */
+    long getMemoryBudget() { memoryLimit != null ? memoryLimit : MemoryBudget.DEFAULT }
 
     /**
      * Only these output columns are wanted. For a plain scan (with at most filter steps, which may
@@ -199,9 +215,12 @@ class Query {
     }
 
     /** the build side of a join step, run and laid out once, and shared by every partition of the query */
-    private static JoinTable joinTable(Map<String, Object> step, Backend backend) {
+    private JoinTable joinTable(Map<String, Object> step, Backend backend) {
         synchronized (step) {
             if (step.table == null) {
+                // the build side runs within the probe query's budget, unless it was given its own
+                def build = (Query) step.build
+                if (build.memoryLimit == null && memoryLimit != null) build.memoryLimit = memoryLimit
                 step.table = JoinTable.build((String) step.name, (Query) step.build, (String) step.buildKey, joinColumns(step), backend)
             }
             (JoinTable) step.table
@@ -446,9 +465,34 @@ class Query {
         needed == null ? null : needed.toList()
     }
 
+    /**
+     * The query's operators, ready to pull batches from, in a memory scope of the query's budget
+     * ({@link #memory}) under {@code allocator}: closing the root operator closes the scope.
+     */
     Operator build(Backend backend, BufferAllocator allocator) {
-        def scan = format.open(files, columns ?: neededColumns(), allocator, batchSize, rowGroups)
+        def memory = new QueryMemory(allocator, memoryBudget)
+        try {
+            memory.wrap(build(backend, memory))
+        } catch (Throwable t) {
+            def reported = memory.translate(t)
+            memory.close()
+            throw reported
+        }
+    }
+
+    private Operator build(Backend backend, QueryMemory memory) {
+        // each operator allocates from its own allocator in the query's scope (named after it once built)
+        BufferAllocator allocator = null
+        def newAllocator = { String kind -> allocator = memory.forOperator(kind) }
+        def attach = { Operator o -> memory.attach(allocator, o); o }
+        newAllocator('scan')
+        def scan = attach(format.open(files, columns ?: neededColumns(), allocator, batchSize, rowGroups)) as Scan
         def steps = plan(scan.outputFields.keySet(), backend)
+        // join tables live outside Arrow's buffers: charged to the budget as estimates
+        this.steps.findAll { it.kind == 'join' && it.table != null }.each { Map<String, Object> step ->
+            def table = (JoinTable) step.table
+            memory.reserve(table.name, table.estimatedBytes())
+        }
         // a leading filter reads only scan columns: the scan may use it to skip what statistics rule out
         // (the parts of it that probe a join's build side are left out)
         if (scan instanceof org.apache.xolve.ops.FilterableScan && steps && steps[0].kind == 'filter') {
@@ -457,38 +501,42 @@ class Query {
         }
         Operator op = scan
         int i = 0
-        def fused = fuse ? tryFuse(steps, scan, backend, allocator) : null
-        if (fused != null) { op = fused[0] as Operator; i = fused[1] as int }
+        def fused = fuse ? tryFuse(steps, scan, backend, newAllocator('aggregate')) : null
+        if (fused != null) { op = attach(fused[0] as Operator); i = fused[1] as int }
         for (; i < steps.size(); i++) {
             def step = steps[i]
+            newAllocator((String) step.kind)
             switch (step.kind) {
                 case 'filter':
                     def next = i + 1 < steps.size() ? steps[i + 1] : null
                     Map<String, Expr> projections = null
                     if (next?.kind == 'project') { projections = (Map<String, Expr>) next.exprs; i++ }   // fuse
                     else if (next?.kind == 'extend' && !hostColumns(next)) { projections = extended(op, next); i++ }
-                    op = new ComputeOperator(op, (Expr) step.expr, projections, backend, allocator)
+                    op = attach(new ComputeOperator(op, (Expr) step.expr, projections, backend, allocator))
                     break
                 case 'project':
-                    op = new ComputeOperator(op, null, (Map<String, Expr>) step.exprs, backend, allocator)
+                    op = attach(new ComputeOperator(op, null, (Map<String, Expr>) step.exprs, backend, allocator))
                     break
                 case 'extend':
                     def host = hostColumns(step)
                     def kernelSide = ((Map<String, Expr>) step.exprs).findAll { String k, Expr e -> !host.containsKey(k) }
-                    if (kernelSide) op = new ComputeOperator(op, null, passThrough(op) + kernelSide, backend, allocator)
-                    if (host) op = new JoinColumnsOperator(op, host, allocator)
+                    if (kernelSide) op = attach(new ComputeOperator(op, null, passThrough(op) + kernelSide, backend, allocator))
+                    if (host) {
+                        if (kernelSide) newAllocator('join columns')
+                        op = attach(new JoinColumnsOperator(op, host, allocator))
+                    }
                     break
                 case 'expand':
-                    op = new JoinExpandOperator(op, (JoinTable) step.table, (String) step.key, (List<String>) step.columns, (boolean) step.left, allocator)
+                    op = attach(new JoinExpandOperator(op, (JoinTable) step.table, (String) step.key, (List<String>) step.columns, (boolean) step.left, allocator))
                     break
                 case 'enrich':
-                    op = new EnrichOperator(op, (String) step.output, (String) step.input, (BatchModel) step.model, allocator)
+                    op = attach(new EnrichOperator(op, (String) step.output, (String) step.input, (BatchModel) step.model, allocator))
                     break
                 case 'custom':
-                    op = ((java.util.function.BiFunction<Operator, BufferAllocator, Operator>) step.stage).apply(op, allocator)
+                    op = attach(((java.util.function.BiFunction<Operator, BufferAllocator, Operator>) step.stage).apply(op, allocator))
                     break
                 case 'aggregate':
-                    op = new HashAggregate(op, (List<String>) step.keys, (List<HashAggregate.Agg>) step.aggs, allocator)
+                    op = attach(new HashAggregate(op, (List<String>) step.keys, (List<HashAggregate.Agg>) step.aggs, allocator))
                     break
             }
         }

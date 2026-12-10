@@ -243,6 +243,23 @@ class JoinTable {
         c
     }
 
+    /**
+     * About how much memory the table holds, for the query's memory budget: the slots (on the
+     * device side and the host's copy), each kernel column's array and validity, and every value as
+     * the host keeps it (a boxed number, or a string's characters).
+     */
+    long estimatedBytes() {
+        long bytes = hostTable.length * 8L                        // IntArray and int[]
+        if (counts != null) bytes += counts.length * 4L
+        columns.values().each { Column c ->
+            if (c.kernelType) bytes += rows * (c.type == 'double' ? 8L : 4L)
+            if (c.valid != null) bytes += rows
+            for (Object v : c.host) bytes += v instanceof CharSequence ? 40L + 2L * ((CharSequence) v).length() : 16L
+            bytes += rows * 8L                                    // the list's references
+        }
+        bytes
+    }
+
     /** what generated code depends on: changes the kernel class when the layout or the types change */
     String getSignature() {
         "$name:$mode:$minKey:$range:$mask:$maxProbe:${unique ? 1 : 'n'}:" + columns.collect { k, c -> "$k=${c.type}${c.valid != null ? '?' : ''}" }.join(',')

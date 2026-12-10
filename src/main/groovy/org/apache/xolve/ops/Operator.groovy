@@ -29,11 +29,14 @@ interface Operator extends AutoCloseable {
         final String name
         long batches, rowsOut, nanos
         String detail = ''
+        /** the operator's allocator, when it runs in a query's memory scope: its peak shows here */
+        org.apache.arrow.memory.BufferAllocator memory
 
         Stats(String name) { this.name = name }
 
         String toString() {
-            String.format('%-34s %6d batches %,12d rows %9.1f ms  %s', name, batches, rowsOut, nanos / 1e6d, detail)
+            String peak = memory == null ? '' : '  peak ' + org.apache.xolve.memory.MemoryBudget.format(memory.peakMemoryAllocation)
+            String.format('%-34s %6d batches %,12d rows %9.1f ms%s  %s', name, batches, rowsOut, nanos / 1e6d, peak, detail)
         }
     }
 }

@@ -138,6 +138,18 @@ class XolveSqlTest {
     }
 
     @Test
+    void aQueryOverItsMemoryBudgetIsRefused() {
+        def small = tables(new XolveSql()).memory('64k')
+        try {
+            small.execute('SELECT s.region, COUNT(*) AS n FROM sales s JOIN regions r ON s.region = r.region GROUP BY s.region', new CpuBackend())
+            assert false, 'not refused'
+        } catch (org.apache.xolve.memory.MemoryBudgetExceeded e) {
+            assert e.message.startsWith('query memory budget of 64.0 KB exceeded'), e.message
+        }
+        assert tables(new XolveSql()).memory('1g').execute('SELECT COUNT(*) AS n FROM sales', new CpuBackend()).rows == [[100_000L]]
+    }
+
+    @Test
     void refusalsSayWhy() {
         ['SELECT COUNT(*) FROM sales WHERE category = \'books\'': 'VARCHAR',
          'SELECT id * 2 FROM sales': 'integer arithmetic',

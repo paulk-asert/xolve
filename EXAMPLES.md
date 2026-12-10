@@ -64,6 +64,10 @@ orders): each probe row then comes out once per match, and the filters and aggre
 join still run as kernels. On Metal, the same answers as the CPU, exactly.
 [§5u](DESIGN.md#5u-built-broadcast-hash-joins-fused-into-the-kernels)
 
+Every query runs within a memory budget (`.memory('2g')`, default half the machine's memory): an
+operator, or a join table, that would go past it stops the query with a message naming it, before
+the machine runs out. [§5x](DESIGN.md#5x-built-memory-budgets-per-query)
+
 ### SQL, through Apache Calcite
 
 ```groovy

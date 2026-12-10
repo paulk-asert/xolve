@@ -64,6 +64,12 @@ class XolveSql {
     private final SchemaPlus schema = Frameworks.createRootSchema(true)
     final Map<String, FileTable> tables = [:]
 
+    /** every query's memory budget (see {@code Query.memory}); null: Xolve's default */
+    private Long memoryBudget
+
+    /** the most memory each query may use: bytes, or a string such as '512m' or '2g' */
+    XolveSql memory(Object budget) { memoryBudget = org.apache.xolve.memory.MemoryBudget.parse(budget); this }
+
     XolveSql table(String name, Path path) { table(name, new ParquetTable(path)) }
 
     /** a table someone else plans (a table format: Iceberg's snapshots, partitions and statistics) */
@@ -160,6 +166,7 @@ class XolveSql {
         RelNode rel = rel(sql)
         def plan = new Plan(sql: sql, calcitePlan: RelOptUtil.toString(rel))
         def frame = translate(rel, plan)
+        if (memoryBudget != null) plan.query.memory(memoryBudget)   // a join's build side inherits it
         if (plan.fields == null) plan.fields = frame.fields
         plan.outputFields = frame.fields
         plan.columns = rel.rowType.fieldNames

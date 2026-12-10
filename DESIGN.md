@@ -1535,8 +1535,8 @@ Query.parquet('orders')
   with a loop of fixed length (no `while` for the device compiler).
 
 Build columns are TornadoVM arrays (with a validity array if any value is NULL). Rows with a NULL
-key never match. Keys may repeat (one-to-many, below). `-Dxolve.join.maxBuildRows` (default 16M) refuses a build side too big to
-broadcast, a first, blunt memory budget. The table is built once per `Query` and shared by its
+key never match. Keys may repeat (one-to-many, below). The table's estimated size is charged to
+the query's memory budget (§5x); `-Dxolve.join.maxBuildRows` (default 16M) also caps its rows. The table is built once per `Query` and shared by its
 partitions (`Query.over`), so DataFusion's partitions (§5n) broadcast it, not rebuild it.
 
 **The probe side is not an operator.** Two expressions, `JoinMatch(table, key)` (is there a build
@@ -1692,6 +1692,56 @@ rows) and 1 of 4 files: 9 ms against 24 ms, with the same counts.
 **Not done:** Parquet's page indexes (column and offset indexes, to skip pages within a row group),
 bloom filters (for equality on high-cardinality columns), and statistics on strings.
 
+## 5x. Built: memory budgets per query
+
+Each query has a memory budget, as each Velox query has a memory pool with a capacity:
+`Query.memory('2g')`, `XolveSql.memory(...)` for every SQL query, or `-Dxolve.memory`. With
+none of these, the default is half the machine's physical memory. Past the budget, the query stops
+with `MemoryBudgetExceeded`, which names the operator that asked, instead of the process or the
+machine running out:
+
+```
+query memory budget of 64.0 KB exceeded: ParquetScan[2 file(s)] asked for 512.0 KB with 0.0 KB in use.
+Raise it with Query.memory(...) or -Dxolve.memory, or narrow the query.
+join: the build side all sales takes about 18.1 MB, more than is left of the query's memory budget of
+4.0 MB (0.0 KB in use). Raise it with Query.memory(...) or -Dxolve.memory, or narrow the query.
+```
+
+**How.** `Query.build` opens a `QueryMemory`: a child of the caller's Arrow allocator, capped at
+the budget, with one child allocator per operator under it. Arrow counts every buffer against the
+cap: scan batches, kernel outputs, aggregate results and a one-to-many join's expanded batches.
+An `AllocationListener` on each operator's allocator records which one was refused, so the
+message can name it. The join table is TornadoVM arrays and host lists, not Arrow buffers, so it
+is charged as an estimate (`JoinTable.estimatedBytes`: slots, kernel arrays, validity, host values)
+through an Arrow `AllocationReservation`, which counts bytes without allocating them. That happens
+before the probe side reads a row, so an oversized build side is refused up front. A join's build
+query runs within the probe query's budget unless it was given its own. Each operator's peak shows
+in the profile (`... 2.4 ms  peak 1.0 MB  ...`).
+
+`build` returns the root operator wrapped, so its profile and children are unchanged. Closing the
+wrapper closes the scope after the operators, so every caller (SQL, DataFusion's partitions, Arrow
+C Data export) runs within a budget unchanged. After a refusal the scope is closed too, and
+`MemoryBudgetTest` checks that the caller's allocator is left with nothing allocated.
+
+**Tests.** `MemoryBudgetTest` covers:
+* budget strings: `512m`, `2G`, `1.5k`;
+* a query within its budget, with every operator's peak in its profile and the same answers as without;
+* a query over its budget, refused with the scan named;
+* the caller's allocator left empty after a refusal;
+* a join table too big for its budget, refused before the probe side runs;
+* a build side running within the probe query's budget;
+* a join that fits.
+
+`XolveSqlTest` adds a SQL join refused under `XolveSql.memory('64k')`.
+
+**Not done:**
+* **Memory outside Arrow isn't counted:** `HashAggregate`'s groups on the JVM heap, the Parquet
+  reader's own page buffers, and device memory on the GPU (TornadoVM allocates it per kernel).
+* **No spilling:** past the budget the query stops; it doesn't spill to disk.
+* **No arbitration between concurrent queries:** each has its own cap, not a share of one pool.
+* **Partitions:** each partition of a query (`Query.over`) charges the shared join table to its own
+  budget.
+
 ## 5. Engine integration: other routes
 
 * **Flink without the fork.** An `AbstractStreamOperator` + `BoundedOneInput` (the FLINK-41296
@@ -1769,9 +1819,9 @@ builds on.
    `BroadcastHashJoinExec`, Flink's lookup joins; Calcite's is done, §5h), building the table on the
    device and expanding one-to-many matches there, and partitioned hash joins for build sides too
    big to broadcast.
-8. **Memory budgets:** a budget per query, with operators reserving against it and a clear refusal
-   when it runs out (`xolve.join.maxBuildRows` is the blunt first one), then spilling, as Velox's
-   memory pools and arbitration do. Joins make this urgent: a build side can outgrow memory.
+8. **Memory beyond the per-query budget** (§5x): counting the JVM heap and device memory, spilling
+   (aggregation and join state to disk) and arbitration between concurrent queries, as Velox's
+   memory pools and arbitration do.
 
 **Data**
 9. **Scanning on the device:** decoding pages on the GPU (cuDF does on NVIDIA), or the Flink SPI's

@@ -93,6 +93,7 @@ JVM options via `-PjvmFlags="..."`:
 | `-Dxolve.minGpuCost=0` | offload every kernel, however cheap |
 | `-Dxolve.fastMath=true` | let the device use fast-math (tests then compare with a tolerance) |
 | `-Dxolve.identities=false` | keep `x * 1`, `x + 0`... (the simplifier drops them by default) |
+| `-Dxolve.memory=2g` | each query's memory budget (default: half the machine's memory); `Query.memory(...)` per query |
 | `-Dxolve.join.maxBuildRows=N` | the largest join build side to broadcast (default 16M rows) |
 | `-Dxolve.fuse=false` | plan FilterProject + HashAggregate instead of the fused pipeline |
 | `-Dxolve.rowsPerItem=N` | rows per work item in fused kernels (default: by backend and batch size) |
