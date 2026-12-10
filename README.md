@@ -14,11 +14,14 @@ tested in this repo; dashed ones are on the roadmap (Apache Ossie, a Groovy data
 Burr, jitLLM and Velox as a peer engine). `python3 docs/img/make-overview.py docs/img/xolve-overview.svg`
 regenerates it.
 
+<!-- IntelliJ's Markdown preview resolves <img src> to the local file but not <source srcset>, so a
+     source that matches there shows nothing: the img is the dark version (a dark IDE falls through to
+     it) and only light-scheme or reduced-motion readers get a source (GitHub resolves both). -->
 <picture>
-  <source srcset="docs/img/query-path-dark-still.png" media="(prefers-color-scheme: dark) and (prefers-reduced-motion: reduce)">
-  <source srcset="docs/img/query-path-still.png" media="(prefers-reduced-motion: reduce)">
-  <source srcset="docs/img/query-path-dark.gif" media="(prefers-color-scheme: dark)">
-  <img src="docs/img/query-path.gif" width="800" alt="One run of a star-schema query, looped. Above a box labelled fused kernel, the regions dimension is filtered (weight > 0.5) once: three of its seven rows stay behind and four drop into a join table. A sweep down the sales file's row-group footers marks two row groups skipped, because their qty statistics rule out qty > 3. Each of the four remaining row groups sends a batch of rows into the kernel, where they pass a qty > 3 gate (failures drop into a filtered-out tray), then a probe of the join table (rows with no match drop into a no-match tray, matches take their region's colour), then fall into one bin per region. Four result rows appear with each bin's count, and counters along the bottom track row groups read, rows read, filtered, unmatched, aggregated and result rows.">
+  <source srcset="docs/img/query-path-still.png" media="(prefers-color-scheme: light) and (prefers-reduced-motion: reduce)">
+  <source srcset="docs/img/query-path-dark-still.png" media="(prefers-reduced-motion: reduce)">
+  <source srcset="docs/img/query-path.gif" media="(prefers-color-scheme: light)">
+  <img src="docs/img/query-path-dark.gif" width="800" alt="One run of a star-schema query, looped. Above a box labelled fused kernel, the regions dimension is filtered (weight > 0.5) once: three of its seven rows stay behind and four drop into a join table. A sweep down the sales file's row-group footers marks two row groups skipped, because their qty statistics rule out qty > 3. Each of the four remaining row groups sends a batch of rows into the kernel, where they pass a qty > 3 gate (failures drop into a filtered-out tray), then a probe of the join table (rows with no match drop into a no-match tray, matches take their region's colour), then fall into one bin per region. Four result rows appear with each bin's count, and counters along the bottom track row groups read, rows read, filtered, unmatched, aggregated and result rows.">
 </picture>
 
 How one query runs inside the brick (illustrative data): the dimension's filter runs once while its
