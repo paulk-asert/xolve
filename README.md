@@ -5,14 +5,19 @@ TornadoVM (+ jitLLM). [EXAMPLES.md](EXAMPLES.md) is a tour of the features, one 
 [DESIGN.md](DESIGN.md) has the design and the measurements, and [PITCH.md](PITCH.md) says why other
 Apache projects might care.
 
-![Xolve under Spark, Flink, Beam, Wayang, its own SQL front end, Groovy and Python, with models in the query](docs/img/xolve-overview.svg)
+<picture>
+  <source srcset="docs/img/xolve-overview.svg" media="(prefers-color-scheme: light)">
+  <img src="docs/img/xolve-overview-dark.svg" alt="Xolve under Spark, Flink, Beam, Wayang, its own SQL front end, Groovy and Python, with models in the query">
+</picture>
 
 The same Xolve brick sits under every stack, as Velox does under Presto, Spark (Gluten) and
 PyTorch, and models run inside it: a trained fraud-scoring network compiles into the same fused
 kernel as the analytics around it, under every engine (DESIGN.md §5o). Solid shapes are built and
 tested in this repo; dashed ones are on the roadmap (Apache Ossie, a Groovy dataflow DAG,
 Burr, jitLLM and Velox as a peer engine). `python3 docs/img/make-overview.py docs/img/xolve-overview.svg`
-regenerates it.
+regenerates it (add `--dark` for `xolve-overview-dark.svg`, the version for dark pages; as for
+the figure below, the dark one is the `<img>` and the light one a `<source>`, so IntelliJ's preview
+shows it too).
 
 <!-- IntelliJ's Markdown preview resolves <img src> to the local file but not <source srcset>, so a
      source that matches there shows nothing: the img is the dark version (a dark IDE falls through to

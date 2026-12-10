@@ -2,7 +2,10 @@
 
 Status: working prototype, December 2026. Xolve is a working name.
 
-![Xolve under Spark, Flink, Beam, Wayang, its own SQL front end, Groovy and Python, with models in the query](docs/img/xolve-overview.svg)
+<picture>
+  <source srcset="docs/img/xolve-overview.svg" media="(prefers-color-scheme: light)">
+  <img src="docs/img/xolve-overview-dark.svg" alt="Xolve under Spark, Flink, Beam, Wayang, its own SQL front end, Groovy and Python, with models in the query">
+</picture>
 
 * Xolve overview: one execution engine brick under many stacks. Solid
 shapes are built: Spark (§5e, §5f; through Gluten, §5k), Flink (§5b), Beam (§5i), Wayang (§5g), Python through

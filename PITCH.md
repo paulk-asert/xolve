@@ -16,7 +16,10 @@ time. Velox's answer was to build it once in C++ and plug it in everywhere. Xolv
 in Groovy and Java on Arrow, with GPU offload through TornadoVM. Your project keeps its planner,
 its API and its users; Xolve sits underneath and does the numeric work.
 
-![Xolve under Spark, Flink, Beam, Wayang, its own SQL front end, Groovy and Python, with models in the query](docs/img/xolve-overview.svg)
+<picture>
+  <source srcset="docs/img/xolve-overview.svg" media="(prefers-color-scheme: light)">
+  <img src="docs/img/xolve-overview-dark.svg" alt="Xolve under Spark, Flink, Beam, Wayang, its own SQL front end, Groovy and Python, with models in the query">
+</picture>
 
 ## Why not just use the projects directly?
 

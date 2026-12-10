@@ -1,8 +1,26 @@
-# Generates xolve-overview.svg: python3 docs/img/make-overview.py docs/img/xolve-overview.svg
+# Generates xolve-overview.svg, or with --dark the version for dark pages (GitHub's #0d1117):
+#   python3 docs/img/make-overview.py docs/img/xolve-overview.svg
+#   python3 docs/img/make-overview.py docs/img/xolve-overview-dark.svg --dark
 # Solid shapes are built in this repo; dashed ones are on the roadmap (DESIGN.md section 8).
 import sys
 
 out = sys.argv[1]
+DARK = '--dark' in sys.argv[2:]
+
+
+def c(light, dark):
+    return dark if DARK else light
+
+
+def mix(a, b, t):
+    pa, pb = [int(a[i:i + 2], 16) for i in (1, 3, 5)], [int(b[i:i + 2], 16) for i in (1, 3, 5)]
+    return '#' + ''.join(f'{round(x + (y - x) * t):02x}' for x, y in zip(pa, pb))
+
+
+BG = c('#ffffff', '#0d1117')        # the page, and the inside of chips and dashed shapes
+INK = c('#1f2937', '#e6edf3')       # column titles
+TEXT = c('#334155', '#c9d1d9')      # legend
+MUTED = c('#64748b', '#8b949e')
 bw, bh, d = 178, 52, 16          # brick width, height, depth offset
 gap = 18                          # vertical gap between bricks
 step = bw + 46                    # column pitch
@@ -42,11 +60,12 @@ def brick(x, y, colors, label, dashed=False, big=False):
     pts_top = f'{x},{y} {x+d},{y-d*0.6} {x+bw+d},{y-d*0.6} {x+bw},{y}'
     pts_side = f'{x+bw},{y} {x+bw+d},{y-d*0.6} {x+bw+d},{y+bh-d*0.6} {x+bw},{y+bh}'
     if dashed:
-        dash = f'fill="#ffffff" stroke="{front}" stroke-width="1.6" stroke-dasharray="6 4"'
+        line = c(front, top)
+        dash = f'fill="{BG}" stroke="{line}" stroke-width="1.6" stroke-dasharray="6 4"'
         s.append(f'<polygon points="{pts_top}" {dash}/>')
         s.append(f'<polygon points="{pts_side}" {dash}/>')
         s.append(f'<rect x="{x}" y="{y}" width="{bw}" height="{bh}" {dash}/>')
-        fill = front
+        fill = line
     else:
         s.append(f'<polygon points="{pts_top}" fill="{top}"/>')
         s.append(f'<polygon points="{pts_side}" fill="{side}"/>')
@@ -58,13 +77,16 @@ def brick(x, y, colors, label, dashed=False, big=False):
 
 
 def band(y, h, title, chips, fill, stroke, ink):
-    """a full-width band with a title on the left and chips: (label, dashed)"""
+    """a full-width band with a title on the left and chips: (label, dashed); in the dark, a tint of
+    the stroke colour on the page, with text a light shade of it"""
+    if DARK:
+        fill, ink = mix(BG, stroke, 0.16), mix(stroke, '#ffffff', 0.6)
     s = [f'<rect x="{x0}" y="{y}" width="{content_w}" height="{h}" rx="8" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>',
          text(x0 + 18, y + h / 2 + 5, title, 15, 800, ink, 'start')]
     cx = x0 + 300
     for label, dashed in chips:
         w = 22 + sum(9.6 if c.isupper() else 7.4 for c in label)
-        style = f'fill="#ffffff" stroke="{stroke}" stroke-width="1.4"' + (' stroke-dasharray="6 4"' if dashed else '')
+        style = f'fill="{BG}" stroke="{stroke}" stroke-width="1.4"' + (' stroke-dasharray="6 4"' if dashed else '')
         s.append(f'<rect x="{cx}" y="{y + 8}" width="{w}" height="{h - 16}" rx="6" {style}/>')
         s.append(text(cx + w / 2, y + h / 2 + 5, label, 13.5, 700 if not dashed else 600, ink))
         cx += w + 14
@@ -91,11 +113,11 @@ extra_y = y + 34                  # the optional dashed brick above a column
 top_y = extra_y + bh + gap + 6
 for i, (name, colors, layers, roadmap, note, extra) in enumerate(columns):
     x = x0 + i * step + (dots_w if i == n - 1 else 0)
-    title_fill = '#64748b' if roadmap else '#1f2937'
+    title_fill = MUTED if roadmap else INK
     svg.append(text(x + bw / 2 + d / 2, y + 6, name + (' (roadmap)' if roadmap else ''), 17, 700, title_fill))
     if note:
         nw = sum(8.0 if c.isupper() else 6.6 for c in note) + 18
-        svg.append(f'<rect x="{x + bw/2 + d/2 - nw/2}" y="{y + 14}" width="{nw}" height="22" rx="5" fill="#ffffff" '
+        svg.append(f'<rect x="{x + bw/2 + d/2 - nw/2}" y="{y + 14}" width="{nw}" height="22" rx="5" fill="{BG}" '
                    f'stroke="{colors[0]}" stroke-width="1.2" stroke-dasharray="5 3"/>')
         svg.append(text(x + bw / 2 + d / 2, y + 30, note, 12, 600, colors[0]))
     if extra:
@@ -114,18 +136,19 @@ for k in range(4):
 y = top_y + 5 * (bh + gap) + 14
 
 # ---- under every Xolve brick
-svg.append(f'<rect x="{x0}" y="{y}" width="{content_w}" height="44" rx="8" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>')
-svg.append(text(x0 + 18, y + 27, 'UNDER EVERY XOLVE BRICK', 15, 800, '#0f5f59', 'start'))
+TEAL_LINE, TEAL_INK = c('#0f766e', '#14b8a6'), c('#0f5f59', '#5eead4')
+svg.append(f'<rect x="{x0}" y="{y}" width="{content_w}" height="44" rx="8" fill="{c("#f0fdfa", mix(BG, "#0f766e", 0.25))}" stroke="{TEAL_LINE}" stroke-width="1.5"/>')
+svg.append(text(x0 + 18, y + 27, 'UNDER EVERY XOLVE BRICK', 15, 800, TEAL_INK, 'start'))
 svg.append(text(x0 + 300, y + 27, 'Arrow columns shared with TornadoVM · generated Groovy kernels · GPU or CPU',
-                14, 600, '#0f5f59', 'start'))
+                14, 600, TEAL_INK, 'start'))
 # the C Data export (built) and the native engines that would use it (roadmap), right-aligned
 cx = x0 + content_w - 10
 for label, dashed in [('PEER: VELOX', True), ('PEER: DATAFUSION (Java)', False), ('ARROW C DATA via FFM', False)]:
     w = sum(9.2 if c.isupper() else 7.2 for c in label) + 20
     cx -= w
-    style = 'fill="#ffffff" stroke="#0f766e" stroke-width="1.4"' + (' stroke-dasharray="6 4"' if dashed else '')
+    style = f'fill="{BG}" stroke="{TEAL_LINE}" stroke-width="1.4"' + (' stroke-dasharray="6 4"' if dashed else '')
     svg.append(f'<rect x="{cx}" y="{y + 8}" width="{w}" height="28" rx="6" {style}/>')
-    svg.append(text(cx + w / 2, y + 27, label, 13, 700 if not dashed else 600, '#0f5f59'))
+    svg.append(text(cx + w / 2, y + 27, label, 13, 700 if not dashed else 600, TEAL_INK))
     cx -= 10
 y += 56
 # ---- models run inside Xolve's step: analytics and AI in one query (DESIGN.md 5o, 5c)
@@ -142,20 +165,20 @@ y += 46 + 44
 # ---- legend and wordmark
 lx = x0
 svg.append(f'<rect x="{lx}" y="{y - 14}" width="34" height="20" fill="#0f766e"/>')
-svg.append(text(lx + 44, y + 1, 'built in this repo', 14, 600, '#334155', 'start'))
-svg.append(f'<rect x="{lx + 190}" y="{y - 14}" width="34" height="20" fill="#ffffff" stroke="#0f766e" stroke-width="1.6" stroke-dasharray="6 4"/>')
-svg.append(text(lx + 234, y + 1, 'roadmap', 14, 600, '#334155', 'start'))
+svg.append(text(lx + 44, y + 1, 'built in this repo', 14, 600, TEXT, 'start'))
+svg.append(f'<rect x="{lx + 190}" y="{y - 14}" width="34" height="20" fill="{BG}" stroke="{TEAL_LINE}" stroke-width="1.6" stroke-dasharray="6 4"/>')
+svg.append(text(lx + 234, y + 1, 'roadmap', 14, 600, TEXT, 'start'))
 wx = x0 + content_w - 400
 svg.append(f'<g transform="translate({wx},{y + 4})">'
-           f'<circle cx="26" cy="-12" r="22" fill="none" stroke="#0f766e" stroke-width="3"/>'
+           f'<circle cx="26" cy="-12" r="22" fill="none" stroke="{TEAL_LINE}" stroke-width="3"/>'
            f'<circle cx="26" cy="-12" r="9" fill="#14b8a6"/>'
-           f'<ellipse cx="26" cy="-12" rx="34" ry="12" fill="none" stroke="#0f766e" stroke-width="2" transform="rotate(-30 26 -12)"/>'
-           f'<text x="70" y="0" font-size="44" font-weight="800" fill="#0f3d3a">Xolve</text>'
-           f'<text x="200" y="-6" font-size="15" fill="#475569">a JVM-native composable</text>'
-           f'<text x="200" y="12" font-size="15" fill="#475569">execution engine</text></g>')
+           f'<ellipse cx="26" cy="-12" rx="34" ry="12" fill="none" stroke="{TEAL_LINE}" stroke-width="2" transform="rotate(-30 26 -12)"/>'
+           f'<text x="70" y="0" font-size="44" font-weight="800" fill="{c("#0f3d3a", "#e6edf3")}">Xolve</text>'
+           f'<text x="200" y="-6" font-size="15" fill="{c("#475569", MUTED)}">a JVM-native composable</text>'
+           f'<text x="200" y="12" font-size="15" fill="{c("#475569", MUTED)}">execution engine</text></g>')
 H = y + 40
 
 head = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W:.0f}" height="{H:.0f}" viewBox="0 0 {W:.0f} {H:.0f}" font-family="Helvetica, Arial, sans-serif">',
-        f'<rect width="{W:.0f}" height="{H:.0f}" fill="#ffffff"/>']
+        f'<rect width="{W:.0f}" height="{H:.0f}" fill="{BG}"/>']
 open(out, 'w').write('\n'.join(head + svg + ['</svg>']))
 print('written', out, f'{W:.0f}x{H:.0f}')
