@@ -2,8 +2,8 @@
 
 A JVM-native, ASF-flavoured take on a composable execution engine: Arrow + Parquet + Groovy +
 TornadoVM (+ jitLLM). [EXAMPLES.md](EXAMPLES.md) is a tour of the features, one runnable example each;
-[DESIGN.md](DESIGN.md) has the design and the measurements, and [PITCH.md](PITCH.md) says why other
-Apache projects might care.
+[DESIGN.md](DESIGN.md) has the design and the measurements, [NOTES.md](NOTES.md) the history behind
+it, and [PITCH.md](PITCH.md) says why other Apache projects might care.
 
 **Status:** an experimental prototype, exploring a Velox-style shared execution layer for the JVM.
 It is not production hardened.
@@ -59,7 +59,7 @@ The same Xolve brick sits under every stack, as Velox does under Presto, Spark (
 PyTorch, and models run inside it: a trained fraud-scoring network compiles into the same fused
 kernel as the analytics around it, under every engine (DESIGN.md §5o). Solid shapes are built and
 tested in this repo; dashed ones are on the roadmap (Apache Ossie, a Groovy dataflow DAG,
-Burr, jitLLM and Velox as a peer engine). `python3 docs/img/make-overview.py docs/img/xolve-overview.svg`
+Burr, embeddings through jitLLM, and Velox as a peer engine). `python3 docs/img/make-overview.py docs/img/xolve-overview.svg`
 regenerates it (add `--dark` for `xolve-overview-dark.svg`, the version for dark pages; as for
 the figure below, the dark one is the `<img>` and the light one a `<source>`, so IntelliJ's preview
 shows it too).

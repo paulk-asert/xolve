@@ -152,9 +152,10 @@ for label, dashed in [('PEER: VELOX', True), ('PEER: DATAFUSION (Java)', False),
     cx -= 10
 y += 56
 # ---- models run inside Xolve's step: analytics and AI in one query (DESIGN.md 5o, 5c)
-svg.append(band(y, 46, 'MODELS IN THE QUERY', [('NEURAL NET compiled into the fused kernel: fraud scoring, same model in every engine', False),
+svg.append(band(y, 46, 'MODELS IN THE QUERY', [('NEURAL NET in the fused kernel: fraud scoring, same model in every engine', False),
                                                 ('JITNN: k-means on the GPU', False),
-                                                ('JITLLM: LLMs · embeddings · vector search', True)],
+                                                ('VECTOR SEARCH · JITLLM JUDGE', False),
+                                                ('JITLLM: EMBEDDINGS', True)],
                 '#fdf4ff', '#a21caf', '#701a75'))
 y += 58
 svg.append(band(y, 46, 'STORAGE', [('APACHE PARQUET', False), ('APACHE ORC', False), ('APACHE ICEBERG tables', False),

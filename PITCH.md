@@ -63,6 +63,11 @@ model per row in the JVM. Flink SQL with the model's step in Xolve: 2.4× faster
 Beam with `XolveRead`: 17–120× faster than Beam SQL alone, depending on the runner. And because the analytics sit next to the model, the same query shows
 where the model is wrong: in one region it expects 11,600 frauds and the labels show 16,800.
 
+Retrieval works the same way. Vector search filters and scores every row in the fused kernel,
+and a language model judges only the best few, in-process through jitLLM: Mistral 7B on the laptop
+GPU takes 4.8 s for the demo query. It sits behind Spring AI's `VectorStore` and LangChain4j's
+`EmbeddingStore`, giving the same results as their in-memory reference stores.
+
 **Correctness is designed in, not assumed.** When Xolve can't run something exactly (strings,
 some null semantics, a type it doesn't support), it refuses and the host engine runs it instead.
 It doesn't return an approximate answer. Every integration is tested against the host engine
@@ -74,8 +79,12 @@ earlier batches, and NaN and -0.0 ordering in DataFusion pushdown.
 - **Beam:** `XolveRead` and a Beam SQL table provider. The same pipeline runs on the Direct,
   Flink and Spark runners.
 - **Flink:** a planner rule hands supported steps of a query to Xolve.
-- **Spark:** an optimizer rule, and a backend for Gluten.
-- **Wayang:** a Xolve platform that Wayang's cost-based optimizer can pick.
+- **Spark:** an optimizer rule that also takes over broadcast hash joins, and a backend for Gluten.
+- **Wayang:** a Xolve platform that Wayang's cost-based optimizer can pick, including for
+  `wayang-spatial`'s `SpatialFilterOperator`.
+- **Sedona:** `ST_Contains`, `ST_Intersects`, `ST_DWithin` and the other OGC predicates over points
+  and constant polygons run in Xolve's kernels with JTS's answers, and Parquet row groups outside
+  the shape's bounding box are skipped. Other geometry stays with Sedona, with the reason.
 - **Calcite:** a front end where Calcite does parsing and typing and Xolve executes.
 - **Iceberg:** Xolve executes over Iceberg tables, with partition pruning and time travel.
 - **Arrow:** a pure-Java (FFM) Arrow C Data exporter, Flight into Python (pyarrow, pandas,
@@ -83,17 +92,19 @@ earlier batches, and NaN and -0.0 ordering in DataFusion pushdown.
 - **Superset:** a dashboard over Xolve through Flight SQL, ADBC and a small SQLAlchemy dialect. Its
   charts are the fraud model's analytics, and each Superset query is one Xolve plan
   ([screenshot](docs/img/superset-fraud-dashboard.png)).
-- **Airflow:** Xolve jobs as tasks in Airflow's new Java SDK.
+- **Airflow:** Xolve jobs as tasks through Airflow's Java SDK (Airflow 3.4).
 - **DataFusion:** a peer, not a rival. DataFusion's SQL runs over Xolve tables, with filter
   pushdown.
-- **Groovy:** a DSL that compiles to fused kernels.
+- **Groovy:** a DSL that compiles to fused kernels, with expressions written as strings or as
+  closures checked at compile time.
 
 ## Where it stands
 
 Say this up front; ASF reviewers will find it anyway.
 
-- **It's a prototype:** single node, and numeric columns only (int, float, double). There are no
-  joins, and string support is limited.
+- **It's a prototype:** single node. Kernels compute on numeric columns; strings work as join
+  keys and pass through queries, but a filter on a string column is refused. Joins are broadcast
+  hash joins only: a large table joined to a small one.
 - **It doesn't win everywhere on CPU.** DataFusion alone is faster on plain scans (10 ms vs
   22–29 ms, with Xolve's scan split into parallel partitions). Through Gluten, Spark plus Xolve was slower
   than Spark alone (376 ms vs 257 ms) because rows cross back and forth.
@@ -104,8 +115,8 @@ Say this up front; ASF reviewers will find it anyway.
 - **One machine:** all numbers come from one Apple laptop (Metal). We haven't measured CUDA or a
   cluster.
 
-Across every integration, the lesson was the same: **performance is decided by how many rows
-cross between engines.** Xolve pays off when it runs a whole fused stage and hands back results,
+Across every integration, the same rule holds: **performance is decided by how many rows cross
+between engines.** Xolve pays off when it runs a whole fused stage and hands back results,
 and it pays least when it only scans.
 
 ## The ask
@@ -114,7 +125,8 @@ and it pays least when it only scans.
    under, and we'll measure it with you.
 2. **Help define the operator contract:** Arrow in and out, refuse rather than approximate, and a
    cost model the host can query. The integration code should end up in your project, not ours.
-3. **Bring contributors** for faster parallel scans, joins, strings, CUDA backends and ORC.
+3. **Bring contributors** for faster parallel scans, joins beyond broadcast hash joins, strings in
+   kernels and CUDA backends.
 
 *Velox showed that engines shouldn't each rebuild execution; Xolve offers that for the ASF's JVM
 projects, in the language you already ship, under ASF governance.*

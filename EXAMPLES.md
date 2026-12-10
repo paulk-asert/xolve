@@ -457,7 +457,7 @@ lines DolphinScheduler hands to the next task:
 
 ## 7. What's next
 
-The dashed items in the [overview diagram](docs/img/xolve-overview.svg), and [DESIGN.md §8](DESIGN.md#8-roadmap):
+The dashed items in the [overview diagram](docs/img/xolve-overview.svg), and [DESIGN.md §7](DESIGN.md#7-roadmap):
 
 * **Apache Ossie (incubating):** a semantic layer, where a metric request compiles to one fused
   Xolve query.

@@ -1,6 +1,7 @@
 # Xolve: a JVM-native composable execution engine
 
-Status: working prototype, December 2026. Xolve is a working name.
+Status: working prototype, December 2026. Xolve is a working name. How the design got here (prior
+art, alternatives not taken, options tried and removed, upstream asks) is in [NOTES.md](NOTES.md).
 
 <picture>
   <source srcset="docs/img/xolve-overview.svg" media="(prefers-color-scheme: light)">
@@ -14,7 +15,8 @@ Groovy DSL (§2), Airflow (§6), Parquet, and, under every Xolve brick, Arrow co
 TornadoVM, generated kernels for the GPU or the CPU (§3), the C Data export through FFM (§5l),
 Iceberg tables (§5m), DataFusion Java as a peer engine (§5n), object stores through OpenDAL (§5p), ORC files (§5q), DolphinScheduler workflows (§5r), Apache Superset dashboards over Arrow Flight SQL (§5s), Jupyter notebooks in Groovy (§5t), and models in the query: a trained
 neural network compiled into the fused kernel, the same model under every engine (§5o), and jitNN
-models (§5c). Dashed shapes are the roadmap (§8): jitLLM (LLMs, embeddings, vector search),
+models (§5c), vector search with a jitLLM judge (§5z, §5za). Dashed shapes are the roadmap (§7):
+embeddings computed in the query through jitLLM,
 Burr for AI agents and LLM apps, a semantic layer (Apache Ossie, incubating) between the
 applications and the engines, a Groovy dataflow DAG (the Hamilton question, §6), peer engines exchanging Arrow
 batches through the C Data interface (Velox).*
@@ -81,7 +83,7 @@ Query.parquet('build/sales')
   the CPU, `gradle testGpu` on the device). With strict floating point (the default), Metal
   matches the CPU **bit for bit**: 306,103 rows over 200 random expressions using `+ - * /`,
   comparisons, `abs`, `least` and `greatest`. With `-Dxolve.fastMath=true` the rows agree within
-  1e-5 relative. Transcendental functions are not in the random set; see §5a.
+  1e-5 relative. Transcendental functions are not in the random set; see §4.
 * **Runtime.** TornadoVM 8.2.0 from Maven Central (`tornado-runtime` plus
   `tornado-drivers-metal|opencl|cuda`) on a plain JVM: no SDK, no launcher. The SDK route remains
   as `runGpuSdk`/`testGpuSdk`.
@@ -104,12 +106,8 @@ Query.parquet('build/sales')
    expect a header (`TornadoNativeArray.ARRAY_HEADER`, 16 bytes) directly before the data. Each
    column buffer is allocated header + data from an Arrow allocator. Arrow gets a slice after the
    header via `loadFieldBuffers`, and TornadoVM wraps the whole allocation with
-   `FloatArray/IntArray/ByteArray.fromSegmentShallow`. This removes the copy loop that cost about
-   1.6 s per iteration in the Groovy + Flink + TornadoVM K-means post. TornadoVM still moves data
+   `FloatArray/IntArray/ByteArray.fromSegmentShallow`, with no copy loop. TornadoVM still moves data
    between host and device for each execution; on discrete GPUs that is a PCIe transfer.
-   *Upstream ask:* a TornadoVM wrap that takes a header-less segment (data offset) would let any
-   Arrow buffer, for example one from Spark's `ArrowColumnVector`, be used without
-   `DeviceColumn.copyOf`.
 2. **Recycled batches, bound plans.** Operators refill the same `DeviceBatch`, so each
    `TornadoExecutionPlan` is built once per operator with its buffers bound. The row count goes in
    a one-element `meta` IntArray, so tail batches don't need a new plan.
@@ -143,8 +141,13 @@ Query.parquet('build/sales')
   that leaks a double is fatal there and triggers the CPU fallback.
 * **Metal compiles with fast-math by default.** Division is then about 1 ulp off and the sign of
   zero is not kept. `TornadoExecutionPlan.withStrictFloatingPoint()` turns that off per plan;
-  Xolve uses it by default, and on this hardware it costs nothing measurable. Transcendental
-  functions are a separate question (§5a).
+  Xolve uses it by default, and on this hardware it costs nothing measurable.
+* **Transcendental functions can drift on the device.** Device `exp`, `ln`, `pow`, the trig
+  functions and `tanh` differ from `java.lang.Math` ([flink-jitsql](https://github.com/beestream-ai/flink-jitsql) measured 36.9% of scores
+  different, up to 23 ulp), and in a *filter* that changes which rows a query returns.
+  `Functions.DRIFT_SENSITIVE` lists them: the Flink and Spark translators keep a filter that uses
+  one with the engine, and offload projections, where a small difference is allowed. Making that
+  Xolve's own placement rule, per device, is roadmap item 6.
 * **A cast in `@CompileStatic` code can be a lock.** A cast from an interface to a class
   (`(IntVector) v` for a `FieldVector v`) compiles to an `invokedynamic` cast (Groovy 4, 5 and 6
   alike), not a `checkcast`. When several classes pass one such site, it looks up Groovy's
@@ -168,59 +171,6 @@ Query.parquet('build/sales')
   (`ThreadLocalCodecs`). `readNextRowGroup()` also releases the previous row group, so a prefetch
   uses `readRowGroup(i)`, which doesn't.
 
-## 5a. Prior art next door: beestream-ai/flink-jitsql
-
-[flink-jitsql](https://github.com/beestream-ai/flink-jitsql) (Beestream, Apache-2.0, about 38K
-lines of Java, research code) offloads ordinary Flink SQL to an NVIDIA GPU through TornadoVM. A
-Flink fork (`beestream-ai/flink`, branch `gpu-offload`, not in any release; a FLIP would be needed)
-adds an accelerator SPI: the planner lowers subtrees to a device-neutral **accelerator IR**
-(`AccelProject`, `AccelFilter`, `AccelAggregate`, `AccelJoin`, `AccelSort`, `AccelCall`...) and a
-`ServiceLoader`-discovered `AcceleratorProvider` accepts or refuses each subtree with a cost and a
-reason.
-
-The two projects made the same core bets independently: TornadoVM, kernels generated per query and
-compiled at runtime, a filter that writes a mask instead of compacting, a cost floor before
-offloading (about 96 weighted ops per row on an RTX 4070 there, 40 here on an M4 Pro with unified
-memory), and serving kernel bytecode to TornadoVM through the class loader (they write a temp
-directory; Xolve serves the bytes from memory). Both hit the same Amdahl wall: the source is about
-89% of their offloaded job and about 85% of Xolve's demo query.
-
-| | flink-jitsql | Xolve |
-|---|---|---|
-| Shape | Flink planner plugin: no query API at all | engine-neutral library (Velox-like) |
-| Interchange | Flink `RowData` → staged TornadoVM arrays (a gather) | Arrow buffers that *are* TornadoVM arrays |
-| Devices | NVIDIA (CUDA kernels + cuDF via `tornado-cudf`) | any TornadoVM backend; Metal tested |
-| Precision | evaluates in double | float (Apple GPUs have no fp64) |
-| Nulls | refused (inputs must be NOT NULL) | full SQL three-valued logic |
-| Operators | Calc, GROUP BY, joins, sorts, over-aggregates; device-resident Parquet regions | Calc, CPU hash aggregate |
-| Failure policy | refuse while planning; a failure at run time fails the task | run-time fallback to the CPU per operator |
-
-**What Xolve should take from it**
-
-1. *Drift-sensitive predicates.* Device transcendentals differ from `java.lang.Math` (they
-   measured 36.9% of scores different, up to 23 ulp), and in a *filter* that changes which rows a
-   query returns. flink-jitsql refuses to offload filters that use `exp`, `ln`, `pow`, the trig
-   functions or `tanh`, and allows small differences in projections. Xolve's placement should do
-   the same, per device.
-2. *Strict arithmetic by default.* They need `tornado.enable.fma=false` plus the `repro` NVRTC
-   profile on CUDA. Xolve uses `withStrictFloatingPoint()` per plan.
-3. *Decide while planning, with reasons.* An `EXPLAIN` that says per subtree why it stayed on the
-   CPU, and metrics for decisions made on the machine.
-4. *Library operators where kernels can't go.* cuDF for group by, sort and stream compaction, and
-   fetching only the surviving prefix (in their measurement, 0.75 MiB → 0.075 MiB at 10%
-   selectivity).
-
-**What Xolve brings to it:** zero-copy Arrow input (no gather step for columnar sources), null
-handling, a portable float path for Metal/OpenCL, and Groovy as the front end.
-
-**How they would fit together:** Xolve as a second `AcceleratorProvider` for that SPI. The
-accelerator IR maps almost one-to-one onto Xolve's `Expr` (`AccelInputRef`→`Col`,
-`AccelLiteral`→`Lit`, `AccelCall`→`Arith`/`Cmp`/`Logic`/`Call`), so a small translator would put
-Xolve under Flink SQL with no planner work. For the ASF, the shared, vendor-neutral piece is the
-**accelerator SPI and IR in Flink itself (the FLIP)**. Providers such as flink-jitsql and Xolve
-compete on top of it, the way Velox and DataFusion both sit under Spark. A Spark counterpart would
-use the same IR shape behind a Gluten-style `ColumnarRule`.
-
 ## 5b. Built: Xolve as a Flink accelerator provider (`xolve-flink/`)
 
 Xolve implements the fork's `AcceleratorProvider`. With `table.exec.accelerator.enabled`,
@@ -232,9 +182,8 @@ ordinary Flink SQL (no hints) is offered to Xolve one Calc at a time, through `S
   Infinity), not Spark's NULL. Anything that would differ is **declined with a reason**, and Flink
   keeps its own operator: integer arithmetic (wraps in Flink), casts to INT, MOD, REGEXP, UDFs,
   computed non-numeric columns, and filters using drift-sensitive functions.
-* **Nullable columns are accepted.** The fork's planner has passed nullability through since its
-  milestone M2.9 ("the provider decides"); flink-jitsql declines nullable inputs, while Xolve
-  evaluates SQL three-valued logic.
+* **Nullable columns are accepted.** The fork's planner passes nullability through ("the provider
+  decides"), and Xolve evaluates SQL three-valued logic.
 * **Per-device decisions in `accept()`:** DOUBLE work is declined on a device without fp64 (Apple
   GPUs), with the device named in the reason. The claimed speed-up comes from Xolve's cost model.
 * **`XolveCalcOperator`** writes Flink rows straight into the device-visible Arrow columns
@@ -283,8 +232,7 @@ multithreaded Java Vector API CPU backend.
 `DeviceColumn`'s data buffer (the memory Arrow sees). `ColumnTensors` wraps a column as a tensor
 through `Storage.ofHost(column.values, F32, rows)` and stacks columns into `[rows, features]` on
 jitNN's device. jitNN has a public zero-copy factory only for `HalfFloatArray`, so the private
-`Tensor` constructor is reached by reflection in that one class. **Upstream ask:**
-`Tensor.of(FloatArray, int numel, int... dims)`. Batches with nulls take a copying path, since a
+`Tensor` constructor is reached by reflection in that one class. Batches with nulls take a copying path, since a
 tensor has no validity bitmap.
 
 **`TensorModelOperator`** applies a model to feature columns per batch and adds the result as a
@@ -308,12 +256,6 @@ scan is again the largest cost.
 **Version split.** jitNN needs JDK 22+ (TornadoVM `-jdk22plus`), so this module runs on JDK 25. The
 core is compiled for 21 and runs on both. `xolve-flink` stays on 21 because Flink 2.3 has no JDK 22+
 profile.
-
-**What jitNN offers beyond models:**
-* its engine records operations lazily, rewrites them (fusion, buffer reuse), compiles a whole step
-  into one TornadoVM task graph cached by structure, and replays it with data kept on the device.
-  That is the design Xolve's executor should grow into: fuse a whole pipeline, not one operator;
-* its Vector API CPU backend is prior art for the open question of Xolve's CPU performance.
 
 ## 5d. Built: pipeline fusion (filter + projection + GROUP BY in one task graph)
 
@@ -368,15 +310,6 @@ What the experiments showed:
 * **Rows per work item is device-specific.** The GPU wants about 4K work items per batch, and the
   reduce walks one slice per item, so R grows with the batch (64K rows: 64, 1M rows: 256). The CPU
   wants 64. `FusedAggregate.rowsPerItem` encodes that; `-Dxolve.rowsPerItem` overrides it.
-* Folding the partials on the host instead of with a reduce kernel was slower in every
-  configuration tried, so the option was removed.
-
-**Groovy pitfalls in kernels, found along the way** (none show up on the CPU, all are fatal to TC):
-* `int % int` and `int / int` compile to Groovy's `NumberMath` (boxing, `instanceof`), not to
-  `irem`/`idiv`. The reduce kernel takes its aggregate index from a 2D grid instead.
-* `KernelContext.globalIdx` is a boxed `Integer`, so `ctx.globalIdx * 5` boxes. Assign it to an
-  `int` first.
-* A bare `{ ... }` on the line after a method call is parsed as a closure argument to that call.
 
 ## 5e. Built: Xolve under Spark SQL (`xolve-spark/`)
 
@@ -580,7 +513,7 @@ Wayang's Java platform runs, plus SQL text, which Xolve reads:
 | the filter is only a lambda | source on Xolve, filter/map/reduce on Java | 1,060 ms | **515 ms** | identical |
 | 20,000 rows | everything on Java (Xolve's fixed cost per stage loses) | 19 ms | 25 ms | identical |
 
-**What the initial version showed.**
+**What it shows.**
 1. **Expressions are the real boundary.** Wayang's operators carry opaque Java lambdas. An
    engine that compiles needs to see the expression. Wayang's only hooks are
    `withSqlImplementation` strings on predicates, keys and reductions, which its own Javadoc calls
@@ -589,32 +522,17 @@ Wayang's Java platform runs, plus SQL text, which Xolve reads:
    `TransformationDescriptor.withSqlImplementation(table, "expr AS name, ...")`. An operator
    without SQL text stays on Java (case 2).
 
-   Wayang's SQL API doesn't help here. In 1.2.0, its generated functions (`FilterPredicateImpl`,
-   `ProjectMapFuncImpl`) turn each Calcite `RexNode` into Wayang's own call tree when they're
-   built. The tree's classes are package-private, each call keeps its operation as a lambda
-   chosen from the `SqlKind` (so even the operator is gone), literals are widened to `Double`,
-   and aggregates keep only their `SqlKind`s. The API doesn't set `withSqlImplementation` either,
-   and its table sources are Postgres, CSV or JDBC, with no Parquet. So no engine can read
-   expressions back out of a plan the SQL API has made. Xolve therefore has its own Calcite front
-   end (§5h), which builds Wayang plans with the SQL text attached.
-
-   *Upstream asks*, smallest first: the SQL API's converters already hold each `RexNode` and could
-   call `withSqlImplementation`. As far as the 1.2.0 source shows, the Postgres filter mapping
-   needs that text, so filters from SQL queries can't be pushed down today (not yet confirmed by
-   running it). Then a real expression form on Wayang's function descriptors (the `RexNode`, or
-   Substrait) next to the lambda, and a Parquet table type in the SQL API's schema.
+   Plans from Wayang's SQL API keep no expressions an engine can read back (NOTES.md has why), so
+   Xolve has its own Calcite front end (§5h), which builds Wayang plans with the SQL text attached.
 2. **Wayang's channels are rows.** Data moves between platforms as Java streams, collections or
    RDDs. Leaving Xolve costs about 34 ns a row (4M rows in 96–136 ms) to turn columns into
    Records. That is the same row boundary measured in Spark (§5f). After a GROUP BY it is free (8
-   rows); for a bare scan it is the main cost. *Upstream ask:* an Arrow channel, so columnar
-   platforms (Xolve, DataFusion, Velox, Spark's columnar batches) can hand batches to each other.
+   rows); for a bare scan it is the main cost.
 3. **Placement is only as good as the cost numbers.** Wayang's costs are static formulas per
-   operator and platform (cycles as a function of cardinality). With the conversion first
-   written through per-row maps, and costed too cheap, Wayang put the source on Xolve in case 2
-   and the job ran 4.3× slower than Java alone (4.7 s). Measuring the real cost and fixing the
-   conversion made the same decision right (515 ms). Wayang can learn its cost parameters from
-   execution logs. Xolve's operator statistics (time per row per kernel) are the data that
-   learning would need.
+   operator and platform (cycles as a function of cardinality). With the conversion's real cost
+   measured, Wayang puts the source on Xolve in case 2 and the job takes 515 ms. Wayang can learn
+   its cost parameters from execution logs. Xolve's operator statistics (time per row per kernel)
+   are the data that learning would need.
 4. **Placement happens twice.** Wayang places operators on platforms. Inside its stage, Xolve
    still places each kernel on the CPU or the GPU by its own cost per row, and Wayang doesn't see
    it. The alternative is a second platform for the GPU (`XolveGpu`) with its own costs, letting
@@ -820,9 +738,7 @@ as in Spark (§5f) and Wayang (§5g). Through the table, Beam pushes down only f
 the arithmetic and the aggregation stay in Beam, so for the GROUP BY about 3.2M filtered rows
 still become Beam Rows. With `XolveRead`, only partial aggregates cross (8 groups from each of 4
 files). The Direct runner is Beam's slowest, so the absolute "Beam alone" numbers would be
-smaller on Flink or Spark (both measured above), but the rows crossing don't change. Beam's push-down interface
-could take projections with expressions, and aggregates, as Spark's and Calcite's do; that is
-the upstream conversation.
+smaller on Flink or Spark (both measured above), but the rows crossing don't change.
 
 **Not done:** real Flink and Spark clusters rather than in-process ones; splitting files by row group; a Beam
 `BoundedSource` instead of `Create` over file names (for dynamic work rebalancing); pushing
@@ -1062,8 +978,7 @@ and a COUNT divided at the end, which is how §5i's Beam integration splits aggr
 workers. `XolvePartitionsTest` checks that DataFusion Java still asks for partition 0 only (when
 it learns partitions, that test fails and XolveTables should use them instead), that union inputs
 run concurrently, and that partitioned tables and merged aggregates (grouped, global, empty) agree
-with one partition and with DataFusion alone. The upstream fix is small: a partition count on
-`ExecutionPlan`, which DataFusion Java's native plan would report as its output partitioning.
+with one partition and with DataFusion alone.
 `rowGroupPartitionsOfOneFile` checks the split (every row group in exactly one partition, never
 more partitions than row groups) and results over one file of many row groups.
 
@@ -1268,9 +1183,9 @@ straight to the CPU, reported once, rather than failing to compile on every quer
 
 ## 5p. Built: Apache OpenDAL for object stores (`xolve-opendal/`)
 
-Xolve read local files only, and deliberately without Hadoop (the scan uses
-`PlainParquetConfiguration`). The usual JVM route to S3 or GCS is Hadoop's s3a or gcs connectors,
-which bring that dependency tree back. Apache OpenDAL is the Hadoop-free route, and another Apache
+Xolve reads without Hadoop (the scan uses `PlainParquetConfiguration`), and Hadoop's s3a or gcs
+connectors, the usual JVM route to S3 or GCS, would bring that dependency tree back. Apache OpenDAL
+is the Hadoop-free route, and another Apache
 project: one Rust core, with a Java binding over JNI (`org.apache.opendal:opendal:0.51.0`, plus a
 jar of native code per platform, which the build picks like os-maven-plugin's classifiers).
 
@@ -1279,7 +1194,7 @@ everywhere: queries, the scan, partition splits, Xolve SQL tables, DataFusion ta
 Iceberg. So `xolve-opendal` is a `FileSystemProvider` over OpenDAL, and an object store works
 wherever a `Path` does: `Query.parquet(Path.of(URI.create('s3://bucket/sales/')))`. It's the
 standard JVM way (Google's GCS connector and AWS's S3 NIO provider work like this), and nothing in
-it is Xolve-specific, so it could be offered to OpenDAL itself.
+it is Xolve-specific.
 
 * One provider per URI scheme: `s3`, `gs`, `azblob`, `memory` (tests), and `opendalfs` (the local
   disk through OpenDAL's fs service: the same code path as a store); one file system per bucket;
@@ -1290,7 +1205,7 @@ it is Xolve-specific, so it could be offered to OpenDAL itself.
 * Directories are prefixes; listing, size and existence are OpenDAL's `list` and `stat`; reads are
   ranged reads; writes stream to one object.
 
-**What changed in core:** `XolvePaths.of(String)` makes a Path from a URI with a scheme or a local
+**In core:** `XolvePaths.of(String)` makes a Path from a URI with a scheme or a local
 path (and finds providers through the thread's class loader when an engine's workers have their
 own), `XolvePaths.string(Path)` turns it back; `PathInputFiles.inputFile(Path)` gives Parquet a
 ranged-read `InputFile` for any NIO path (local files keep Parquet's own `LocalInputFile`). The
@@ -1312,8 +1227,7 @@ through its fs service, to a local directory; the fraud-scoring query, a sales q
 query with strings give exactly the same rows as from local files, row groups (for partitions)
 included, and 2 of 7 columns read less than half the bytes. `S3Test` does the same over the S3
 protocol against a local server, `-Dxolve.s3.endpoint=http://127.0.0.1:9000` (SeaweedFS in Docker:
-`docker run -d -p 127.0.0.1:9000:8333 chrislusf/seaweedfs server -s3`; MinIO no longer publishes
-community images). It passes dummy credentials and turns OpenDAL's own credential lookup off, so no
+`docker run -d -p 127.0.0.1:9000:8333 chrislusf/seaweedfs server -s3`). It passes dummy credentials and turns OpenDAL's own credential lookup off, so no
 real AWS credentials are picked up. Reading 2 columns of 2 files took 2 ranged reads, 175 KB of
 393 KB.
 
@@ -1460,7 +1374,7 @@ Python, Go, C...), the Flight SQL JDBC driver, DBeaver. The server builds on Arr
 * metadata: one catalog `xolve` with one schema `main` holding the tables (with their Arrow schemas
   when asked), table types, and SQL info (server name, read-only, no transactions, `"` quoting).
   Tables stay unqualified in SQL; the catalog and schema are there because clients that list tables
-  from the catalogs down (ADBC's `get_objects`) found nothing without them;
+  from the catalogs down (ADBC's `get_objects`) need them;
 * endpoints without a location ("the server you asked"), so it works whatever name a client uses
   to reach it, from another container too; `log=true` prints each query with Xolve's plan.
 
@@ -1549,14 +1463,10 @@ Like for like (the same batch size), the GPU is about 3× faster than all the CP
 figure (369 ms) uses the default batches. The fixed cost per batch is on both sides (a kernel launch on the GPU;
 scheduling the cores and combining partial sums on the CPU), and 64K rows is a poor default for a
 query this heavy on either.
-TornadoVM's `getDeviceName()` is an id (`metal-0-0`); `getPhysicalDevice().getDeviceName()` is the
-hardware's name.
 
 **Charts.** The notebooks draw their charts as SVG. groovy-jupyter 0.2 also attaches a 2x PNG copy
 of each (`SvgFallbackRenderer`), which front ends that don't render SVG, such as IntelliJ's notebook
-viewer, and untrusted notebooks in JupyterLab show instead; the notebooks were run on it. (Vega-Lite,
-which the kernel also supports, would be interactive in JupyterLab, but a front end without a
-Vega-Lite renderer, such as GitHub's, shows only a placeholder.)
+viewer, and untrusted notebooks in JupyterLab show instead; the notebooks were run on it.
 
 Both notebooks are committed with their outputs; `docs/img/xolve-notebook-cpu.png` and
 `xolve-notebook-gpu.png` are pictures of them, taken from nbconvert's HTML export with headless
@@ -1564,9 +1474,8 @@ Chrome at 2x.
 
 ## 5u. Built: broadcast hash joins, fused into the kernels
 
-Velox's operator list starts with joins; until now every engine handing work to Xolve kept the
-joins, and handed over only what sat under them. The first join is the common analytic case: a
-large table joined to a small one (a dimension) by an INT key.
+Velox's operator list starts with joins. Xolve's is the common analytic case: a large table joined
+to a small one (a dimension), by an INT key or, mapped, by others.
 
 ```groovy
 Query.parquet('orders')
@@ -1650,8 +1559,8 @@ column on both sides is probed as it is, fused as above. Any other key is mapped
 
 The lookup is host code, so a mapped join reaches `FusedAggregate` no longer (that one reads a
 scan), but everything after it still runs in kernels:
-`JoinKey[region, channel -> rates[28 rows, 26 keys, by region, channel]]`. Two more changes made
-this work:
+`JoinKey[region, channel -> rates[28 rows, 26 keys, by region, channel]]`. Two things make this
+work:
 * an INT build column passed through by a join now stays INT (computed INTs are still widened to
   FLOAT), so it can be a GROUP BY key;
 * the planner drops projection and extend outputs nothing downstream reads, so a projection
@@ -1950,7 +1859,7 @@ keep Spark's operator: geometry: a shape: POINT, POLYGON, MULTIPOLYGON or ENVELO
 ```
 
 A filter that uses `ST_DistanceSphere` stays with Spark, since its `sin`, `cos` and `asin` may
-differ on the device and select different rows (§5a). A projection of it is offloaded.
+differ on the device and select different rows (§4). A projection of it is offloaded.
 
 **Versions.** Sedona 1.9.1's newest build is for Spark 4.1 (`sedona-spark-shaded-4.1_2.13`), and
 Xolve's Spark is 4.3. Spark 4.3's function registry wants fully qualified names
@@ -2041,8 +1950,8 @@ same every time. `vectorStoreGpu` runs the 40 searches on the device: the same d
 scores as on the CPU.
 
 **LangChain4j's `EmbeddingStore`** (`xolve-langchain4j`, against LangChain4j 1.24): the same engine
-under LangChain4j's API. The storage and search moved into the core's `VectorTable`, where they are
-shared:
+under LangChain4j's API. The storage and search are the core's `VectorTable`, shared by both
+adapters:
 * the Parquet files and state;
 * the anti join for deletes;
 * the fused filter and score, and the top-k;
@@ -2158,9 +2067,9 @@ file. On the Metal GPU:
   takes 4.8 s.
 * **Agreement:** 9 of 10 with the labels at threshold 0.5, and 10 of 10 at 0.4.
 
-What it took:
-* `-Duse.tornadovm=true`: without it jitLLM runs on the CPU. There, through the Vector API, Mistral
-  7B had used 90 CPU-minutes without finishing, so it was stopped.
+What it needs:
+* `-Duse.tornadovm=true`: without it jitLLM runs on the CPU, through the Vector API, far too slowly
+  for a 7B model.
 * A context of 1,024 tokens (`ModelOptions.contextLength`), so the KV cache fits.
 * More TornadoVM device memory: the default ran out of device memory building the plan.
 
@@ -2200,11 +2109,6 @@ passed to a call named `filter`, or as a value of a call named `project`:
   `stream.filter { it > 2 }` behaves as before, and if the closure reaches Xolve, `Query` reads its
   label: the expression, or the reason it isn't one, with its file and line.
 
-**Why not a macro.** Groovy's macro methods match a call by name and argument shape only: types
-aren't known that early, so a `filter` macro would rewrite every `stream.filter { ... }`, and a
-macro that declines has nothing to decide with. A global transform that leaves other closures
-unchanged has no such problem.
-
 **Limits.** A closure made apart from the call (`def c = { price > 1 }; q.filter(c)`) has no source:
 Xolve says to compile with `xolve-groovy` or use a string. In a script, a name assigned without
 `def` is a binding variable, indistinguishable from a column, and is read as a column. An IDE
@@ -2216,15 +2120,6 @@ Tested (`ClosureExprTest`): EXAMPLES' first query and four more filters give the
 and rows both ways; captured locals bind by value at creation; a captured string is refused with its
 place; four kinds of bad body are compile errors in a chain and run-time errors outside one;
 `@CompileStatic` chains compile; other `filter` calls are unchanged.
-
-## 5. Engine integration: other routes
-
-* **Flink without the fork.** An `AbstractStreamOperator` + `BoundedOneInput` (the FLINK-41296
-  workaround from the K-means post) fills a `DeviceBatch` in `processElement`, so records never
-  become `List<float[]>`, and runs the operator chain in `endInput`. §5b uses the fork's
-  accelerator SPI instead.
-* **Substrait,** which Velox also consumes, would make the plan format engine-neutral (roadmap
-  item 17); Calcite's `RexNode` → IR is built (§5h).
 
 ## 6. Orchestration (the Hamilton / Airflow question)
 
@@ -2263,17 +2158,9 @@ place; four kinds of bad body are compile errors in a chain and run-time errors 
   branches. Apache Burr covers agent and LLM state machines, Apache Wayang cross-platform
   placement (Xolve as a Wayang platform: §5g), and Apache Beam portable pipelines.
 
-## 7. Governance sketch
+## 7. Roadmap
 
-The ASF route is an Incubator podling that depends on Arrow, Parquet and Groovy, and treats
-TornadoVM, jitLLM and jitNN (Apache-2.0, Beehive Lab) as external dependencies, which is the
-model Gluten followed with Velox. Donating TornadoVM itself is a separate, larger conversation.
-Unlike a Linux Foundation directed fund, the ASF governs through individuals and a PMC, not member
-companies.
-
-## 8. Roadmap
-
-What's built is §2 and §5b–§5t; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zb; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -2288,7 +2175,7 @@ builds on.
 5. **Types:** int64 and double on the device (with the fp64 check), dates, decimals on the CPU,
    and strings or dictionaries in kernels (including a string column's validity, §5h).
 6. **Drift-aware placement:** keep filters that use transcendental functions on the CPU unless
-   approximate results are allowed explicitly (§5a), and `EXPLAIN` with reasons.
+   approximate results are allowed explicitly (§4), and `EXPLAIN` with reasons.
 
 7. **Joins beyond the broadcast hash join** (§5u): Flink's lookup joins and DataFusion's hash joins
    handed over (Spark's `BroadcastHashJoinExec` and Calcite's joins are done, §5e, §5h); for Spark,
