@@ -61,6 +61,9 @@ class ParquetTable extends FileTable {
         switch (f.asPrimitiveType().primitiveTypeName) {
             case PrimitiveType.PrimitiveTypeName.FLOAT: return SqlTypeName.REAL
             case PrimitiveType.PrimitiveTypeName.DOUBLE: return SqlTypeName.DOUBLE
+            case PrimitiveType.PrimitiveTypeName.INT64:
+                boolean plain64 = f.logicalTypeAnnotation == null || f.logicalTypeAnnotation instanceof LogicalTypeAnnotation.IntLogicalTypeAnnotation
+                return plain64 ? SqlTypeName.BIGINT : null
             case PrimitiveType.PrimitiveTypeName.INT32:
                 boolean plain = f.logicalTypeAnnotation == null || f.logicalTypeAnnotation instanceof LogicalTypeAnnotation.IntLogicalTypeAnnotation
                 return plain ? SqlTypeName.INTEGER : null

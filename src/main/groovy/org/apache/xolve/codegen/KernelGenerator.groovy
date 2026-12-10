@@ -330,8 +330,10 @@ ${gpuCapable ? hostPlanAggregate(className, groups, nAggs) : ''}}
         Map<String, String> outputTypes = [:]
         outputs.eachWithIndex { String name, Expr e, int k ->
             def v = emit(e)
-            // booleans are written as int 0/1, ints are widened to float
-            String type = v.type == 'bool' ? 'bool' : v.type == 'double' ? 'double' : 'float'
+            // booleans are written as int 0/1, computed ints are widened to float; a join's INT build
+            // column, passed through as it is, stays INT (its SQL type, and a GROUP BY key)
+            String type = v.type == 'bool' ? 'bool' : v.type == 'double' ? 'double'
+                    : v.type == 'int' && e instanceof org.apache.xolve.expr.JoinValue ? 'int' : 'float'
             outputTypes[name] = type
             params << new GeneratedKernel.Param("out$k", type == 'bool' ? 'IntArray' : arrayType(type), GeneratedKernel.Role.OUT_VALUES, name)
             params << new GeneratedKernel.Param("out${k}v", 'ByteArray', GeneratedKernel.Role.OUT_VALIDITY, name)

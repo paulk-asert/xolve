@@ -54,6 +54,14 @@ class JoinTable {
 
     final String name
     final String key
+    /**
+     * Keys other than one INT column (BIGINT, strings, several columns): each distinct build key ->
+     * a dense id, the key kernels see (probe rows get theirs from {@code JoinKeyOperator}); null
+     * when the table is keyed by its INT column directly.
+     */
+    Map<Object, Integer> ids
+    /** the build key columns, when mapped */
+    List<String> keyColumns
     final int rows
     /** 'array' or 'hash' */
     final String mode
@@ -91,17 +99,45 @@ class JoinTable {
      * columns the join brings in (the key itself may be one of them).
      */
     static JoinTable build(String name, Query query, String key, Map<String, String> wanted, Backend backend) {
+        build(name, query, [key], wanted, backend, true)
+    }
+
+    /**
+     * {@code direct}: the probe side's key is one INT column too, so an INT build key can be probed
+     * as it is; otherwise the keys are mapped to dense ids (see {@link #ids}).
+     */
+    static JoinTable build(String name, Query query, List<String> keyColumns, Map<String, String> wanted, Backend backend, boolean direct) {
         Result result = query.execute(backend)
         Map<String, Field> fields = result.outputFields
-        if (!fields.containsKey(key)) throw new IllegalArgumentException("join: the build side has no column '$key', it has ${fields.keySet()}")
-        if (!DeviceColumn.isInt32(fields[key].type)) throw new UnsupportedOperationException("join: the key '$key' must be INT, it is ${fields[key].type}")
+        keyColumns.each { String k ->
+            if (!fields.containsKey(k)) throw new IllegalArgumentException("join: the build side has no column '$k', it has ${fields.keySet()}")
+            def t = fields[k].type
+            if (!(t instanceof ArrowType.Int || t instanceof ArrowType.Utf8)) {
+                throw new UnsupportedOperationException("join: the key '$k' must be an integer or a string, it is $t")
+            }
+        }
         wanted.values().each { String c ->
             if (!fields.containsKey(c)) throw new IllegalArgumentException("join: the build side has no column '$c', it has ${fields.keySet()}")
         }
-        // rows with a NULL key never match: leave them out
-        List<Map<String, Object>> data = result.rows.findAll { it[key] != null }
+        boolean mapped = !(direct && keyColumns.size() == 1 && DeviceColumn.isInt32(fields[keyColumns[0]].type))
+        String key = mapped ? '#id' : keyColumns[0]
+        // rows with a NULL in the key never match: leave them out
+        List<Map<String, Object>> data = result.rows.findAll { Map<String, Object> row -> keyColumns.every { row[it] != null } }
         if (data.size() > MAX_ROWS) {
             throw new UnsupportedOperationException("join: the build side has ${data.size()} rows, more than xolve.join.maxBuildRows (${MAX_ROWS})")
+        }
+        Map<Object, Integer> ids = null
+        if (mapped) {
+            ids = new HashMap<>()
+            Map<Object, Integer> seen = ids
+            data = (List<Map<String, Object>>) data.collect { Map<String, Object> row ->
+                def k = keyOf(keyColumns.collect { row[it] })
+                Integer id = seen.get(k)
+                if (id == null) { id = seen.size(); seen.put(k, id) }
+                Map<String, Object> copy = new LinkedHashMap<>(row)
+                copy['#id'] = id
+                (Map<String, Object>) copy
+            }
         }
         int n = data.size()
         int[] keys = new int[n]
@@ -133,7 +169,33 @@ class JoinTable {
         }
         Map<String, Column> columns = [:]
         wanted.each { String out, String c -> columns[out] = column(out, fields[c].type, data.collect { it[c] }) }
-        layout(name, key, distinct, firstRows, n, counts, columns)
+        def table = layout(name, key, distinct, firstRows, n, counts, columns)
+        table.ids = ids
+        table.keyColumns = mapped ? keyColumns : null
+        table
+    }
+
+    /**
+     * A key as the mapped table holds it: integers of any width as Long (an INT probe matches a
+     * BIGINT build key of the same value), strings as String; several columns as a list of those.
+     */
+    static Object keyOf(List<Object> parts) {
+        parts.size() == 1 ? keyPart(parts[0]) : parts.collect { keyPart(it) }
+    }
+
+    static Object keyPart(Object v) {
+        if (v == null) return null
+        if (v instanceof Integer || v instanceof Long || v instanceof Short || v instanceof Byte) return ((Number) v).longValue()
+        if (v instanceof CharSequence) return v.toString()
+        throw new UnsupportedOperationException("join: a key value of type ${v.getClass().simpleName}; keys are integers or strings")
+    }
+
+    boolean isMapped() { ids != null }
+
+    /** a mapped key's id, or -1 (no build row has it) */
+    int idOf(Object key) {
+        Integer id = ids.get(key)
+        id == null ? -1 : id
     }
 
     /** keys[i] (distinct) -> row rowOf[i] */
@@ -250,6 +312,7 @@ class JoinTable {
      */
     long estimatedBytes() {
         long bytes = hostTable.length * 8L                        // IntArray and int[]
+        if (ids != null) bytes += ids.size() * 64L                // the key map: entries, boxed keys
         if (counts != null) bytes += counts.length * 4L
         columns.values().each { Column c ->
             if (c.kernelType) bytes += rows * (c.type == 'double' ? 8L : 4L)
@@ -267,6 +330,7 @@ class JoinTable {
 
     String toString() {
         String size = unique ? "$rows rows" : "$rows rows, $keys keys"
+        if (mapped) return "$name[$size, by ${keyColumns.join(', ')}]"
         mode == 'array' ? "$name[$size, array]" : "$name[$size, hash, ≤$maxProbe probes]"
     }
 }

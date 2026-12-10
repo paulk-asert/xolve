@@ -180,13 +180,13 @@ class Query {
     Query join(Map<String, Object> options, Query build) {
         def on = options.on
         if (on == null) throw new IllegalArgumentException('join: give the key, on: column or on: [thisSide: buildSide]')
-        String probeKey, buildKey
-        if (on instanceof Map) {
-            def e = ((Map) on).entrySet().first()
-            probeKey = e.key.toString(); buildKey = e.value.toString()
-        } else {
-            probeKey = buildKey = on.toString()
+        List<String> probeKeys = [], buildKeys = []
+        def pair = { Object o ->
+            if (o instanceof Map) ((Map) o).each { k, v -> probeKeys << k.toString(); buildKeys << v.toString() }
+            else { probeKeys << o.toString(); buildKeys << o.toString() }
         }
+        if (on instanceof Collection) ((Collection) on).each(pair) else pair(on)
+        if (!probeKeys) throw new IllegalArgumentException('join: on: names no columns')
         String type = (options.type ?: 'inner').toString().toLowerCase()
         if (!(type in ['inner', 'left', 'semi', 'anti'])) throw new IllegalArgumentException("join: type $type, not inner, left, semi or anti")
         Map<String, String> columns = null
@@ -195,7 +195,7 @@ class Query {
         if (columns && type in ['semi', 'anti']) throw new IllegalArgumentException("join: a $type join adds no columns")
         def first = build.files[0]
         String name = options.name?.toString() ?: (build.files.size() == 1 ? first.fileName.toString().replaceFirst(/\.[^.]+$/, '') : first.parent?.fileName?.toString() ?: 'build')
-        steps << ([kind: 'join', build: build, probeKey: probeKey, buildKey: buildKey, type: type, columns: columns, name: name] as Map<String, Object>)
+        steps << ([kind: 'join', build: build, probeKeys: probeKeys, buildKeys: buildKeys, type: type, columns: columns, name: name] as Map<String, Object>)
         this
     }
 
@@ -208,20 +208,20 @@ class Query {
                 def names = new RootAllocator().withCloseable { BufferAllocator a ->
                     build.build(new CpuBackend(), a).withCloseable { Operator op -> op.outputFields.keySet().toList() }
                 }
-                step.columns = names.findAll { it != step.buildKey }.collectEntries { [it, it] }
+                step.columns = names.findAll { !((List<String>) step.buildKeys).contains(it) }.collectEntries { [it, it] }
             }
             (Map<String, String>) step.columns
         }
     }
 
     /** the build side of a join step, run and laid out once, and shared by every partition of the query */
-    private JoinTable joinTable(Map<String, Object> step, Backend backend) {
+    private JoinTable joinTable(Map<String, Object> step, Backend backend, boolean direct) {
         synchronized (step) {
             if (step.table == null) {
                 // the build side runs within the probe query's budget, unless it was given its own
                 def build = (Query) step.build
                 if (build.memoryLimit == null && memoryLimit != null) build.memoryLimit = memoryLimit
-                step.table = JoinTable.build((String) step.name, (Query) step.build, (String) step.buildKey, joinColumns(step), backend)
+                step.table = JoinTable.build((String) step.name, build, (List<String>) step.buildKeys, joinColumns(step), backend, direct)
             }
             (JoinTable) step.table
         }
@@ -283,18 +283,34 @@ class Query {
      * columns as expressions over the probe), filters move ahead of extends and merge, so a join fuses
      * with the filter, projection and aggregation around it.
      */
-    private List<Map<String, Object>> plan(Set<String> scanColumns, Backend backend) {
+    private List<Map<String, Object>> plan(Map<String, org.apache.arrow.vector.types.pojo.Field> scanFields, Backend backend) {
+        Set<String> scanColumns = scanFields.keySet()
         List<Map<String, Object>> plan = []
         Set<String> current = new LinkedHashSet<>(scanColumns)   // the columns at this point; null if unknown
+        List<String> hidden = []                                 // the planner's key columns (mapped joins)
+        // the scan's INT columns that still hold the scan's values here
+        Set<String> scanInts = new HashSet<>(scanFields.findAll { k, f -> org.apache.xolve.memory.DeviceColumn.isInt32(f.type) }.keySet())
         for (def step : steps) {
             switch (step.kind) {
                 case 'join':
-                    String key = (String) step.probeKey
-                    if (current != null && !current.contains(key)) throw new IllegalArgumentException("join: no column '$key' on this side, it has $current")
+                    def keys = (List<String>) step.probeKeys
+                    keys.each { String k ->
+                        if (current != null && !current.contains(k)) throw new IllegalArgumentException("join: no column '$k' on this side, it has $current")
+                    }
                     def wanted = joinColumns(step)
                     def clash = current == null ? [] : wanted.keySet().findAll { current.contains(it) }
                     if (clash) throw new IllegalArgumentException("join: ${clash} on both sides; rename with columns: [newName: 'buildColumn']")
-                    def table = joinTable(step, backend)
+                    // one INT key on this side (a scan's INT column, still itself) is probed as it is
+                    boolean direct = keys.size() == 1 && scanInts.contains(keys[0])
+                    def table = joinTable(step, backend, direct)
+                    String key = keys[0]
+                    if (table.mapped) {
+                        // any other key: the build side's id for it, in a column of the planner's own
+                        key = "#join${hidden.size()}".toString()
+                        hidden << key
+                        plan << ([kind: 'keymap', table: table, keys: keys, output: key] as Map<String, Object>)
+                        current?.add(key)
+                    }
                     Expr match = new JoinMatch(table, new Col(key))
                     if (step.type == 'inner' || step.type == 'semi') plan << ([kind: 'filter', expr: match] as Map<String, Object>)
                     if (step.type == 'anti') plan << ([kind: 'filter', expr: new Not(match)] as Map<String, Object>)
@@ -311,9 +327,11 @@ class Query {
                 case 'project':
                     plan << step
                     current = new LinkedHashSet<>(((Map<String, Expr>) step.exprs).keySet())
+                    scanInts.retainAll(((Map<String, Expr>) step.exprs).findAll { String k, Expr e -> e instanceof Col && ((Col) e).name == k }.keySet())
                     break
                 case 'aggregate':
                     plan << step
+                    scanInts.retainAll((List<String>) step.keys)
                     current = new LinkedHashSet<>((List<String>) step.keys)
                     current.addAll(((List<HashAggregate.Agg>) step.aggs)*.alias)
                     break
@@ -324,19 +342,24 @@ class Query {
                 case 'custom':
                     plan << step
                     current = null
+                    scanInts.clear()
                     break
                 default:
                     plan << step
             }
+        }
+        // the planner's key columns are dropped before the rows go out (a projection or GROUP BY drops them anyway)
+        if (hidden && current != null && !(plan && plan.last().kind in ['project', 'aggregate'])) {
+            plan << ([kind: 'project', exprs: current.findAll { !hidden.contains(it) }.collectEntries { [it, new Col(it)] }] as Map<String, Object>)
         }
         boolean changed = true
         while (changed) {
             changed = false
             for (int i = 0; i + 1 < plan.size() && !changed; i++) {
                 def a = plan[i], b = plan[i + 1]
-                if (a.kind == 'expand' && b.kind == 'filter') {
-                    // conjuncts on probe columns alone run before the rows multiply
-                    def added = (List<String>) a.columns
+                if (a.kind in ['expand', 'keymap'] && b.kind == 'filter') {
+                    // conjuncts on probe columns alone run before the rows multiply (or the keys are looked up)
+                    def added = a.kind == 'keymap' ? [(String) a.output] : (List<String>) a.columns
                     def parts = Rewrites.conjuncts((Expr) b.expr)
                     def before = parts.findAll { Expr e -> !e.columns.any { it in added } }
                     if (before) {
@@ -395,7 +418,60 @@ class Query {
                 }
             }
         }
+        prune(plan)
         plan
+    }
+
+    /**
+     * Drops what nothing downstream reads: projection and extend outputs (a projection may list
+     * columns the scan doesn't decode, since what is read is worked out from what is used).
+     */
+    private static void prune(List<Map<String, Object>> plan) {
+        Set<String> needed = null                              // null: every column
+        for (int i = plan.size() - 1; i >= 0; i--) {
+            def step = plan[i]
+            switch (step.kind) {
+                case 'project':
+                    def exprs = (Map<String, Expr>) step.exprs
+                    if (needed != null) {
+                        Set<String> keep = needed
+                        exprs = exprs.findAll { String k, Expr e -> keep.contains(k) } as Map<String, Expr>
+                        plan[i] = [kind: 'project', exprs: exprs] as Map<String, Object>
+                    }
+                    needed = new LinkedHashSet<String>()
+                    exprs.values().each { Expr e -> needed.addAll(e.columns) }
+                    break
+                case 'extend':
+                    def exprs = (Map<String, Expr>) step.exprs
+                    if (needed != null) {
+                        Set<String> keep = needed
+                        exprs = exprs.findAll { String k, Expr e -> keep.contains(k) } as Map<String, Expr>
+                        needed.removeAll(((Map<String, Expr>) step.exprs).keySet())
+                        if (exprs) plan[i] = [kind: 'extend', exprs: exprs] as Map<String, Object>
+                        else { plan.remove(i); break }
+                    }
+                    exprs.values().each { Expr e -> needed?.addAll(e.columns) }
+                    break
+                case 'filter':
+                    needed?.addAll(((Expr) step.expr).columns)
+                    break
+                case 'aggregate':
+                    needed = new LinkedHashSet<String>((List<String>) step.keys)
+                    ((List<HashAggregate.Agg>) step.aggs).each { HashAggregate.Agg a -> if (a.column != null) needed << a.column }
+                    break
+                case 'keymap':
+                    if (needed != null) { needed.remove((String) step.output); needed.addAll((List<String>) step.keys) }
+                    break
+                case 'expand':
+                    if (needed != null) { needed.removeAll((List<String>) step.columns); needed << (String) step.key }
+                    break
+                case 'enrich':
+                    if (needed != null) { needed.remove((String) step.output); needed << (String) step.input }
+                    break
+                default:
+                    needed = null
+            }
+        }
     }
 
     /** an extend's build columns kernels can't carry (strings, BIGINTs): added on the host */
@@ -456,7 +532,7 @@ class Query {
                     if (needed != null) { needed.remove((String) step.output); needed << (String) step.input }
                     break
                 case 'join':
-                    if (needed != null) { needed.removeAll(joinColumns(step).keySet()); needed << (String) step.probeKey }
+                    if (needed != null) { needed.removeAll(joinColumns(step).keySet()); needed.addAll((List<String>) step.probeKeys) }
                     break
                 default:
                     return null
@@ -487,7 +563,7 @@ class Query {
         def attach = { Operator o -> memory.attach(allocator, o); o }
         newAllocator('scan')
         def scan = attach(format.open(files, columns ?: neededColumns(), allocator, batchSize, rowGroups)) as Scan
-        def steps = plan(scan.outputFields.keySet(), backend)
+        def steps = plan(scan.outputFields, backend)
         // join tables live outside Arrow's buffers: charged to the budget as estimates
         this.steps.findAll { it.kind == 'join' && it.table != null }.each { Map<String, Object> step ->
             def table = (JoinTable) step.table
@@ -525,6 +601,9 @@ class Query {
                         if (kernelSide) newAllocator('join columns')
                         op = attach(new JoinColumnsOperator(op, host, allocator))
                     }
+                    break
+                case 'keymap':
+                    op = attach(new JoinKeyOperator(op, (JoinTable) step.table, (List<String>) step.keys, (String) step.output, allocator))
                     break
                 case 'expand':
                     op = attach(new JoinExpandOperator(op, (JoinTable) step.table, (String) step.key, (List<String>) step.columns, (boolean) step.left, allocator))

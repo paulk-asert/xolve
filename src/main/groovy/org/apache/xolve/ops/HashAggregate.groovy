@@ -137,7 +137,7 @@ class HashAggregate implements Operator {
     private int newSlot(Object key) {
         int slot = groupKeys.size()
         groupKeys << key
-        if (slot >= values[0].length) {
+        if (aggs && slot >= values[0].length) {      // no aggregates: GROUP BY alone (DISTINCT)
             for (int a = 0; a < aggs.size(); a++) {
                 values[a] = Arrays.copyOf(values[a], slot * 2)
                 counts[a] = Arrays.copyOf(counts[a], slot * 2)

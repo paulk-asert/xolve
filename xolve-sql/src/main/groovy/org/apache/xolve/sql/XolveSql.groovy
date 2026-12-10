@@ -283,15 +283,20 @@ class XolveSql {
             throw new RexToXolve.Refused("a $type join")
         }
         def info = j.analyzeCondition()
-        if (info.leftKeys.size() != 1) {
-            throw new RexToXolve.Refused(info.leftKeys ? "a join on ${info.leftKeys.size()} keys (Xolve joins on one INT key)" : "a join without an equality condition (${j.condition})")
-        }
+        if (!info.leftKeys) throw new RexToXolve.Refused("a join without an equality condition (${j.condition})")
         def remaining = info.getRemaining(j.cluster.rexBuilder)
         boolean extra = !remaining.isAlwaysTrue()
         if (extra && type != JoinRelType.INNER) throw new RexToXolve.Refused("a $type join with a condition besides the key: $remaining")
-        int lk = info.leftKeys[0], rk = info.rightKeys[0]
-        [j.left.rowType.fieldList[lk], j.right.rowType.fieldList[rk]].each {
-            if (it.type.sqlTypeName != SqlTypeName.INTEGER) throw new RexToXolve.Refused("a join on ${it.name} (${it.type.sqlTypeName}): Xolve joins on one INT key")
+        List<Integer> lks = info.leftKeys.toList(), rks = info.rightKeys.toList()
+        def keyTypes = [SqlTypeName.INTEGER, SqlTypeName.BIGINT, SqlTypeName.SMALLINT, SqlTypeName.TINYINT, SqlTypeName.VARCHAR]
+        (0..<lks.size()).each { int k ->
+            def l = j.left.rowType.fieldList[lks[k]], r = j.right.rowType.fieldList[rks[k]]
+            [l, r].each {
+                if (!(it.type.sqlTypeName in keyTypes)) throw new RexToXolve.Refused("a join on ${it.name} (${it.type.sqlTypeName}): Xolve joins on integer and string keys")
+            }
+            if ((l.type.sqlTypeName == SqlTypeName.VARCHAR) != (r.type.sqlTypeName == SqlTypeName.VARCHAR)) {
+                throw new RexToXolve.Refused("a join of ${l.name} (${l.type.sqlTypeName}) with ${r.name} (${r.type.sqlTypeName})")
+            }
         }
         // the probe side: the preserved one, or for an inner join the larger (by Calcite's estimate)
         boolean probeLeft
@@ -302,14 +307,14 @@ class XolveSql {
             probeLeft = l == null || r == null || l >= r
         } else probeLeft = true
         RelNode probeRel = probeLeft ? j.left : j.right, buildRel = probeLeft ? j.right : j.left
-        int pk = probeLeft ? lk : rk, bk = probeLeft ? rk : lk
+        List<Integer> pks = probeLeft ? lks : rks, bks = probeLeft ? rks : lks
 
         def probe = translate(probeRel, plan)
         if (probe.host) throw new RexToXolve.Refused('a join after a GROUP BY, ORDER BY or LIMIT')
         def sub = new Plan(sql: plan.sql, buildSide: true)
         def build = translate(buildRel, sub)
         if (sub.host) throw new RexToXolve.Refused('ORDER BY or LIMIT on the side of a join that is built into a table')
-        String probeKey = probe.fields[pk], buildKey = build.fields[bk]
+        List<String> probeKeys = pks.collect { int i -> probe.fields[i] }, buildKeys = bks.collect { int i -> build.fields[i] }
 
         String xtype = type == JoinRelType.RIGHT ? 'left' : type.name().toLowerCase()
         boolean adds = type != JoinRelType.SEMI && type != JoinRelType.ANTI
@@ -318,16 +323,19 @@ class XolveSql {
         if (adds) {
             Set<String> taken = new HashSet<>(probe.fields)
             build.fields.eachWithIndex { String c, int i ->
-                if (i == bk && xtype == 'inner') { buildFields << probeKey; return }   // equal to the probe's key
+                int k = bks.indexOf(i)
+                if (k >= 0 && xtype == 'inner') { buildFields << probeKeys[k]; return }   // equal to the probe's key
                 String out = taken.contains(c) ? fresh('j') : c
                 taken << out
                 columns[out] = c
                 buildFields << out
             }
         }
-        plan.query.join(sub.query, on: [(probeKey): buildKey], type: xtype, columns: columns)
+        def on = (0..<probeKeys.size()).collect { int k -> [(probeKeys[k]): buildKeys[k]] }
+        plan.query.join(sub.query, on: on, type: xtype, columns: columns)
         String name = sub.table?.path?.fileName?.toString() ?: 'build'
-        plan.describe << "${xtype} join ${name} on $probeKey = $buildKey${columns ? ", adding ${columns.collect { k, v -> k == v ? k : "$k = $v" }.join(', ')}" : ''}".toString()
+        String keyText = (0..<probeKeys.size()).collect { int k -> "${probeKeys[k]} = ${buildKeys[k]}" }.join(' AND ')
+        plan.describe << "${xtype} join ${name} on $keyText${columns ? ", adding ${columns.collect { k, v -> k == v ? k : "$k = $v" }.join(', ')}" : ''}".toString()
         sub.describe.each { plan.describe << ('    ' + it).toString() }
         List<String> fields = !adds ? probe.fields : probeLeft ? probe.fields + buildFields : buildFields + probe.fields
         if (extra) {

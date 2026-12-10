@@ -611,11 +611,14 @@ projections, merged projections). Then:
   GROUP BY (HAVING, expressions over aggregates, ORDER BY, LIMIT) runs on the host over the few
   result rows, through `RowEvaluator`;
 * joins become `Query.join` (§5u; below, "Joins");
-* refused, with the reason: joins other than an equi-join on one INT key, correlated subqueries
+* refused, with the reason: joins other than equi-joins on integer and string keys, correlated subqueries
   Calcite can't decorrelate, strings in expressions (string columns can pass through and be grouped on), `IS NULL` on a string column, integer or DECIMAL arithmetic (Xolve's
   kernels compute in floating point), and casts from floating point to integers.
 
-**Joins.** An equi-join on one INT key becomes a broadcast hash join (§5u). Before translating,
+**Joins.** An equi-join becomes a broadcast hash join (§5u), on one key or several (`ON a.x = b.x
+AND a.y = b.y`), each an integer (INTEGER, BIGINT, SMALLINT, TINYINT) or a VARCHAR. Calcite widens
+an INTEGER key to join a BIGINT one with a `CAST`, which is translated as the column itself, since
+the value is the same. Before translating,
 Calcite's rules push each side's conditions into it (`FILTER_INTO_JOIN`, `JOIN_CONDITION_PUSH`), so
 a dimension's filter runs once while its table is built, and trim each side to the columns used
 (`PROJECT_JOIN_TRANSPOSE`). `IN` and `EXISTS` over subqueries become joins first
@@ -648,7 +651,7 @@ Groovy widens `float + float` to double even under `@CompileStatic`, so every fl
 narrowed explicitly.
 
 **Correctness oracle.** `ParquetTable` is also a Calcite `ScannableTable`, so Calcite's own
-row-at-a-time Enumerable engine can run the same SQL. `XolveSqlTest` runs 24 queries both ways
+row-at-a-time Enumerable engine can run the same SQL. `XolveSqlTest` runs 29 queries both ways
 (the joins below among them) and
 compares every cell: NULL logic, IN/BETWEEN, CASE, functions, IEEE division by zero, DOUBLE from
 DECIMAL literals, fused and unfused GROUP BY, a global aggregate, an INTEGER AVG (truncating),
@@ -1423,7 +1426,7 @@ driver: `xolve://host:32010`, tables and columns from Flight SQL's metadata, no 
 identifier quoted (Calcite reserves more words than SQLAlchemy knows, and Superset labels a
 COUNT(*) metric `count`), a ping through ADBC's `get_info` rather than `SELECT 1` (Xolve SQL runs
 queries over tables, and refuses a table-less SELECT, with its reason), and a Superset engine spec
-that names Xolve and its limits (equi-joins on one INT key, no time grains yet). `./gradlew
+that names Xolve and its limits (equi-joins on integer and string keys, no time grains yet). `./gradlew
 :xolve-flight:flightSqlPythonCheck` runs ADBC, SQLAlchemy's inspection and a Superset-shaped query
 (a GROUP BY over a virtual dataset's subquery, quoted aliases, ORDER BY, LIMIT) against pandas.
 
@@ -1585,18 +1588,44 @@ HashAggregate[by [tier]: [sum_amount, count]]
 The expand is host code, and the operator after it is a `FilterProject` and `HashAggregate`, not a
 `FusedAggregate` (that one reads a scan).
 
+**Keys beyond one INT column.** `on:` takes several columns (`on: ['region', 'channel']`, or
+`on: [cust: 'cust_id', day: 'day']`), and keys may be integers of any width or strings. One INT
+column on both sides is probed as it is, fused as above. Any other key is mapped:
+* while the table is built, each distinct key (a value, or a list of values for several columns) gets
+  a dense id, in a hash map on the host, with integers of every width as `Long`, so an INT probe key
+  matches a BIGINT build key of the same value;
+* the table is then laid out by id (array mode, since the ids are dense);
+* on the probe side, `JoinKeyOperator` looks each selected row's key up on the host and writes the id
+  (NULL when there is no match, or a key column is NULL) to an INT device column of the planner's own,
+  `#join0`;
+* the match filter, the build columns and a one-to-many expand then run on that column in kernels, as
+  for an INT key, and a projection drops the column before rows go out.
+
+The lookup is host code, so a mapped join reaches `FusedAggregate` no longer (that one reads a
+scan), but everything after it still runs in kernels:
+`JoinKey[region, channel -> rates[28 rows, 26 keys, by region, channel]]`. Two more changes made
+this work:
+* an INT build column passed through by a join now stays INT (computed INTs are still widened to
+  FLOAT), so it can be a GROUP BY key;
+* the planner drops projection and extend outputs nothing downstream reads, so a projection
+  never asks for a column the scan didn't decode, and unused string build columns are never fetched.
+
 **Tests.** `JoinTest` checks every join type against a Groovy reference over the same rows: 50,000
 orders with NULL keys and keys missing from the build side, 1,800 customers (array mode) with NULL
 weights, 3,000 sparse account ids (hash mode), fused and unfused, numeric and string build columns,
-an aggregate as the build side, the refusals, and one-to-many inner, left, semi and anti joins
+an aggregate as the build side, the refusals, keys beyond one INT column (a composite key with
+repeated pairs, BIGINT keys past INT's range, string keys, an INT key against a BIGINT one in semi
+and anti joins, a NULL key part never matching, the key column never in the output), and
+one-to-many inner, left, semi and anti joins
 (customers to orders, in batches of 64 so a customer's orders span output batches; a left join's
 customers without orders). `testJoinGpu` (run by `testGpu`) runs the fused array and hash joins
 and a one-to-many join on the device: on Metal, the same answers as the CPU, exactly.
 
-**Not done:** expanding on the device (a count, prefix sum and scatter); multi-column and non-INT
-keys; build sides too big to broadcast (a partitioned hash join, and
+**Not done:** expanding on the device (a count, prefix sum and scatter); looking mapped keys up
+in kernels (BIGINT and composite keys hashed on the device, so they fuse into `FusedAggregate`
+too); build sides too big to broadcast (a partitioned hash join, and
 spilling); building the table on the device; and the engines handing their joins over (Spark's
-`BroadcastHashJoinExec`, Calcite's `Join`, Flink's lookup joins).
+`BroadcastHashJoinExec`, Flink's lookup joins).
 
 ## 5v. Built: writing query results (Parquet and ORC)
 
@@ -1815,10 +1844,10 @@ builds on.
 6. **Drift-aware placement:** keep filters that use transcendental functions on the CPU unless
    approximate results are allowed explicitly (§5a), and `EXPLAIN` with reasons.
 
-7. **Joins beyond the broadcast hash join** (§5u): multi-column and non-INT keys, the engines handing their joins over (Spark's
+7. **Joins beyond the broadcast hash join** (§5u): the engines handing their joins over (Spark's
    `BroadcastHashJoinExec`, Flink's lookup joins; Calcite's is done, §5h), building the table on the
-   device and expanding one-to-many matches there, and partitioned hash joins for build sides too
-   big to broadcast.
+   device, expanding one-to-many matches and looking up BIGINT and composite keys there, and
+   partitioned hash joins for build sides too big to broadcast.
 8. **Memory beyond the per-query budget** (§5x): counting the JVM heap and device memory, spilling
    (aggregation and join state to disk) and arbitration between concurrent queries, as Velox's
    memory pools and arbitration do.

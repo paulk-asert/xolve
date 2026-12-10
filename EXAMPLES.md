@@ -61,7 +61,9 @@ dense keys, a hash table otherwise), and the probe becomes part of the same fuse
 or the GPU, so the whole query is still one `FusedAggregate`. Inner, left, semi and anti joins;
 string build columns are added on the host. Build keys may repeat (customers joined to their
 orders): each probe row then comes out once per match, and the filters and aggregates after the
-join still run as kernels. On Metal, the same answers as the CPU, exactly.
+join still run as kernels. Keys may be BIGINTs, strings or several columns (`on: ['region',
+'channel']`): they are mapped to the build side's dense ids on the host, and the rest of the join
+runs in kernels as before. On Metal, the same answers as the CPU, exactly.
 [§5u](DESIGN.md#5u-built-broadcast-hash-joins-fused-into-the-kernels)
 
 Every query runs within a memory budget (`.memory('2g')`, default half the machine's memory): an
@@ -80,7 +82,8 @@ println sql.execute('''
 ```
 
 `./gradlew :xolve-sql:sqlDemo`. Calcite parses, validates and plans; Xolve runs the plan, fused,
-typed as Calcite types it. Joins on an INT key (inner, LEFT, RIGHT, `IN`, `EXISTS`, one-to-many)
+typed as Calcite types it. Equi-joins on integer and string keys, one column or several (inner,
+LEFT, RIGHT, `IN`, `EXISTS`, one-to-many)
 run as Xolve's fused broadcast hash joins: `FROM sales s JOIN regions r ON s.region = r.region ...
 GROUP BY s.region` is a single fused kernel on the CPU or the GPU. What Xolve can't run exactly
 (other joins, string expressions, integer arithmetic) is **refused with the reason**, never

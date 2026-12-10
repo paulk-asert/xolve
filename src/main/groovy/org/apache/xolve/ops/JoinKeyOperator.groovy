@@ -1,0 +1,118 @@
+package org.apache.xolve.ops
+
+import groovy.transform.CompileStatic
+import org.apache.arrow.memory.BufferAllocator
+import org.apache.arrow.vector.BigIntVector
+import org.apache.arrow.vector.FieldVector
+import org.apache.arrow.vector.IntVector
+import org.apache.arrow.vector.SmallIntVector
+import org.apache.arrow.vector.TinyIntVector
+import org.apache.arrow.vector.VarCharVector
+import org.apache.arrow.vector.types.pojo.ArrowType
+import org.apache.arrow.vector.types.pojo.Field
+import org.apache.xolve.memory.DeviceBatch
+import org.apache.xolve.memory.DeviceColumn
+
+import java.nio.charset.StandardCharsets
+
+/**
+ * A join's key, when it isn't one INT column on both sides (a BIGINT, a string, several columns),
+ * as the build side's dense id: for each selected probe row, the key is looked up on the host in
+ * the table's map and the id (NULL if no build row has the key, or a key column is NULL) written
+ * to an INT device column. The probe, the build columns and a one-to-many expand then work on
+ * that column in kernels, as for an INT key. The column is the planner's, never in the output.
+ */
+@CompileStatic
+class JoinKeyOperator implements Operator {
+    private final Operator child
+    private final JoinTable table
+    private final List<String> keys
+    private final String output
+    private final BufferAllocator allocator
+    private final Map<String, Field> outFields
+    private final Stats stats
+    private DeviceBatch out
+    private DeviceBatch boundTo
+    private DeviceColumn ids
+    private long found
+
+    JoinKeyOperator(Operator child, JoinTable table, List<String> keys, String output, BufferAllocator allocator) {
+        this.child = child
+        this.table = table
+        this.keys = keys
+        this.output = output
+        this.allocator = allocator
+        keys.each { String k ->
+            def f = child.outputFields[k]
+            if (f == null) throw new IllegalArgumentException("join: no column '$k' on this side, it has ${child.outputFields.keySet()}")
+            if (!(f.type instanceof ArrowType.Int || f.type instanceof ArrowType.Utf8)) {
+                throw new UnsupportedOperationException("join: the key '$k' must be an integer or a string, it is ${f.type}")
+            }
+        }
+        outFields = new LinkedHashMap<>(child.outputFields)
+        outFields[output] = DeviceColumn.int32(output)
+        stats = new Stats("JoinKey[${keys.join(', ')} -> $table]")
+    }
+
+    Map<String, Field> getOutputFields() { outFields }
+
+    Stats getStats() { stats }
+
+    List<Operator> getChildren() { [child] }
+
+    DeviceBatch next() {
+        def in = child.next()
+        if (in == null) return null
+        long start = System.nanoTime()
+        if (in !== boundTo) bind(in)
+        List<FieldVector> vectors = keys.collect { in.vector(it) }
+        int n = in.rowCount
+        for (int r = 0; r < n; r++) {
+            if (!in.isSelected(r)) { ids.setNull(r); continue }
+            Object key
+            if (vectors.size() == 1) {
+                key = part(vectors[0], r)
+            } else {
+                List<Object> parts = new ArrayList<>(vectors.size())
+                for (FieldVector v : vectors) parts.add(part(v, r))
+                key = parts.contains(null) ? null : parts
+            }
+            int id = key == null ? -1 : table.idOf(key)
+            if (id < 0) ids.setNull(r)
+            else { ids.setInt(r, id); found++ }
+        }
+        ids.valueCount = n
+        out.rowCount = n
+        out.selection = in.selection
+        stats.batches++
+        stats.rowsOut += in.selectedCount()
+        stats.detail = String.format('%,d keys found', found)
+        stats.nanos += System.nanoTime() - start
+        out
+    }
+
+    /** one key column's value, as the table's map holds it (see JoinTable.keyPart) */
+    private static Object part(FieldVector v, int r) {
+        if (v.isNull(r)) return null
+        if (v instanceof IntVector) return (long) ((IntVector) v).get(r)
+        if (v instanceof BigIntVector) return ((BigIntVector) v).get(r)
+        if (v instanceof VarCharVector) return new String(((VarCharVector) v).get(r), StandardCharsets.UTF_8)
+        if (v instanceof SmallIntVector) return (long) ((SmallIntVector) v).get(r)
+        if (v instanceof TinyIntVector) return (long) ((TinyIntVector) v).get(r)
+        JoinTable.keyPart(v.getObject(r))
+    }
+
+    private void bind(DeviceBatch in) {
+        if (out != null) { out.selection = null; out.close() }
+        int capacity = Math.max(8, (in.capacity + 7) & ~7)
+        out = new DeviceBatch(capacity)
+        in.columnNames.each { String c -> in.device(c) ? out.addDevice(in.device(c), false) : out.addVector(in.vector(c), false) }
+        ids = out.addDevice(new DeviceColumn(allocator, outFields[output], capacity))
+        boundTo = in
+    }
+
+    void close() {
+        if (out != null) { out.selection = null; out.close() }
+        child.close()
+    }
+}

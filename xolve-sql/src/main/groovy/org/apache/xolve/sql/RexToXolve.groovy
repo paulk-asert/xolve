@@ -167,6 +167,9 @@ class RexToXolve {
     private Typed cast(RexCall c, String type) {
         def operand = translate(c.operands[0])
         if (operand.type == type) return operand
+        // an INTEGER widened to BIGINT is the same value (Calcite adds it to join an INT key to a BIGINT one);
+        // it stays an int column here, and only a join key or the output reads it
+        if (type == 'bigint' && operand.type == 'int') return new Typed(operand.expr, 'int')
         if (type == 'int' && operand.type != 'int') throw new Refused("CAST to an integer from ${operand.type}: $c")
         if (!(type in ['float', 'double', 'int'])) throw new Refused("CAST to ${c.type}: $c")
         new Typed(as(operand, type, c), type)

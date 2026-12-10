@@ -53,6 +53,12 @@ class XolveSqlTest {
         'SELECT r.region, r.name, s.id, s.price FROM sales s RIGHT JOIN regions r ON s.region = r.region AND s.id < 40',
         // the build side an aggregate
         'SELECT s.id, s.price, m.top FROM sales s JOIN (SELECT region, MAX(price) AS top FROM sales GROUP BY region) m ON s.region = m.region WHERE s.price >= m.top * 0.999',
+        // keys beyond one INT: two columns (one a string), a string, a BIGINT against an INT
+        'SELECT s.region, COUNT(*) AS n, SUM(s.price * p.discount) AS v FROM sales s JOIN promos p ON s.region = p.region AND s.category = p.category GROUP BY s.region',
+        'SELECT s.id, s.region, s.category, p.discount FROM sales s LEFT JOIN promos p ON s.region = p.region AND s.category = p.category WHERE s.id < 2000',
+        'SELECT c.shelf, COUNT(*) AS n FROM sales s JOIN cats c ON s.category = c.name GROUP BY c.shelf',
+        'SELECT COUNT(*) AS n, SUM(s.price) AS p FROM sales s JOIN ids64 b ON s.id = b.id WHERE b.flag = 1',
+        'SELECT b.id, b.flag FROM ids64 b WHERE b.id IN (SELECT id FROM sales WHERE price > 100)',
         // IN and EXISTS
         'SELECT COUNT(*) AS n FROM sales WHERE region IN (SELECT region FROM regions WHERE weight > 1)',
         'SELECT COUNT(*) AS n, SUM(price) AS p FROM sales s WHERE EXISTS (SELECT 1 FROM targets t WHERE t.region = s.region AND t.goal > 200)',
@@ -66,11 +72,19 @@ class XolveSqlTest {
                 (0..6).collect { int r -> [region: r, name: "region $r".toString(), weight: r == 4 ? null : (Object) (float) (r * 0.4f)] })
         write(dir.resolve('targets.parquet'), 'message targets { required int32 region; required int32 quarter; required float goal; }',
                 (0..7).collectMany { int r -> (1..4).findAll { (r + it) % 5 != 0 }.collect { int q -> [region: r, quarter: q, goal: (Object) (float) (r * 30 + q * 10)] } })
+        write(dir.resolve('promos.parquet'), 'message promos { required int32 region; required binary category (UTF8); required float discount; }',
+                [(0..7), SalesData.CATEGORIES].combinations().findAll { r, c -> ((int) r + ((String) c).size()) % 3 != 0 }
+                        .collect { r, c -> [region: r, category: c, discount: (Object) (float) (0.5f + (int) r * 0.05f)] })
+        write(dir.resolve('cats.parquet'), 'message cats { required binary name (UTF8); required int32 shelf; }',
+                SalesData.CATEGORIES.withIndex().findAll { c, i -> i != 2 }.collect { c, i -> [name: c, shelf: (Object) (i % 3)] })
+        write(dir.resolve('ids64.parquet'), 'message ids64 { required int64 id; required int32 flag; }',
+                (0..<60_000).findAll { it % 7 == 0 }.collect { [id: (Object) ((long) it), flag: (Object) (it % 2)] })
         xolve = tables(new XolveSql())
     }
 
     static XolveSql tables(XolveSql sql) {
         sql.table('sales', dir.resolve('sales')).table('regions', dir.resolve('regions.parquet')).table('targets', dir.resolve('targets.parquet'))
+                .table('promos', dir.resolve('promos.parquet')).table('cats', dir.resolve('cats.parquet')).table('ids64', dir.resolve('ids64.parquet'))
     }
 
     static void write(Path path, String schema, List<Map<String, Object>> rows) {
@@ -82,6 +96,7 @@ class XolveSqlTest {
             def g = factory.newGroup()
             r.each { String k, Object v ->
                 if (v instanceof Integer) g.append(k, (int) v)
+                else if (v instanceof Long) g.append(k, (long) v)
                 else if (v instanceof Float) g.append(k, (float) v)
                 else if (v != null) g.append(k, v.toString())
             }
@@ -98,7 +113,7 @@ class XolveSqlTest {
         props.setProperty('caseSensitive', 'false')
         DriverManager.getConnection('jdbc:calcite:', props).withCloseable { conn ->
             def calcite = conn.unwrap(CalciteConnection)
-            ['sales', 'regions', 'targets'].each { calcite.rootSchema.add(it, xolve.tables[it]) }
+            ['sales', 'regions', 'targets', 'promos', 'cats', 'ids64'].each { calcite.rootSchema.add(it, xolve.tables[it]) }
             QUERIES.each { String sql ->
                 List<List<Object>> expected = []
                 calcite.createStatement().withCloseable { st ->
@@ -155,8 +170,7 @@ class XolveSqlTest {
          'SELECT id * 2 FROM sales': 'integer arithmetic',
          'SELECT id FROM sales WHERE review IS NOT NULL': 'string column',
          'SELECT a.id FROM sales a FULL JOIN regions b ON a.region = b.region': 'FULL join',
-         'SELECT a.id FROM sales a JOIN sales b ON a.id = b.id AND a.region = b.region': '2 keys',
-         'SELECT a.id FROM sales a JOIN regions b ON a.price = b.weight': 'one INT key',
+         'SELECT a.id FROM sales a JOIN regions b ON a.price = b.weight': 'integer and string keys',
          'SELECT a.id FROM sales a JOIN regions b ON a.price > b.weight': 'without an equality'].each { String sql, String why ->
             try {
                 xolve.execute(sql, new CpuBackend())
