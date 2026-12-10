@@ -23,6 +23,17 @@ shows it too).
      source that matches there shows nothing: the img is the dark version (a dark IDE falls through to
      it) and only light-scheme or reduced-motion readers get a source (GitHub resolves both). -->
 <picture>
+  <source srcset="docs/img/engines-still.png" media="(prefers-color-scheme: light) and (prefers-reduced-motion: reduce)">
+  <source srcset="docs/img/engines-dark-still.png" media="(prefers-reduced-motion: reduce)">
+  <source srcset="docs/img/engines.gif" media="(prefers-color-scheme: light)">
+  <img src="docs/img/engines-dark.gif" width="800" alt="Six engine cards along the top: Spark SQL, Calcite SQL, Wayang, Sedona, Spring AI and LangChain4j. One at a time, a plan node drops from an engine to a translator. Spark's BroadcastHashJoinExec becomes JoinMatch and JoinValue; Calcite's WHERE price > 20.1 becomes a comparison; Sedona's ST_Contains becomes a spatial predicate; Wayang's SpatialFilterOperator, Spring AI's similarity search with a filter, and LangChain4j's isNotIn filter are translated too. Each lands in one fused kernel box, CPU or GPU. Two are refused and go back to their engine with the reason: Spark's FULL OUTER JOIN (a FULL join) and Sedona's LINESTRING geometry (not a POINT or POLYGON). Counters show translated, in the kernel, and kept by its engine.">
+</picture>
+
+The same brick under six engines: a node Xolve can run as the engine would is translated into its
+expressions and lands in the one fused kernel; one it can't goes back to its engine with the reason
+(illustrative order; each translation and refusal is one the tests make).
+
+<picture>
   <source srcset="docs/img/query-path-still.png" media="(prefers-color-scheme: light) and (prefers-reduced-motion: reduce)">
   <source srcset="docs/img/query-path-dark-still.png" media="(prefers-reduced-motion: reduce)">
   <source srcset="docs/img/query-path.gif" media="(prefers-color-scheme: light)">

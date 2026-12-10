@@ -93,6 +93,17 @@ runs every test query too, and the answers agree.
 
 ### Spatial, as Wayang and Sedona answer it
 
+<picture>
+  <source srcset="docs/img/spatial-still.png" media="(prefers-color-scheme: light) and (prefers-reduced-motion: reduce)">
+  <source srcset="docs/img/spatial-dark-still.png" media="(prefers-reduced-motion: reduce)">
+  <source srcset="docs/img/spatial.gif" media="(prefers-color-scheme: light)">
+  <img src="docs/img/spatial-dark.gif" width="800" alt="How a point gets its answer. A concave polygon with a hole is drawn on an x-y plane with its bounding box. Six row groups are vertical strips; the two outside the box are marked skipped. Twelve sample points in turn cast a ray to the right, the crossings with the shell and the hole are circled and counted, and the verdict appears: shell odd and hole even is inside, a point in the hole is outside, points exactly on an edge or a vertex touch. Then every other point in the read row groups takes its colour at once, and counters show 4 of 6 row groups read and the points inside, touching and outside.">
+</picture>
+
+*How a point gets its answer (illustrative data, JTS's rules): row groups whose x and y ranges miss
+the shape's bounding box are skipped; each point counts the edges a ray to its right crosses, ring
+by ring ([docs/img/spatial.js](docs/img/spatial.js)).*
+
 ```sql
 SELECT id FROM places
 WHERE ST_Contains(ST_GeomFromText('POLYGON ((0 0, 10 0, 10 10, 5 6, 0 10, 0 0), (2 2, 4 2, 4 4, 2 4, 2 2))'),
@@ -231,6 +242,17 @@ expectations with outcomes, per segment, in the same query.
 Models from libraries run inside queries too: jitNN's k-means predicts over the Arrow buffers
 without copying, **157 ms** for 4M rows on Metal.
 [§5c](DESIGN.md#5c-built-jitnn-models-inside-queries-xolve-jitnn)
+
+<picture>
+  <source srcset="docs/img/ai-funnel-still.png" media="(prefers-color-scheme: light) and (prefers-reduced-motion: reduce)">
+  <source srcset="docs/img/ai-funnel-dark-still.png" media="(prefers-reduced-motion: reduce)">
+  <source srcset="docs/img/ai-funnel.gif" media="(prefers-color-scheme: light)">
+  <img src="docs/img/ai-funnel-dark.gif" width="800" alt="Retrieve, then judge. Three row groups of 20 rows stream into a fused kernel. A language filter drops rows into a filtered-out tray; the rest are scored against an 8-dimension query vector by cosine similarity and land, with score bars, in a scored area. The best 8 move to a top-8 heap. A jitLLM judge prefills the question once (one model call) and P(yes) gauges grow for all 8 at once against a 0.5 line; 0.97, 0.88 and 0.71 pass and become the answers: 3 of 60 rows, the model having seen 8.">
+</picture>
+
+*Retrieve, then judge (illustrative data): the fused kernel filters and scores every row, the top-k
+keeps the best, and only those reach the model, which reads the question once and answers every
+branch in one call ([docs/img/ai-funnel.js](docs/img/ai-funnel.js)).*
 
 ### Vector search, as a Spring AI VectorStore
 
