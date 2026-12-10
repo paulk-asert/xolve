@@ -5,6 +5,37 @@ TornadoVM (+ jitLLM). [EXAMPLES.md](EXAMPLES.md) is a tour of the features, one 
 [DESIGN.md](DESIGN.md) has the design and the measurements, and [PITCH.md](PITCH.md) says why other
 Apache projects might care.
 
+**Status:** an experimental prototype, exploring a Velox-style shared execution layer for the JVM.
+It is not production hardened.
+
+## Highlights
+
+- **One fused kernel per query, on the CPU or the GPU.** Filters, projections, joins and aggregation
+  compile into a single generated kernel. Beside DataFusion, an arithmetic-heavy query on the Metal
+  GPU took 57 ms against DataFusion's own 104 ms, 1.8× faster ([§5n](DESIGN.md#5n-built-apache-datafusion-java-as-a-peer-engine-xolve-datafusion)).
+- **Under the engines you already use:** Spark, with projections, filters and broadcast hash joins
+  ([§5e](DESIGN.md#5e-built-xolve-under-spark-sql-xolve-spark)); Flink, Beam, Wayang, Calcite SQL and DataFusion; Sedona; and Spring AI and
+  LangChain4j. Every integration is tested against the engine's own answers.
+- **Joins that stay fused:** broadcast hash joins inside the kernel, with one-to-many matches and
+  BIGINT, string and composite keys ([§5u](DESIGN.md#5u-built-broadcast-hash-joins-fused-into-the-kernels)).
+- **AI in the query:**
+  - a neural network compiled into the same kernel as the analytics around it
+    ([§5o](DESIGN.md#5o-built-analytics-and-ai-in-one-query-fraud-scoring));
+  - vector search as a Spring AI `VectorStore` and a LangChain4j `EmbeddingStore`, giving the same
+    results as their in-memory reference stores ([§5z](DESIGN.md#5z-built-vector-search-and-xolve-as-a-spring-ai-vectorstore-xolve-spring-ai));
+  - semantic filters judged in-process by jitLLM, with Mistral 7B on the GPU taking 4.8 s for the
+    demo query ([§5za](DESIGN.md#5za-built-semantic-filters-a-models-yesno-per-row)).
+- **Spatial, with JTS's answers:** OGC predicates under Wayang and Sedona, and row groups skipped by
+  bounding box, 3 of 16 read in the test ([§5y](DESIGN.md#5y-built-spatial-predicates-the-subset-wayang-and-sedona-share)).
+- **Your data, where it lives:** Parquet, ORC, Iceberg and object stores through OpenDAL. Row-group
+  pruning read 1 of 12 groups, 9 ms against 24 ms ([§5w](DESIGN.md#5w-built-parquet-row-group-pruning)), and four parallel writers
+  wrote 4M rows in 313 ms ([§5v](DESIGN.md#5v-built-writing-query-results-parquet-and-orc)).
+- **Honest by construction:** what Xolve can't compute exactly as the engine would is refused with
+  the reason, never approximated, and every query runs within a memory budget
+  ([§5x](DESIGN.md#5x-built-memory-budgets-per-query)).
+- **Plays with the tools around it:** Arrow Flight SQL with a Superset dashboard
+  ([§5s](DESIGN.md#5s-built-arrow-flight-sql-and-an-apache-superset-dashboard-over-xolve)), Jupyter, Airflow and DolphinScheduler.
+
 <picture>
   <source srcset="docs/img/xolve-overview.svg" media="(prefers-color-scheme: light)">
   <img src="docs/img/xolve-overview-dark.svg" alt="Xolve under Spark, Flink, Beam, Wayang, its own SQL front end, Groovy and Python, with models in the query">
