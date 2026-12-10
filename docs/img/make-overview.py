@@ -96,7 +96,8 @@ def band(y, h, title, chips, fill, stroke, ink):
 # ---- above every stack
 svg.append(band(y, 46, 'YOUR APPLICATIONS', [('APACHE SUPERSET: dashboards over Arrow Flight SQL', False),
                                              ('NOTEBOOKS: Jupyter (groovy-jupyter)', False),
-                                             ('APACHE BURR: AI agents and LLM apps', True)],
+                                             ('APACHE BURR: AI agents and LLM apps', True),
+                                             ('APACHE PINOT: serving', False)],
                 '#f8fafc', '#64748b', '#334155'))
 y += 58
 # a semantic layer the applications and agents ask, which asks the engines (DESIGN.md section 8)
@@ -143,7 +144,8 @@ svg.append(text(x0 + 300, y + 27, 'Arrow columns shared with TornadoVM · genera
                 14, 600, TEAL_INK, 'start'))
 # the C Data export (built) and the native engines that would use it (roadmap), right-aligned
 cx = x0 + content_w - 10
-for label, dashed in [('PEER: VELOX', True), ('PEER: DATAFUSION (Java)', False), ('ARROW C DATA via FFM', False)]:
+for label, dashed in [('PEER: VELOX', True), ('PEER: DATAFUSION (Java)', False), ('ARROW C DATA via FFM', False),
+                      ('APACHE DATASKETCHES', False)]:
     w = sum(9.2 if c.isupper() else 7.2 for c in label) + 20
     cx -= w
     style = f'fill="{BG}" stroke="{TEAL_LINE}" stroke-width="1.4"' + (' stroke-dasharray="6 4"' if dashed else '')

@@ -361,7 +361,11 @@ PinotFraudJob.hourly(model, transactions)      // score, then per region and hou
 Xolve scores 1M transactions with the fraud model and writes 192 hourly rows with sketches in 1.65 s;
 Pinot ingests them and answers any range of hours and regions in milliseconds (13 ms over every
 hour, 7 ms over the night), merging the sketches at query time: p99 fraud scores, median amounts,
-distinct transactions. Pinot's answers match Xolve's own.
+distinct transactions. Pinot's answers match Xolve's own, and a Superset dashboard over Pinot gets
+its charts in under 100 ms:
+
+![Superset over Pinot: expected frauds by region, the p99 fraud score by hour, the amount at risk, and a table by region](docs/img/pinot-superset-dashboard.png)
+
 [§5zf](DESIGN.md#5zf-built-apache-pinot-as-the-serving-layer-xolve-pinot)
 
 ## 4. Your data, where it lives

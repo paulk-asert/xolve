@@ -176,7 +176,9 @@ roadmap item 11 has what Xolve would need.
   asks a plain-http server to upgrade to HTTP/2 (h2c); Pinot's controller (Grizzly) then times out
   reading the request body, so `PinotRest` speaks HTTP/1.1. A table dropped a moment ago can't be
   recreated until Pinot's clean-up finishes (HTTP 409, "external view still exists"), so
-  `addTable` retries. Pinot's single-stage engine rejects `ORDER BY SUM(x)`; order by the alias.
+  `addTable` retries. Pinot's single-stage engine rejects `ORDER BY SUM(x)` when the select list
+  names `SUM(x)` `x` too ("Unsupported function: sum"): order by the alias. Its multi-stage engine
+  takes that, and the subqueries Superset's virtual datasets make.
 
 ## Upstream asks
 

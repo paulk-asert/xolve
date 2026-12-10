@@ -38,3 +38,14 @@ tasks.register('pinotDemo', JavaExec) {
     jvmArgs jvmFlags
     args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
 }
+
+// a Superset dashboard over Pinot's table (Superset in Docker, pinotdb installed; see DESIGN.md §5zf)
+tasks.register('pinotSupersetDemo', JavaExec) {
+    group = 'application'
+    description = 'Defines a Superset dashboard over Pinot and checks its data against Xolve'
+    mainClass = 'org.apache.xolve.pinot.PinotSupersetDemo'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}

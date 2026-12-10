@@ -13,7 +13,8 @@ shapes are built: Spark (§5e, §5f; through Gluten, §5k), Flink (§5b), Beam (
 Arrow Flight with Apache Hamilton (§5j), SQL through Calcite (§5h), the
 Groovy DSL (§2), Airflow (§6), Parquet, and, under every Xolve brick, Arrow columns shared with
 TornadoVM, generated kernels for the GPU or the CPU (§3), the C Data export through FFM (§5l),
-Iceberg tables (§5m), Paimon tables (§5zc), DataFusion Java as a peer engine (§5n), object stores through OpenDAL (§5p), ORC files (§5q), DolphinScheduler workflows (§5r), Apache Superset dashboards over Arrow Flight SQL (§5s), Jupyter notebooks in Groovy (§5t), and models in the query: a trained
+Iceberg tables (§5m), Paimon tables (§5zc), Apache Pinot serving Xolve's results (§5zf), DataSketches
+sketches (§5ze), DataFusion Java as a peer engine (§5n), object stores through OpenDAL (§5p), ORC files (§5q), DolphinScheduler workflows (§5r), Apache Superset dashboards over Arrow Flight SQL (§5s), Jupyter notebooks in Groovy (§5t), and models in the query: a trained
 neural network compiled into the fused kernel, the same model under every engine (§5o), and jitNN
 models (§5c), vector search with a jitLLM judge (§5z, §5za). Dashed shapes are the roadmap (§7):
 embeddings computed in the query through jitLLM,
@@ -2392,6 +2393,28 @@ gradle :xolve-pinot:test :xolve-pinot:pinotDemo
 sketches (1.3 MB of Parquet) in 1.65 s; Pinot ingests them in 0.5 s, then answers "by region, every
 hour" in 13 ms and "by region, the night" in 7 ms, merging 24 and 6 hourly sketches per region. The
 night stands out: p99 fraud scores of 0.55 to 0.71 against 0.25 to 0.44 over the whole day.
+
+![Pinot's query console: the night's fraud risk by region, merged from the hourly sketches, in 26 ms](docs/img/pinot-query-console.png)
+
+**A dashboard over Pinot** (Superset 6.1.0 in Docker, `PinotSupersetDemo` defining it through
+Superset's REST API, `./gradlew :xolve-pinot:pinotSupersetDemo`): a database through Pinot's
+SQLAlchemy driver (`pinotdb`) on Pinot's multi-stage engine (`use_multistage_engine=true`, which
+takes the subquery a Superset virtual dataset makes), a dataset naming the regions, metrics that
+are sums and sketch merges (`PERCENTILEKLL`, `DISTINCTCOUNTCPCSKETCH`), and four charts. Superset gets
+its table from Pinot in 87 ms and the p99 score by hour in 66 ms; the table's sums match Xolve over
+the transactions within 2e-7, and its CPC distinct counts are within 3%. KLL merges are randomised,
+so Pinot's percentiles vary a little from query to query, within the sketch's error.
+`xolve-pinot/python/superset_screenshot.py` takes the picture (Playwright on the installed Chrome).
+
+![Superset over Pinot: expected frauds by region, the p99 fraud score by hour (the night peak), the amount at risk, and a table by region with merged percentiles and distinct counts](docs/img/pinot-superset-dashboard.png)
+
+Setup, with Superset as in §5s:
+
+```
+docker network create xolve-net && docker network connect xolve-net xolve-pinot && docker network connect xolve-net xolve-superset
+docker exec -u root xolve-superset sh -c 'uv pip install --python /app/.venv/bin/python pinotdb' && docker restart xolve-superset
+./gradlew :xolve-pinot:pinotSupersetDemo -Pargs="user=<user> password=<password> data=$PWD/xolve-pinot/build/pinot-demo/tx-250000"
+```
 
 ## 6. Orchestration (the Hamilton / Airflow question)
 
