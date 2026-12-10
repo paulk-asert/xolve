@@ -1980,6 +1980,75 @@ Every one is the same.
 * **Touching multipolygons:** a vertex shared by two polygons of one, where JTS's mod-2 boundary rule
   applies.
 
+## 5z. Built: vector search, and Xolve as a Spring AI VectorStore (`xolve-spring-ai/`)
+
+**In the core.** An embedding is a float32 vector. In Parquet it is a `FIXED_LEN_BYTE_ARRAY` of
+`dim × 4` bytes with no logical type, so decoding it is a copy. In Xolve it is a device column of
+`dim` floats per row: Arrow sees a `FixedSizeList<float>(dim)`, kernels see one `FloatArray`, row r
+at `[r·dim, (r+1)·dim)`. `DeviceColumn.supports` stays false for it, so code that handles scalar
+columns never takes it for one.
+
+`Vectors.cosine`, `dot` and `euclidean` compute against a constant query in the kernel, in a loop
+of fixed length over the dimensions. The query is a `FloatArray` sent once, like a join table, and
+its values stay out of the kernel's class name, so a new query reuses the compiled kernel.
+`Query.topK(k, column)` keeps the k best rows in a heap, copying a row's values only when it
+enters. Scoring is the cost (`dim` multiply-adds a row); choosing the best k is cheap next to it.
+
+```groovy
+Query.parquet('docs').filter('category == 2')
+     .project(id: 'id', score: Vectors.cosine('emb', query)).topK(10, 'score')
+```
+
+```
+TopK[10 by score DESC]                                       10 rows
+  FilterProject[filter (category == 2), compute [score]]  4,000 rows   on tornado
+    ParquetScan[1 file(s)]                                20,000 rows
+```
+
+The metrics compute in float. A cosine is emitted in steps, each assigned to a float: a float
+division inside a cast left a double in the kernel, which Metal (no fp64) rejected. `VectorTest`
+checks the three metrics against the same arithmetic on the host (filtered, top 10), and
+`testVectorGpu` runs them on the device: on Metal, on tornado, the same ids.
+
+**As a Spring AI `VectorStore`.** Spring AI's `VectorStore` is how JVM applications do retrieval
+for RAG and agents. `XolveVectorStore` (in `xolve-spring-ai`, against Spring AI 2.1) makes that
+search a Xolve query:
+* **`add`:** documents are embedded with the store's `EmbeddingModel` and written as a Parquet file
+  per call. Each row holds an internal row id, the id, text and metadata (as JSON), one column per
+  declared filterable field, and the embedding.
+* **`similaritySearch`:** Spring AI's portable filter expression (`FilterExpressions`) becomes Xolve
+  expressions, fused with the cosine score and the threshold in one kernel, then the top k. Scores
+  follow `SimpleVectorStore`'s: cosine similarity, kept if at least the threshold, best first, with
+  metadata `distance = 1 - score`.
+* **Filterable fields:** declared fields are INT, DOUBLE, BOOLEAN or STRING. A STRING is
+  dictionary-coded to an INT, so `==`, `!=`, IN and NIN run in the kernel; ordering strings is
+  refused, with the reason, as is a field that was not declared.
+* **`delete` (by ids or by filter), and adding an id again:** the old rows are marked deleted in
+  `state.json`, and searches leave them out with an anti join against a `JoinTable` of deleted rows.
+  So deletes reuse the join machinery and never rewrite files.
+* **A missing field never matches a comparison,** as SQL's NULL, and as database-backed stores
+  treat it. This is the one difference from `SimpleVectorStore`, whose SpEL orders a missing value
+  below every number, so `rating <= 2.0` matches a document without a rating there.
+  `aMissingFieldNeverMatchesAComparison` pins it down.
+
+**Tests.** `XolveVectorStoreTest` puts the same 1,500 documents in Xolve's store and in Spring AI's
+`SimpleVectorStore`. The embedding model is deterministic and local (words hashed into 48
+dimensions), so no service is needed. It runs 5 queries × 8 filters × 2 thresholds, with filters
+on strings, ints, doubles and booleans, AND, OR, NOT, IN and NIN, at three points: as added, after
+deleting by id and by filter and replacing a document, and with the store reopened from its files.
+Each time it compares the ids, best first, the scores (to 1e-5), the text and the metadata: the
+same every time. `vectorStoreGpu` runs the 40 searches on the device: the same documents and
+scores as on the CPU.
+
+**Not done:**
+* **Indexes:** the search is exact, every live row scored. An index (IVF or HNSW, or a coarse
+  quantised pass in the kernel) is for when the GPU's brute force is no longer enough.
+* **Storage:** compaction of files and deleted rows.
+* **Concurrency:** one writer per directory (a store reads the state when opened).
+* **Upsert:** pre-embedded documents (`EmbeddedDocument`) and LangChain4j's `EmbeddingStore`.
+* **Engines:** `COSINE_SIMILARITY`-style functions in Calcite and the Spark rule.
+* **jitLLM:** embeddings computed in the query (roadmap 20).
+
 ## 5. Engine integration: other routes
 
 * **Flink without the fork.** An `AbstractStreamOperator` + `BoundedOneInput` (the FLINK-41296
@@ -2089,8 +2158,10 @@ builds on.
    columns (GeoParquet).
 
 **Analytics and AI**
-20. **Embeddings:** jitLLM `EmbeddingSession` → a `FixedSizeList<float>` device column → a GPU
-    similarity kernel (vector search inside the query). More jitNN operators: ONNX sessions,
+20. **Embeddings:** vector columns, similarity kernels and top-k are built, with a Spring AI
+    `VectorStore` (§5z). Next: jitLLM's `EmbeddingSession` computing embeddings inside the query,
+    approximate indexes, LangChain4j's `EmbeddingStore`, and similarity functions in Calcite and
+    Spark. More jitNN operators: ONNX sessions,
     scoring models (float outputs), fit as a query step; `Tensor.of(FloatArray...)` upstream (§5c).
 21. **Semantic filters:** an LLM's yes/no per row (jitLLM, or a local model as Wayang 1.2's semantic
    platform uses through Ollama) as a query step, run only on the rows the cheap fused filter keeps,

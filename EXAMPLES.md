@@ -232,6 +232,24 @@ Models from libraries run inside queries too: jitNN's k-means predicts over the 
 without copying, **157 ms** for 4M rows on Metal.
 [§5c](DESIGN.md#5c-built-jitnn-models-inside-queries-xolve-jitnn)
 
+### Vector search, as a Spring AI VectorStore
+
+```groovy
+VectorStore store = XolveVectorStore.builder(embeddingModel, Path.of('build/store'))
+        .metadata(category: 'string', year: 'int', rating: 'double', published: 'boolean')
+        .build()
+store.add(documents)
+store.similaritySearch(SearchRequest.builder().query('rain storm ocean').topK(5)
+        .filterExpression("category == 'science' && year >= 2010").build())
+```
+
+A Spring AI `VectorStore` whose similarity search is one Xolve kernel: the filter expression and
+the cosine score, on the CPU or the GPU, over Parquet, then the best k. The same documents in Spring
+AI's own `SimpleVectorStore` give the same results and scores, through deletes, replacements and
+reopening the store. Underneath, `Vectors.cosine('emb', query)` and `.topK(10, 'score')` work in
+any Xolve query. On Metal they run on the GPU.
+[§5z](DESIGN.md#5z-built-vector-search-and-xolve-as-a-spring-ai-vectorstore-xolve-spring-ai)
+
 ## 4. Your data, where it lives
 
 ### Apache Iceberg

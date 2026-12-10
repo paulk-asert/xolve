@@ -1,0 +1,48 @@
+plugins {
+    id 'groovy'
+}
+
+// Xolve as a Spring AI VectorStore: documents and their embeddings in Parquet, similarity search
+// with Spring AI's filter expressions fused into one kernel, on the CPU or the GPU
+def springAiVersion = '2.1.0'
+
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+dependencies {
+    implementation rootProject
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.groovy:groovy-json:$groovyVersion"
+    implementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    implementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    implementation "org.apache.parquet:parquet-hadoop:$parquetVersion"
+    implementation("org.apache.hadoop:hadoop-common:$hadoopVersion") { transitive = false }
+    implementation "org.springframework.ai:spring-ai-vector-store:$springAiVersion"
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED', '--enable-preview']
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+}
+
+configurations { tornadoRuntime }
+dependencies {
+    tornadoRuntime "io.github.beehive-lab:tornado-runtime:$tornadoVersion"
+    tornadoRuntime "io.github.beehive-lab:tornado-drivers-${rootProject.ext.tornadoDriver}:$tornadoVersion"
+}
+
+// the store's searches on the device (TornadoVM), against the same searches on the CPU
+tasks.register('vectorStoreGpu', JavaExec) {
+    group = 'verification'
+    description = 'Runs XolveVectorStore searches on TornadoVM and the CPU, and compares them'
+    mainClass = 'org.apache.xolve.springai.XolveVectorStoreGpu'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags
+}

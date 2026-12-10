@@ -62,3 +62,6 @@ include 'xolve-orc'
 
 // Apache DolphinScheduler: Xolve jobs as tasks of a DolphinScheduler workflow
 include 'xolve-dolphinscheduler'
+
+// Spring AI: Xolve as a VectorStore (filtered similarity search over Parquet, in kernels)
+include 'xolve-spring-ai'
