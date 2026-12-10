@@ -137,6 +137,28 @@ class SpatialTest {
     }
 
     @Test
+    void rowGroupsOutsideTheShapesBoxAreSkipped() {
+        // points sorted by x across many row groups: a shape in one corner reads few of them
+        def rnd = new Random(9)
+        List<Map<String, Object>> sorted = (0..<200_000).collect { int i -> [id: i, x: (Object) (i / 2000d), y: (Object) (rnd.nextDouble() * 100)] as Map<String, Object> }
+        def file = dir.resolve('sorted.parquet')
+        JoinTest.write(file, 'message sorted { required int32 id; required double x; required double y; }', sorted)
+        def gf = new GeometryFactory()
+        String wkt = 'POLYGON ((10 10, 20 10, 15 30, 10 10))'
+        def shape = jts(wkt)
+        ['within', 'intersects', 'touches', 'overlaps', 'disjoint'].each { String op ->
+            def r = Query.parquet(file).filter(Spatial.relate(op, 'x', 'y', wkt)).keep(['id']).execute(new CpuBackend())
+            def want = sorted.findAll { expected(op, gf.createPoint(new Coordinate((double) it.x, (double) it.y)), shape) }*.id as Set
+            assertEquals(want, r.rows*.id as Set, "$op: the rows")
+            def scan = r.profile.find { it.contains('ParquetScan') }
+            def some = scan =~ /(\d+) of (\d+) row group\(s\) pruned/, all = scan =~ /all (\d+) row group\(s\) pruned/
+            if (op == 'disjoint') assertFalse(scan.contains('pruned'), scan)           // most rows are disjoint
+            else if (op == 'overlaps') assertTrue(all.find() && (all.group(1) as int) == 16, scan)   // never true for a point
+            else assertTrue(some.find() && (some.group(1) as int) == 13 && (some.group(2) as int) == 16, "$op: $scan")   // x in 10..20 of 0..100
+        }
+    }
+
+    @Test
     void shapesParseAndRefuse() {
         assertTrue(Shape.parse('POINT (1 2)').point)
         assertEquals(2, Shape.parse(SHAPES.multi).polygons.size())

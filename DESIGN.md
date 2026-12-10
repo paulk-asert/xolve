@@ -1726,6 +1726,13 @@ filters prune something. With the NaN rule removed, both the trap tests and the 
 On 4M rows in 12 row groups (ids ascending), `id < 100000 && price > 10` reads 1 row group (415K
 rows) and 1 of 4 files: 9 ms against 24 ms, with the same counts.
 
+A spatial predicate (§5y) prunes too. TRUE needs the point in or on the shape, so a row group whose
+x and y ranges span a box that misses the shape's bounding box is skipped. The bounds are converted
+as the kernel converts the coordinates. Predicates that never hold for a point (overlaps, crosses,
+and contains or equals against a polygon) skip every row group, and DISJOINT, a NOT of intersects,
+skips none it shouldn't. On 200,000 points sorted by x in 16 row groups, a triangle with x between
+10 and 20 reads 3 of them, with the same rows as JTS (`SpatialTest`).
+
 **Not done:** Parquet's page indexes (column and offset indexes, to skip pages within a row group),
 bloom filters (for equality on high-cardinality columns), and statistics on strings.
 
@@ -1929,7 +1936,7 @@ Every one is the same.
 * **`ST_DWithin` on a spheroid.**
 * **Spatial joins:** points against a broadcast set of polygons, with a grid index.
 * **Geometry columns:** polygons per row, WKB or GeoArrow.
-* **Pruning:** row groups and files pruned by bounding box (GeoParquet's bbox columns).
+* **Pruning by GeoParquet's own bbox columns** (the x and y columns' statistics are used, below).
 * **Exactness:** JTS's double-double fallback, for points within rounding error of an edge's line.
 * **Touching multipolygons:** a vertex shared by two polygons of one, where JTS's mod-2 boundary rule
   applies.
@@ -2036,7 +2043,7 @@ builds on.
     DataFusion does (§5n).
 19. **Apache Sedona and Wayang's spatial operators** (§5y has points against constant geometries,
    with JTS's answers, in the DSL, SQL, Wayang's `SpatialFilterOperator` and Sedona's `ST_`
-   functions under Spark): next, pruning by bounding box, then spatial joins (Wayang's
+   functions under Spark, and pruning Parquet row groups by bounding box): next, spatial joins (Wayang's
    `SpatialJoinOperator` and Sedona's: points against a broadcast set of polygons) and geometry
    columns (GeoParquet).
 

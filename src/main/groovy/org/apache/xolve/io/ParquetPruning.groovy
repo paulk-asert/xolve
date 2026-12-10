@@ -95,8 +95,47 @@ class ParquetPruning {
                 return n.negated ? new Maybe(someValue, someNull) : new Maybe(someNull, someValue)
             case Cmp:
                 return compare((Cmp) e, stats)
+            case SpatialRelate:
+                return spatial((SpatialRelate) e, stats)
         }
         Maybe.EITHER
+    }
+
+    /**
+     * A point against a shape (§5y): TRUE needs the point in or on the shape, so not if the box the x
+     * and y columns span misses the shape's bounding box; and some predicates never hold for a point.
+     * NaN coordinates (outside min/max) are outside every shape, so they can't make it TRUE either.
+     */
+    private static Maybe spatial(SpatialRelate r, Map<String, ColumnStats> stats) {
+        boolean never = r.op in ['overlaps', 'crosses'] || (r.op == 'touches' && r.shape.point) ||
+                (r.op in ['contains', 'equals'] && !r.shape.point)
+        ColumnStats x = coordinate(r.x, stats), y = coordinate(r.y, stats)
+        if (x == null || y == null) return never ? new Maybe(false, true) : Maybe.EITHER
+        if (x.min == null || y.min == null) {
+            boolean allNull = (x.min == null && x.nulls == x.rows) || (y.min == null && y.nulls == y.rows)
+            return allNull ? Maybe.NEITHER : Maybe.EITHER
+        }
+        if (never) return new Maybe(false, true)
+        // the bounds as the kernel converts the values (a cast to float rounds, monotonically)
+        String xt = castType(r.x), yt = castType(r.y)
+        double xlo = conv(x.min, xt), xhi = conv(x.max, xt), ylo = conv(y.min, yt), yhi = conv(y.max, yt)
+        double[] box = r.shape.box
+        boolean apart = xhi < box[0] || xlo > box[2] || yhi < box[1] || ylo > box[3]
+        apart ? new Maybe(false, true) : Maybe.EITHER
+    }
+
+    /** a bare column, or a cast of one to a floating type */
+    private static ColumnStats coordinate(Expr e, Map<String, ColumnStats> stats) {
+        if (e instanceof Col) return stats[((Col) e).name]
+        if (e instanceof Cast && ((Cast) e).operand instanceof Col && ((Cast) e).type in ['float', 'double']) {
+            return stats[((Col) ((Cast) e).operand).name]
+        }
+        null
+    }
+
+    /** the type a spatial kernel reads a coordinate in: double, unless cast to float first */
+    private static String castType(Expr e) {
+        e instanceof Cast && ((Cast) e).type == 'float' ? 'float' : 'double'
     }
 
     /** the statistics of a bare column (or a cast of one: conversions are monotonic), else null */
