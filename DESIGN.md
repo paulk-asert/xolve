@@ -154,7 +154,11 @@ Query.parquet('build/sales')
   synchronized call-site cache on every call: about 50 ns a cast on one thread, and threads running
   the same code queue on the lock (2M casts: 0.1 s on one thread, 1 s on four). After an
   `instanceof` test, flow typing needs no cast at all, so per-value loops over vectors of several
-  types (the writers, §5v) test rather than cast.
+  types (the writers, §5v) test rather than cast. In a native image the same cast costs about
+  2.5 µs a call, every call: one such cast per row in the scan's null-handling loop made a native
+  scan 19 times slower than the JVM's (§5zd). Per-value code keeps casts out of its loops: the
+  `DeviceColumn` setters test with `instanceof`, and the decoder types the column's array once,
+  before the loop.
 * **Dynamic Groovy is not IEEE for boxed floats.** `0.0f != -0.0f` is true dynamically (it uses
   `equals`/`compareTo`) and false statically. The generated kernels are `@CompileStatic`, so they
   follow IEEE/SQL; the test oracle had to do the same.
@@ -2299,6 +2303,33 @@ removes; on the GPU, the first query still includes TornadoVM compiling the kern
 Train the AOT cache with the kernel cache already filled, so that it records the process as it will
 run (without Groovy's compiler).
 
+**A native image of the data path.** `NativeProbe` scans Parquet into Arrow and TornadoVM's arrays
+and runs the host-side hash aggregate, generating no kernel (an image can't define classes at run
+time: roadmap item 30). Built with GraalVM CE for JDK 25, after a tracing run for the metadata:
+
+```
+./gradlew startupLib
+java -agentlib:native-image-agent=config-output-dir=build/native-meta --add-opens=java.base/java.nio=ALL-UNNAMED \
+     -cp 'build/startup-lib/*' org.apache.xolve.NativeProbe build/startup-data
+native-image -cp <the jars in build/startup-lib> -H:ConfigurationFileDirectories=build/native-meta,<proxy hints> \
+     --enable-native-access=ALL-UNNAMED -o build/xolve-probe org.apache.xolve.NativeProbe
+```
+
+The proxy hints are `java.util.function` interfaces (and `Comparator`, `Runnable`, `Callable`) as
+`"proxy"` entries: in an image Groovy coerces a closure to a functional interface through a dynamic
+proxy, a path the JVM never takes, so the tracing run can't record it. Retrace after any change:
+a reflective call the trace didn't see fails at run time. Arrow, parquet-java with Hadoop,
+TornadoVM's arrays and Groovy's runtime all work in the image, with the JVM's answers exactly; the
+executable is 56 MB and builds in about 40 s. 1M rows, 4 files, one process:
+
+| | JVM (JDK 25) | native image |
+|---|---|---|
+| Parquet scan | ~140 ms | ~130 ms |
+| hash aggregate | ~43 ms | ~45 ms |
+| **whole process** | **~0.6 s** | **~0.21 s** |
+
+Before the cast fix (§4) the native scan took 2.6 s.
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -2453,8 +2484,9 @@ builds on.
 30. **Native images** (§5zd has the AOT and kernel caches), with kernels generated when the
     image is built (from closures and a declared schema) instead of while a query runs, since an
     image can't define classes at run time. TornadoVM 8.x builds GPU programs into native images
-    (its kernel compiler is plain Java), so such a binary could still run on the GPU. The open
-    question is Arrow's memory layer and parquet-java with Hadoop in the image builder.
+    (its kernel compiler is plain Java), so such a binary could still run on the GPU. The data path
+    (Arrow, parquet-java with Hadoop, TornadoVM's arrays, Groovy's runtime) already builds and runs
+    in an image at the JVM's speed (§5zd); what's left is the kernels.
 
 **Analytics, continued**
 31. **Approximate aggregates with Apache DataSketches** (datasketches-java): distinct counts (HLL,

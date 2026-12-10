@@ -220,24 +220,28 @@ final class ColumnChunkDecoder {
         }
     }
 
-    /** a range with nulls: values are stored for the non-null rows only */
+    /**
+     * A range with nulls: values are stored for the non-null rows only. The column's array is typed
+     * once, before the loop, by {@code instanceof} tests: a cast in the loop would be an
+     * {@code invokedynamic} per row (DESIGN.md §4), about 2.5 µs each in a native image.
+     */
     private void scatter(DeviceColumn dc, ArrowBuf validity, int offset, int take, int valid) {
         if (ids != null) { ensureIds(valid); ids.read(idBuf, 0, valid) }
+        FloatArray fa = null
+        DoubleArray da = null
+        IntArray ia = null
+        def values = dc.values
+        if (values instanceof FloatArray) fa = values
+        else if (values instanceof DoubleArray) da = values
+        else if (values instanceof IntArray) ia = values
         int k = 0
         for (int i = 0; i < take; i++) {
             int row = offset + i
             if (defBuf[i] != maxDef) { clearBit(validity, row); continue }
             setBit(validity, row)
-            switch (type) {
-                case PrimitiveTypeName.FLOAT:
-                    ((FloatArray) dc.values).set(row, ids != null ? dictFloats[idBuf[k++]] : data.getFloat(dataPos))
-                    break
-                case PrimitiveTypeName.DOUBLE:
-                    ((DoubleArray) dc.values).set(row, ids != null ? dictDoubles[idBuf[k++]] : data.getDouble(dataPos))
-                    break
-                default:
-                    ((IntArray) dc.values).set(row, ids != null ? dictInts[idBuf[k++]] : data.getInt(dataPos))
-            }
+            if (fa != null) fa.set(row, ids != null ? dictFloats[idBuf[k++]] : data.getFloat(dataPos))
+            else if (da != null) da.set(row, ids != null ? dictDoubles[idBuf[k++]] : data.getDouble(dataPos))
+            else ia.set(row, ids != null ? dictInts[idBuf[k++]] : data.getInt(dataPos))
             if (ids == null) dataPos += width
         }
     }

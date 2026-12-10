@@ -186,12 +186,29 @@ class DeviceColumn implements AutoCloseable {
 
     int getValueCount() { vector.valueCount }
 
-    /** Typed writes straight into the shared memory, used by scans that decode into the column. */
-    void setFloat(int i, float v) { ((Float4Vector) vector).set(i, v) }
+    /**
+     * Typed writes straight into the shared memory, used by scans that decode into the column, once
+     * per value. An {@code instanceof} test rather than a cast: under {@code @CompileStatic} a cast
+     * from an interface to a class is an {@code invokedynamic} (DESIGN.md §4), cheap once the JIT has
+     * it but about 2.5 µs a call in a native image, where it made the scan 19 times slower; after the
+     * test, flow typing needs only a {@code checkcast}.
+     */
+    void setFloat(int i, float v) {
+        def x = vector
+        if (x instanceof Float4Vector) x.set(i, v) else throw notA('FLOAT')
+    }
 
-    void setInt(int i, int v) { ((IntVector) vector).set(i, v) }
+    void setInt(int i, int v) {
+        def x = vector
+        if (x instanceof IntVector) x.set(i, v) else throw notA('INT')
+    }
 
-    void setDouble(int i, double v) { ((Float8Vector) vector).set(i, v) }
+    void setDouble(int i, double v) {
+        def x = vector
+        if (x instanceof Float8Vector) x.set(i, v) else throw notA('DOUBLE')
+    }
+
+    private IllegalStateException notA(String type) { new IllegalStateException("${field.name} is not a $type column: ${field.type}".toString()) }
 
     /** set from any Number (or null), converting to the column's type */
     void setNumber(int i, Number v) {

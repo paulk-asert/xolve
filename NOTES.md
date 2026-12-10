@@ -158,6 +158,20 @@ roadmap item 11 has what Xolve would need.
   `getDeviceName()` is an id (`metal-0-0`); `getPhysicalDevice().getDeviceName()` is the hardware's
   name.
 
+* *[§5zd](DESIGN.md#5zd-built-start-up-with-a-leyden-aot-cache-and-an-on-disk-kernel-cache): a slow
+  native scan.* The first native image of the scan ran 19 times slower than the JVM: 2.5 µs per
+  value written. Ruled out in turn, each with a measurement: the scan's threads (the pool had 11
+  workers), TornadoVM's arrays (fast natively), parquet-java's reading (faster natively), Arrow's
+  bounds checks (`ARROW_ENABLE_UNSAFE_MEMORY_ACCESS`, read at run time: Arrow's classes are
+  initialised at run time, which GraalVM's class-initialisation report confirms), the
+  `sun.misc.Unsafe` access mode (fixed at build time in an image, so only the build option
+  counts), GraalVM's `Unsafe` itself (1 ms per 1M writes in a plain Java image) and Arrow itself (5
+  to 7 ms in plain Java, even with Xolve's class path and metadata). Statically compiled Groovy
+  writing the same values from a closure that captured variables took 5.1 s against 4 ms in a
+  method: each captured read is `Reference.get()` then an `invokedynamic cast`. In the scan it was
+  a cast per row in the null-handling loop. GraalVM CE has no profile-guided optimisation, but
+  that wasn't the cause.
+
 ## Upstream asks
 
 Changes in other projects that would make Xolve's integrations simpler or faster.
