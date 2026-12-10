@@ -2455,3 +2455,16 @@ builds on.
     image can't define classes at run time. TornadoVM 8.x builds GPU programs into native images
     (its kernel compiler is plain Java), so such a binary could still run on the GPU. The open
     question is Arrow's memory layer and parquet-java with Hadoop in the image builder.
+
+**Analytics, continued**
+31. **Approximate aggregates with Apache DataSketches** (datasketches-java): distinct counts (HLL,
+    theta), quantiles (KLL) and frequent items, asked for by name (`approxCountDistinct`,
+    `approxQuantile`), never swapped in for an exact aggregate, with the sketches' error bounds as
+    columns if wanted. Sketches merge like Xolve's partial aggregates (per batch, file and
+    partition, §5i, §5n), and serialise in a format Spark (`hll_sketch_agg`, `kll_sketch_agg` in
+    Spark 4.3, on datasketches-java 6.2.0), Druid, Pinot and Hive read, so the Spark rule could take
+    over Spark's sketch aggregates with identical answers (its older `approx_count_distinct` is HLL++,
+    a different algorithm, and stays refused). On the host first, updating sketches over each batch's
+    columns; a GPU HLL update (a hash and a register max) later, which must match DataSketches' hash
+    and register layout bit for bit. In the Spark module, Spark's pinned version; that the formats
+    agree across versions is to be tested, not assumed.
