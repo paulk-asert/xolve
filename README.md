@@ -41,8 +41,9 @@ expressions and lands in the one fused kernel; one it can't goes back to its eng
     ([§5o](DESIGN.md#5o-built-analytics-and-ai-in-one-query-fraud-scoring));
   - vector search as a Spring AI `VectorStore` and a LangChain4j `EmbeddingStore`, giving the same
     results as their in-memory reference stores ([§5z](DESIGN.md#5z-built-vector-search-and-xolve-as-a-spring-ai-vectorstore-xolve-spring-ai));
-  - semantic filters judged in-process by jitLLM, with Mistral 7B on the GPU taking 4.8 s for the
-    demo query ([§5za](DESIGN.md#5za-built-semantic-filters-a-models-yesno-per-row)).
+  - semantic filters and classification (a label per row from a fixed list, with its probability),
+    judged in-process by jitLLM or by Spring AI's and LangChain4j's chat models; Mistral 7B on the GPU
+    took 4.8 s for the filter demo query ([§5za](DESIGN.md#5za-built-semantic-filters-a-models-yesno-per-row)).
 - **Spatial, with JTS's answers:** OGC predicates under Wayang and Sedona, and row groups skipped by
   bounding box, 3 of 16 read in the test ([§5y](DESIGN.md#5y-built-spatial-predicates-the-subset-wayang-and-sedona-share)).
 - **Your data, where it lives:** Parquet, ORC, Iceberg, Paimon and object stores through OpenDAL. Row-group

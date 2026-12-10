@@ -283,6 +283,44 @@ class Query {
     }
 
     /**
+     * Adds a label column: each row's {@code column} (a string) put by {@code model} into one of
+     * {@code labels}, the most probable one, or NULL where the model gave no answer among the labels
+     * (never a label it didn't give). The planner runs the cheap filters first, so the model sees only
+     * the rows they keep. Options: {@code column}, {@code output} (the label column's name),
+     * {@code labels} (a list of strings) and {@code model} (a {@link org.apache.xolve.ai.SemanticClassifier}),
+     * all required; {@code confidence} (a FLOAT column with the label's probability, which later
+     * steps can filter on), {@code minProbability} (below it the label is NULL, default 0),
+     * {@code batch} (texts per model call, default 16), {@code maxCalls} (default 100: past it the
+     * query stops with {@link org.apache.xolve.ai.SemanticBudgetExceeded}).
+     * <pre>
+     * Query.parquet('reviews').filter('stars <= 2')
+     *      .semanticClassify(column: 'text', output: 'topic', labels: ['delivery', 'quality', 'price'],
+     *                        model: chat, 'What is this review mainly about?')
+     *      .aggregate(['topic'], count())
+     * </pre>
+     */
+    Query semanticClassify(Map<String, Object> options, String question) {
+        if (options.column == null || options.output == null || !(options.model instanceof org.apache.xolve.ai.SemanticClassifier)) {
+            throw new IllegalArgumentException('semanticClassify: give column:, output:, labels: and model: (a SemanticClassifier)')
+        }
+        List<String> labels = (options.labels instanceof Collection ? (Collection) options.labels : []).collect { it?.toString()?.trim() }
+        if (labels.size() < 2 || labels.any { !it } || labels.toSet().size() != labels.size()) {
+            throw new IllegalArgumentException("semanticClassify: labels: two or more distinct, non-blank labels, not ${options.labels}")
+        }
+        steps << ([kind: 'classify', question: question, column: options.column.toString(), output: options.output.toString(),
+                   confidence: options.confidence?.toString(), labels: labels, model: options.model,
+                   minProbability: options.minProbability == null ? 0d : ((Number) options.minProbability).doubleValue(),
+                   batch: options.batch == null ? 16 : ((Number) options.batch).intValue(),
+                   maxCalls: options.maxCalls == null ? 100 : ((Number) options.maxCalls).intValue()] as Map<String, Object>)
+        this
+    }
+
+    /** the columns a classify step adds */
+    private static List<String> classifyOutputs(Map<String, Object> step) {
+        ([(String) step.output, (String) step.confidence] - [null]) as List<String>
+    }
+
+    /**
      * The k rows with the highest values of a column (lowest with {@code descending: false}), best
      * first: ORDER BY column LIMIT k, for vector search. Its output is its input's columns.
      */
@@ -403,6 +441,10 @@ class Query {
                     plan << step
                     current?.add((String) step.output)
                     break
+                case 'classify':
+                    plan << step
+                    current?.addAll(classifyOutputs(step))
+                    break
                 case 'custom':
                     plan << step
                     current = null
@@ -421,7 +463,12 @@ class Query {
             changed = false
             for (int i = 0; i + 1 < plan.size() && !changed; i++) {
                 def a = plan[i], b = plan[i + 1]
-                if (a.kind == 'semantic' && b.kind == 'filter') {
+                if (a.kind == 'classify' && b.kind == 'filter' && !((Expr) b.expr).columns.any { it in classifyOutputs(a) }) {
+                    // the cheap filter first, unless it reads the labels: the model only sees the rows it keeps
+                    plan[i] = b
+                    plan[i + 1] = a
+                    changed = true
+                } else if (a.kind == 'semantic' && b.kind == 'filter') {
                     // the cheap filter first: the model only sees the rows it keeps
                     plan[i] = b
                     plan[i + 1] = a
@@ -537,6 +584,9 @@ class Query {
                 case 'enrich':
                     if (needed != null) { needed.remove((String) step.output); needed << (String) step.input }
                     break
+                case 'classify':
+                    if (needed != null) { needed.removeAll(classifyOutputs(step)); needed << (String) step.column }
+                    break
                 case 'topk':
                 case 'semantic':
                     needed?.add((String) step.column)
@@ -607,6 +657,9 @@ class Query {
                     break
                 case 'enrich':
                     if (needed != null) { needed.remove((String) step.output); needed << (String) step.input }
+                    break
+                case 'classify':
+                    if (needed != null) { needed.removeAll(classifyOutputs(step)); needed << (String) step.column }
                     break
                 case 'join':
                     if (needed != null) { needed.removeAll(joinColumns(step).keySet()); needed.addAll((List<String>) step.probeKeys) }
@@ -694,6 +747,11 @@ class Query {
                     break
                 case 'custom':
                     op = attach(((java.util.function.BiFunction<Operator, BufferAllocator, Operator>) step.stage).apply(op, allocator))
+                    break
+                case 'classify':
+                    op = attach(new SemanticClassifyOperator(op, (String) step.column, (String) step.output, (String) step.confidence,
+                            (String) step.question, (List<String>) step.labels, (org.apache.xolve.ai.SemanticClassifier) step.model,
+                            (double) step.minProbability, (int) step.batch, (int) step.maxCalls, allocator))
                     break
                 case 'semantic':
                     op = attach(new SemanticFilterOperator(op, (String) step.column, (String) step.question,

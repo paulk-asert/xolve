@@ -2084,6 +2084,39 @@ TinyLlama has Llama 2's 32K.
 * SQL's `AI_FILTER`-style function in Calcite and the Spark rule;
 * jitLLM's batched decode for the judge's branches.
 
+**Classification: a label per row** (`semanticClassify`). The same step's other half: instead of
+keeping rows, it adds a column with one label from a fixed list.
+
+```groovy
+Query.parquet('reviews').filter('stars <= 3')
+     .semanticClassify(column: 'text', output: 'topic', confidence: 'p',
+                       labels: ['delivery', 'quality', 'price', 'other'], model: judge,
+                       'What is this review mainly about?')
+     .filter('p >= 0.6')
+     .aggregate(['topic'], count())
+```
+
+* **The SPI** (`SemanticClassifier`): a question, the labels and a batch of texts in; per text, a
+  probability per label, or no answer. `ChatJudge` implements it, so Spring AI's and LangChain4j's
+  chat models classify with no adapter change. It asks for a JSON array of labels, one per text, and
+  asks each text on its own if the reply isn't exactly that. A reply that names no label, or more
+  than one, is no answer; labels match case-insensitively, as whole words.
+* **jitLLM in-process** (`JitLlmJudge`): the labels are numbered options in the shared prefix, and
+  each text's probabilities are the softmax of the first answer token's logits for the numbers 1 to
+  n, so a real probability per label from one scored call per batch, and no text generated. Up to 9
+  labels (each number one token); more are refused with the reason.
+* **`SemanticClassifyOperator`** labels each selected row with its most probable label, and NULL
+  where the model gave no answer among the labels, or none as probable as `minProbability`: never a
+  label the model didn't give. The optional `confidence` column holds that label's probability, as a
+  device column, so a later filter on it runs in a kernel. The cache, `batch` and `maxCalls` are
+  the filter's, and so is the planner's rule: filters move ahead of the step unless they read its
+  output, so `filter('p >= 0.6')` stays after it.
+
+`SemanticClassifyTest` checks the labels, the NULLs and the confidences against a keyword
+classifier, what reached the model (each distinct text once, after the cheap filter), the budget,
+the label checks, and `ChatJudge`'s parsing; `JitLlmJudgeTest` checks the option tokens, the
+softmax and the prompt against a scripted scorer. Not yet run against a real model.
+
 ## 5zb. Built: expressions as Groovy closures (`xolve-groovy/`)
 
 `filter { price > 20 && qty != null }` and `project(revenue: { price * qty })`, beside the string
@@ -2295,10 +2328,16 @@ builds on.
     computing embeddings inside the query, approximate indexes, and similarity functions in Calcite
     and Spark. More jitNN operators: ONNX sessions,
     scoring models (float outputs), fit as a query step; `Tensor.of(FloatArray...)` upstream (§5c).
-22. **Semantic filters** (§5za has the step, its budget, and Spring AI's and LangChain4j's chat and
-   decision models behind it, and jitLLM in-process on the GPU): next, parallel calls for the remote
-   adapters, a probability column, and an
-   `AI_FILTER`-style function in Calcite and the Spark rule.
+22. **Semantic filters and LLM functions** (§5za has the filter and classification steps, their
+   budget, Spring AI's and LangChain4j's models behind them, and jitLLM in-process on the GPU). Next:
+   * classification run against real models (jitLLM, Ollama through Spring AI), and a probability
+     column for the filter as classification has;
+   * parallel calls for the remote adapters;
+   * `AI_FILTER`- and `AI_CLASSIFY`-style functions in Calcite and the Spark rule;
+   * LLM functions that produce values, in order of how far their answers can be checked:
+     extraction into typed columns (a number, a date, one of a list: parsed and validated, NULL
+     when not), then summaries and free completion, whose text can't be checked and would be
+     marked as generated in the plan.
 23. **Superset:** time columns (Superset's time grains) and joins (§5s).
 24. **Apache Ossie (incubating):** a semantic layer, the specification (formerly Open Semantic
     Interchange) for sharing metric, dimension and join definitions between BI tools, analytics and

@@ -66,7 +66,8 @@ where the model is wrong: in one region it expects 11,600 frauds and the labels 
 
 Retrieval works the same way. Vector search filters and scores every row in the fused kernel,
 and a language model judges only the best few, in-process through jitLLM: Mistral 7B on the laptop
-GPU takes 4.8 s for the demo query. It sits behind Spring AI's `VectorStore` and LangChain4j's
+GPU takes 4.8 s for the demo query. The same models classify rows into a fixed list of labels,
+with a probability per label, and an answer outside the list is left empty rather than guessed. It sits behind Spring AI's `VectorStore` and LangChain4j's
 `EmbeddingStore`, giving the same results as their in-memory reference stores.
 
 **Correctness is designed in, not assumed.** When Xolve can't run something exactly (strings,

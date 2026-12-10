@@ -315,6 +315,21 @@ agreed with the hand labels on all 10 reviews the star filter kept. A LangChain4
 in-process: `JitLlmJudge` runs Mistral 7B through jitLLM on the same GPU as the query. It scores
 the whole batch at once, reading P(yes) from the next-token logits, with no service: 4.8 s for the
 query, 10 of 10 at threshold 0.4.
+
+Classification is the same step's other half: a label per row from a fixed list, with its
+probability, which later steps can filter on.
+
+```groovy
+Query.parquet('reviews').filter('stars <= 3')
+     .semanticClassify(column: 'text', output: 'topic', confidence: 'p',
+                       labels: ['delivery', 'quality', 'price', 'other'], model: judge,
+                       'What is this review mainly about?')
+     .filter('p >= 0.6')
+     .aggregate(['topic'], count())
+```
+
+A label the model didn't give is NULL, never guessed. Chat models through Spring AI and LangChain4j
+classify as they judge; jitLLM reads a probability per label from one scored call per batch.
 [§5za](DESIGN.md#5za-built-semantic-filters-a-models-yesno-per-row)
 
 ## 4. Your data, where it lives

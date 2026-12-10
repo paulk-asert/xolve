@@ -1,6 +1,7 @@
 package org.apache.xolve.ai.jitllm
 
 import groovy.transform.CompileStatic
+import org.apache.xolve.ai.SemanticClassifier
 import org.apache.xolve.ai.SemanticModel
 import org.beehive.jitllm.api.ChatMessage
 import org.beehive.jitllm.api.ChatRole
@@ -25,9 +26,12 @@ import java.util.function.Function
  * </pre>
  * Throughput comes from the batch (one score call per batch, the prefix shared), not from parallel
  * calls: one in-process GPU is better fed by one session than contended by several.
+ * <p>It classifies the same way ({@link SemanticClassifier}): the labels are numbered options in the
+ * shared prefix, and each text's probabilities are the softmax of the logits of the first answer
+ * token for the numbers 1 to n. So up to 9 labels, each number one token.
  */
 @CompileStatic
-class JitLlmJudge implements SemanticModel, AutoCloseable {
+class JitLlmJudge implements SemanticModel, SemanticClassifier, AutoCloseable {
     /** scores conversations: the logits of each branch's candidate tokens (DecisionSession.scoreConversations) */
     @CompileStatic
     static interface Scorer {
@@ -35,6 +39,7 @@ class JitLlmJudge implements SemanticModel, AutoCloseable {
     }
 
     static final String INSTRUCTIONS = 'You judge a text. Answer the question about it with Yes or No, nothing else.'
+    static final String CLASSIFY = 'You classify a text. Answer with the number of the one option that fits it best, nothing else.'
 
     final String name
     private final Scorer scorer
@@ -42,6 +47,8 @@ class JitLlmJudge implements SemanticModel, AutoCloseable {
     private final int[] candidates
     private final boolean[] yes
     private final int maxChars
+    private final Function<String, List<Integer>> encode
+    private final Function<Integer, String> decode
     private LocalModel model
     private DecisionSession session
 
@@ -54,8 +61,9 @@ class JitLlmJudge implements SemanticModel, AutoCloseable {
         this.session = s
         this.scorer = { List<List<ChatMessage>> c, int[][] k -> s.scoreConversations(c, k).logits() } as Scorer
         this.maxChars = maxChars
-        def ids = answerTokens({ String w -> tokenizer.encodeAsList(w) } as Function<String, List<Integer>>,
-                { Integer id -> tokenizer.decode([id]) } as Function<Integer, String>)
+        this.encode = { String w -> tokenizer.encodeAsList(w) } as Function<String, List<Integer>>
+        this.decode = { Integer id -> tokenizer.decode([id]) } as Function<Integer, String>
+        def ids = answerTokens(encode, decode)
         this.candidates = ids.keySet() as int[]
         this.yes = ids.values() as boolean[]
     }
@@ -65,6 +73,8 @@ class JitLlmJudge implements SemanticModel, AutoCloseable {
         this.name = name
         this.scorer = scorer
         this.maxChars = maxChars
+        this.encode = encode
+        this.decode = decode
         def ids = answerTokens(encode, decode)
         this.candidates = ids.keySet() as int[]
         this.yes = ids.values() as boolean[]
@@ -103,6 +113,58 @@ class JitLlmJudge implements SemanticModel, AutoCloseable {
         for (int b = 0; b < wanted.length; b++) wanted[b] = candidates
         float[][] logits = scorer.score(conversations, wanted)
         logits.collect { float[] l -> probability(l, yes) }
+    }
+
+    List<List<Double>> classify(String question, List<String> labels, List<String> texts) {
+        if (labels.size() > 9) throw new IllegalArgumentException("${name}: at most 9 labels (one number token each), not ${labels.size()}")
+        Map<Integer, Integer> ids = optionTokens(labels.size(), encode, decode)
+        int[] candidates = ids.keySet() as int[]
+        int[] labelOf = ids.values() as int[]
+        String system = "${CLASSIFY}\nQuestion: ${question}\nOptions:\n" +
+                labels.withIndex().collect { String l, int i -> "${i + 1}. ${l}" }.join('\n')
+        List<List<ChatMessage>> conversations = new ArrayList<>(texts.size())
+        for (String t : texts) {
+            conversations << ([ChatMessage.of(ChatRole.SYSTEM, system),
+                               ChatMessage.of(ChatRole.USER, t.length() > maxChars ? t.take(maxChars) : t)] as List<ChatMessage>)
+        }
+        int[][] wanted = new int[texts.size()][]
+        for (int b = 0; b < wanted.length; b++) wanted[b] = candidates
+        float[][] logits = scorer.score(conversations, wanted)
+        logits.collect { float[] l -> probabilities(l, labelOf, labels.size()) }
+    }
+
+    /**
+     * The first token of each way of writing option k ("1", " 1"...), kept only if it decodes to
+     * exactly that number: to the label's index.
+     */
+    static Map<Integer, Integer> optionTokens(int n, Function<String, List<Integer>> encode, Function<Integer, String> decode) {
+        Map<Integer, Integer> ids = new LinkedHashMap<>()
+        for (int k = 1; k <= n; k++) {
+            for (String w : [String.valueOf(k), ' ' + k]) {
+                def tokens = encode.apply(w)
+                if (!tokens) continue
+                int id = tokens[0]
+                if (decode.apply(id)?.trim() != String.valueOf(k)) continue
+                if (ids.containsKey(id) && ids[id] != k - 1) throw new IllegalStateException("token $id starts options ${ids[id] + 1} and $k")
+                ids[id] = k - 1
+            }
+            if (!ids.values().contains(k - 1)) throw new IllegalStateException("no token for option $k")
+        }
+        ids
+    }
+
+    /** each label's probability: the softmax of the candidates' logits, summed per label */
+    static List<Double> probabilities(float[] logits, int[] labelOf, int n) {
+        double max = Double.NEGATIVE_INFINITY
+        for (float x : logits) max = Math.max(max, x)
+        double[] p = new double[n]
+        double total = 0
+        for (int i = 0; i < logits.length; i++) {
+            double e = Math.exp(logits[i] - max)
+            p[labelOf[i]] += e
+            total += e
+        }
+        (0..<n).collect { int j -> p[j] / total }
     }
 
     /** P(yes): the softmax of the candidates' logits, the yes ones summed against the no ones */
