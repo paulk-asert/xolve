@@ -1,0 +1,45 @@
+plugins {
+    id 'groovy'
+}
+
+// Xolve as a LangChain4j EmbeddingStore (filtered similarity search over Parquet in one kernel, CPU or
+// GPU), and LangChain4j's ChatModel and DecisionModel behind Xolve's semantic filters
+def langchain4jVersion = '1.24.1'
+
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+dependencies {
+    implementation rootProject
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    implementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    implementation "dev.langchain4j:langchain4j-core:$langchain4jVersion"
+
+    // the reference: LangChain4j's InMemoryEmbeddingStore
+    testImplementation "dev.langchain4j:langchain4j:$langchain4jVersion"
+    // a local decision model for the demo (TypeSafe's System One API, which Ollama serves), not the tests
+    testImplementation "dev.langchain4j:langchain4j-typesafe:${langchain4jVersion}-beta34"
+    testImplementation "org.apache.parquet:parquet-hadoop:$parquetVersion"
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED', '--enable-preview']
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+}
+
+// a semantic filter with a local decision model (Ollama's /v1/systemone, e.g. tev1)
+tasks.register('decisionDemo', JavaExec) {
+    group = 'application'
+    description = 'Runs a semantic filter through a LangChain4j DecisionModel and a local Ollama decision model'
+    mainClass = 'org.apache.xolve.langchain4j.DecisionDemo'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}

@@ -283,7 +283,7 @@ class Query {
 
     /**
      * The k rows with the highest values of a column (lowest with {@code descending: false}), best
-     * first: ORDER BY column LIMIT k, for vector search. Vector columns are not in its output.
+     * first: ORDER BY column LIMIT k, for vector search. Its output is its input's columns.
      */
     Query topK(int k, String column, boolean descending = true) {
         steps << ([kind: 'topk', k: k, column: column, descending: descending] as Map<String, Object>)

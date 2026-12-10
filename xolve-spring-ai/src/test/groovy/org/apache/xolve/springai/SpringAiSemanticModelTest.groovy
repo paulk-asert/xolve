@@ -78,8 +78,8 @@ class SpringAiSemanticModelTest {
 
     @Test
     void repliesParse() {
-        assertEquals([1d, 0d, 1d], SpringAiSemanticModel.parseArray('Here you go: ["true", false, YES]', 3))
-        assertNull(SpringAiSemanticModel.parseArray('[true, false]', 3))
-        assertNull(SpringAiSemanticModel.parseArray('no idea', 1))
+        assertEquals([1d, 0d, 1d], org.apache.xolve.ai.ChatJudge.parseArray('Here you go: ["true", false, YES]', 3))
+        assertNull(org.apache.xolve.ai.ChatJudge.parseArray('[true, false]', 3))
+        assertNull(org.apache.xolve.ai.ChatJudge.parseArray('no idea', 1))
     }
 }

@@ -19,7 +19,8 @@ import java.nio.charset.StandardCharsets
  * The k rows with the highest (or lowest) value of a column, in order: ORDER BY column LIMIT k, as
  * vector search needs it (the scores come from a kernel; choosing the best few is cheap next to
  * them). A heap of k: a row's values are copied out only when it enters the heap. Ties keep the
- * earlier row; NULL scores are left out. Vector columns are not carried to the output.
+ * earlier row; NULL scores are left out. A projection before it decides what is carried (vector
+ * columns too: an embedding wanted with each match).
  */
 @CompileStatic
 class TopKOperator implements Operator {
@@ -41,7 +42,7 @@ class TopKOperator implements Operator {
         this.k = k
         this.descending = descending
         this.allocator = allocator
-        child.outputFields.each { String n, Field f -> if (!DeviceColumn.isVector(f)) outFields[n] = f }
+        outFields.putAll(child.outputFields)
         stats = new Stats("TopK[$k by $column ${descending ? 'DESC' : 'ASC'}]")
     }
 
@@ -111,7 +112,8 @@ class TopKOperator implements Operator {
         names.eachWithIndex { String n, int c ->
             def f = outFields[n]
             FieldVector v
-            if (DeviceColumn.supports(f.type)) v = out.addDevice(new DeviceColumn(allocator, f, cap)).vector
+            DeviceColumn dc = null
+            if (DeviceColumn.supports(f.type) || DeviceColumn.isVector(f)) { dc = out.addDevice(new DeviceColumn(allocator, f, cap)); v = dc.vector }
             else {
                 v = f.createVector(allocator)
                 v.setInitialCapacity(cap)
@@ -121,7 +123,8 @@ class TopKOperator implements Operator {
             rows.eachWithIndex { Entry e, int r ->
                 def x = e.values[c]
                 if (x == null) { v.setNull(r); return }
-                if (v instanceof IntVector) ((IntVector) v).setSafe(r, ((Number) x).intValue())
+                if (dc != null && dc.vectorColumn) dc.setVector(r, (List<? extends Number>) x)
+                else if (v instanceof IntVector) ((IntVector) v).setSafe(r, ((Number) x).intValue())
                 else if (v instanceof Float4Vector) ((Float4Vector) v).setSafe(r, ((Number) x).floatValue())
                 else if (v instanceof Float8Vector) ((Float8Vector) v).setSafe(r, ((Number) x).doubleValue())
                 else if (v instanceof BigIntVector) ((BigIntVector) v).setSafe(r, ((Number) x).longValue())

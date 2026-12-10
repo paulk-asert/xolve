@@ -246,7 +246,8 @@ store.similaritySearch(SearchRequest.builder().query('rain storm ocean').topK(5)
 A Spring AI `VectorStore` whose similarity search is one Xolve kernel: the filter expression and
 the cosine score, on the CPU or the GPU, over Parquet, then the best k. The same documents in Spring
 AI's own `SimpleVectorStore` give the same results and scores, through deletes, replacements and
-reopening the store. Underneath, `Vectors.cosine('emb', query)` and `.topK(10, 'score')` work in
+reopening the store. `XolveEmbeddingStore` does the same under LangChain4j's API, matching its
+`InMemoryEmbeddingStore`, LangChain4j's filter semantics included. Underneath, `Vectors.cosine('emb', query)` and `.topK(10, 'score')` work in
 any Xolve query. On Metal they run on the GPU.
 [§5z](DESIGN.md#5z-built-vector-search-and-xolve-as-a-spring-ai-vectorstore-xolve-spring-ai)
 
@@ -260,7 +261,8 @@ Query.parquet('reviews').filter('stars <= 3')
 
 The fused filter runs first. The model sees only the rows it keeps, in batches, each distinct text
 once, within a budget of calls. With a local `qwen3:8b` through Spring AI's Ollama `ChatModel`, it
-agreed with the hand labels on all 10 reviews the star filter kept.
+agreed with the hand labels on all 10 reviews the star filter kept. A LangChain4j `DecisionModel`
+(local `tev1`, calibrated probabilities against the threshold) agreed on all 10 too, in 6 s.
 [§5za](DESIGN.md#5za-built-semantic-filters-a-models-yesno-per-row)
 
 ## 4. Your data, where it lives

@@ -151,6 +151,14 @@ class DeviceColumn implements AutoCloseable {
 
     boolean isVectorColumn() { dim > 1 || isVector(field) }
 
+    /** a vector column's row, from its values */
+    void setVector(int row, List<? extends Number> v) {
+        if (v.size() != dim) throw new IllegalArgumentException("a vector of ${v.size()} values, expected $dim")
+        ((FixedSizeListVector) vector).setNotNull(row)
+        def floats = (FloatArray) values
+        for (int j = 0; j < dim; j++) floats.set(row * dim + j, v[j].floatValue())
+    }
+
     /** a vector column's row, from raw little-endian float32 bytes (dim * 4 of them) */
     void setVectorBytes(int row, byte[] bytes) {
         if (bytes.length != dim * 4) throw new IllegalArgumentException("a vector of ${bytes.length} bytes, expected ${dim * 4}")

@@ -2040,12 +2040,37 @@ Each time it compares the ids, best first, the scores (to 1e-5), the text and th
 same every time. `vectorStoreGpu` runs the 40 searches on the device: the same documents and
 scores as on the CPU.
 
+**LangChain4j's `EmbeddingStore`** (`xolve-langchain4j`, against LangChain4j 1.24): the same engine
+under LangChain4j's API. The storage and search moved into the core's `VectorTable`, where they are
+shared:
+* the Parquet files and state;
+* the anti join for deletes;
+* the fused filter and score, and the top-k;
+* typed metadata comparisons (`compare`, `isNull`).
+
+`XolveVectorStore` and `XolveEmbeddingStore` are adapters over it, each translating its own filter
+language. `XolveEmbeddingStore` gives:
+* **Scores:** LangChain4j's relevance score, `(cosine + 1) / 2`, so `minScore` becomes a cosine
+  threshold.
+* **Matches:** the stored embedding with each match. Top-k now carries vector columns too, when the
+  projection keeps them.
+* **Filters:** LangChain4j's semantics. A missing key makes a comparison false, but `isNotEqualTo`
+  and `isNotIn` true (as its `InMemoryEmbeddingStore` and `Filter.test` have it), so those translate
+  to `key IS NULL OR ...`. `containsString`, and ordering strings, are refused.
+* **The rest:** `removeAll()` clears the directory, ids are generated when not given, and segments
+  are optional.
+
+`XolveEmbeddingStoreTest` compares with `InMemoryEmbeddingStore` over 1,200 segments. It runs 4
+queries × 10 filters × 2 minScores, including a key that two thirds of the segments lack, as added,
+after removals by id and by filter, and reopened. It compares ids, relevance scores, text, metadata
+and embeddings: the same every time.
+
 **Not done:**
 * **Indexes:** the search is exact, every live row scored. An index (IVF or HNSW, or a coarse
   quantised pass in the kernel) is for when the GPU's brute force is no longer enough.
 * **Storage:** compaction of files and deleted rows.
 * **Concurrency:** one writer per directory (a store reads the state when opened).
-* **Upsert:** pre-embedded documents (`EmbeddedDocument`) and LangChain4j's `EmbeddingStore`.
+* **Upsert:** pre-embedded documents (Spring AI's `EmbeddedDocument`).
 * **Engines:** `COSINE_SIMILARITY`-style functions in Calcite and the Spark rule.
 * **jitLLM:** embeddings computed in the query (roadmap 20).
 
@@ -2098,9 +2123,18 @@ star filter kept. Nearly all of the 25 s is the model.
 * `SpringAiSemanticModelTest` checks the adapter with a scripted Spring AI `ChatModel`: batches in
   one call each, a garbled reply falling back to one question per text, and reply parsing.
 
+**LangChain4j** (`xolve-langchain4j`): `LangChain4jSemanticModels.of(chatModel)` puts a LangChain4j
+`ChatModel` behind the same SPI. Both chat adapters share the core's `ChatJudge`: the batch prompt,
+the reply's parsing and the one-text fallback. `LangChain4jSemanticModels.of(decisionModel)` uses
+a `DecisionModel` (TypeSafe's System One API, served locally by Ollama for models such as `tev1`).
+It asks one yes/no question per text and gets a calibrated probability, which the filter's
+threshold then decides on. A refusal is no answer. A decision model is asked once per text, so a
+"call" in the budget is a batch of `batch` texts.
+
+`gradle :xolve-langchain4j:decisionDemo -Pargs="model=tev1"`, on the same reviews: all 10 agree with
+the labels, in 6 s against 25 s for `qwen3:8b` as a chat model.
+
 **Not done:**
-* LangChain4j's `DecisionModel` (typed answers with calibrated probabilities, the better fit for a
-  threshold) behind the SPI;
 * a probability column as well as the filter;
 * model calls in parallel;
 * SQL's `AI_FILTER`-style function in Calcite and the Spark rule;
@@ -2216,12 +2250,12 @@ builds on.
 
 **Analytics and AI**
 20. **Embeddings:** vector columns, similarity kernels and top-k are built, with a Spring AI
-    `VectorStore` (§5z). Next: jitLLM's `EmbeddingSession` computing embeddings inside the query,
-    approximate indexes, LangChain4j's `EmbeddingStore`, and similarity functions in Calcite and
-    Spark. More jitNN operators: ONNX sessions,
+    `VectorStore` and a LangChain4j `EmbeddingStore` (§5z). Next: jitLLM's `EmbeddingSession`
+    computing embeddings inside the query, approximate indexes, and similarity functions in Calcite
+    and Spark. More jitNN operators: ONNX sessions,
     scoring models (float outputs), fit as a query step; `Tensor.of(FloatArray...)` upstream (§5c).
-21. **Semantic filters** (§5za has the step, its budget, and Spring AI's chat models behind it): next,
-   LangChain4j's `DecisionModel` (calibrated probabilities), jitLLM in-process, parallel calls, and an
+21. **Semantic filters** (§5za has the step, its budget, and Spring AI's and LangChain4j's chat and
+   decision models behind it): next, jitLLM in-process, parallel calls, a probability column, and an
    `AI_FILTER`-style function in Calcite and the Spark rule.
 22. **Superset:** time columns (Superset's time grains) and joins (§5s).
 23. **Apache Ossie (incubating):** a semantic layer, the specification (formerly Open Semantic
