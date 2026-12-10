@@ -213,6 +213,7 @@ Apache DataFusion Java as a peer engine:
 ./gradlew :xolve-datafusion:datafusionDemo -Pargs="rows=1000000 files=4"   # DataFusion alone vs DataFusion over Xolve tables (partitions=1 to compare)
 ./gradlew :xolve-datafusion:datafusionDemo -Pargs="backend=gpu weight=4 batch=1048576 only=arithmetic"   # where Xolve on the GPU helps
 ./gradlew :xolve-datafusion:datafusionDemo -Pargs="rows=4000000 files=1 rowGroupMB=8"   # one file, partitioned by row group
+./gradlew startupLib                   # jars for a JDK 25 Leyden AOT cache: about 43% off a one-query process (DESIGN.md §5zd)
 ```
 
 Storage: Apache Iceberg, Apache Paimon, object stores through Apache OpenDAL (Apache ORC: `./gradlew :xolve-orc:test`):

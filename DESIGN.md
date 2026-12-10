@@ -2207,6 +2207,42 @@ Same groups and exact counts; sums agree within 1e-6.
 **Not done:** splits that need a merge on read, deletion vectors (with Iceberg's, roadmap item 11's
 second step), reading by field id, ORC files, and the device (roadmap items 9 and 12).
 
+## 5zd. Measured: start-up with a Leyden AOT cache
+
+A short-lived Xolve process (a CLI, a scheduled task, a function) spends most of its time before its
+first answer. Project Leyden's AOT cache (JDK 25, [JEP 483](https://openjdk.org/jeps/483) and its
+successors) keeps classes loaded and linked, with method profiles, from a training run; Xolve needs
+no change to use it, and TornadoVM supports it. `StartupBench` times one process: start-up (process
+start to `main`), the first query (which generates its kernel and compiles it with Groovy, counted
+by `KernelCompiler.compileNanos`) and the same query again; 1M rows in 4 files, the demo's
+filter, computed column and GROUP BY, as one fused kernel.
+
+```
+./gradlew startupLib                                  # the jars (the cache takes no class directories)
+java -XX:AOTCacheOutput=build/startup.aot --add-opens=java.base/java.nio=ALL-UNNAMED \
+     -cp 'build/startup-lib/*' org.apache.xolve.StartupBench build/startup-data cpu      # training run
+java -XX:AOTCache=build/startup.aot ... (the same)                                       # with the cache
+```
+
+For the GPU, add `build/startup-lib-gpu/*` (TornadoVM's jdk22plus runtime and driver) to the class
+path, `gpu` as the backend, and `-Dxolve.minGpuCost=0` (this kernel is cheap enough that Xolve
+would otherwise keep it on the CPU). JDK 25, an Apple M4 Pro, best of three after the first runs
+(Metal caches its compiled shaders):
+
+| per process | CPU, no cache | CPU, AOT cache | GPU (Metal), no cache | GPU, AOT cache |
+|---|---|---|---|---|
+| start-up, to `main` | ~170 ms | ~135 ms | ~175 ms | ~125 ms |
+| first query | ~1,010 ms | ~520 ms | ~950 ms | ~480 ms |
+| of which Groovy compiling the kernel | ~410 ms | ~245 ms | ~395 ms | ~230 ms |
+| the same query again | ~26 ms | ~35 ms | ~24–37 ms | ~31–62 ms |
+| **whole process** | **~1.27 s** | **~0.73 s** | **~1.24 s** | **~0.69 s** |
+
+The cache takes about 43% off a one-query process: start-up, and the compilers (Groovy's, and on
+the GPU TornadoVM's) running from loaded, linked classes. The kernel classes themselves are made
+while the query runs, so the cache can't keep them: Groovy compiling the kernel is still a third of
+the first query. The repeat query is a little slower with the cache, consistently but by 10 ms or
+so. The cache (58 MB here) is tied to the jars and the JVM it was trained with.
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -2246,7 +2282,7 @@ second step), reading by field id, ORC files, and the device (roadmap items 9 an
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zc; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zd; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -2359,3 +2395,10 @@ builds on.
 28. **Arrow Flight:** authentication and TLS, and `DoPut` (§5j).
 29. **TornadoVM on JDK 22+** (`-jdk22plus`, FFM final) for the main build, dropping
     `--enable-preview` (the notebooks already use it, §5t).
+30. **Start-up beyond the AOT cache** (§5zd): an on-disk kernel cache (a kernel's bytecode depends
+    only on its source and the Groovy and Xolve versions, so a later process can skip compiling it,
+    about a third of a cached first query); then native images, with kernels generated when the
+    image is built (from closures and a declared schema) instead of while a query runs, since an
+    image can't define classes at run time. TornadoVM 8.x builds GPU programs into native images
+    (its kernel compiler is plain Java), so such a binary could still run on the GPU. The open
+    question is Arrow's memory layer and parquet-java with Hadoop in the image builder.

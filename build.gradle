@@ -226,3 +226,33 @@ tasks.register('fraudDemo', JavaExec) {
     jvmArgs(arrowOpens + jvmExtra)
     args runArgs
 }
+
+// Start-up with a Leyden AOT cache (JDK 25, see DESIGN.md §5zd): StartupBench and everything it needs as
+// jars (the cache takes no class directories), with TornadoVM's jdk22plus jars for JDK 25, in
+// build/startup-lib (CPU) and build/startup-lib-gpu (add it for the GPU)
+configurations { startupTornado; startupTornadoGpu }
+dependencies {
+    def tornado22 = tornadoVersion.replace('-jdk21', '-jdk22plus')
+    startupTornado "io.github.beehive-lab:tornado-api:$tornado22"
+    startupTornadoGpu "io.github.beehive-lab:tornado-runtime:$tornado22"
+    startupTornadoGpu "io.github.beehive-lab:tornado-drivers-$tornadoDriver:$tornado22"
+}
+tasks.register('testJar', Jar) {
+    archiveClassifier = 'tests'
+    from sourceSets.test.output
+}
+tasks.register('startupLib', Sync) {
+    group = 'application'
+    description = 'Copies StartupBench and its jars (for JDK 25) to build/startup-lib, and TornadoVM to build/startup-lib-gpu'
+    from tasks.named('jar')
+    from tasks.named('testJar')
+    from(configurations.testRuntimeClasspath) { exclude { it.name ==~ /tornado-.*-jdk21\.jar/ } }
+    from configurations.startupTornado
+    into layout.buildDirectory.dir('startup-lib')
+    doLast {
+        copy {
+            from(configurations.startupTornadoGpu) { exclude { it.name ==~ /(tornado-api-.*|slf4j-.*|groovy-.*)\.jar/ } }
+            into layout.buildDirectory.dir('startup-lib-gpu')
+        }
+    }
+}
