@@ -269,6 +269,17 @@ roadmap item 11 has what Xolve would need.
 * *§5zu: an IVF index's fixed cost per query* (planning, opening files, starting a kernel: 12 to 16
   ms) outweighs the rows it reads below about 32 lists. HNSW, or keeping a query's plan and files
   warm, is the next lever, not a smaller nprobe.
+* *[§5zv](DESIGN.md#5zv-built-sparks-vector-functions-under-the-spark-rule): Spark 4.3's vector functions*
+  sum in double, eight products at a time, and round to float; a float kernel differs in the last
+  bits, and by more where a dot product cancels (1.6e-4 on a result of -7.46 whose terms were about
+  10^4). A float times a float is exact in double, so a device that fuses multiply-adds still gets
+  Spark's cosine and inner product; L2's squares are rounded, so it can't be promised there. They are
+  `RuntimeReplaceable`, so the physical plan holds a `StaticInvoke` of `VectorFunctionImplUtils`, and
+  Spark infers `isnotnull` on the array column beside them. Spark 4.2's versions summed in float:
+  the same SQL gives different last bits across minor versions, so Xolve checks Spark's own
+  functions against its port before taking them.
+* *§5zv: Hadoop's output committer on exFAT* fails (`.__temporary does not exist`): the AppleDouble
+  files again. Spark writes its benchmark data to the internal disk.
 * *Flaky:* `XolveFlussTest` once failed in CI with `NotLeaderOrFollowerException`, from Fluss's
   embedded cluster still electing leaders; the re-run passed.
 

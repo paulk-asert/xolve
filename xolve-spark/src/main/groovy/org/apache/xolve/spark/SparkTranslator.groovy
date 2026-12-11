@@ -19,6 +19,9 @@ import org.apache.xolve.expr.PredLit
 import org.apache.xolve.expr.Shape
 import org.apache.xolve.expr.Spatial
 import org.apache.xolve.expr.StrPred
+import org.apache.xolve.expr.VectorSimilarity
+import org.apache.spark.sql.catalyst.expressions.objects.StaticInvoke
+import org.apache.spark.sql.catalyst.util.ArrayData
 import org.apache.xolve.memory.DeviceColumn
 import scala.jdk.javaapi.CollectionConverters
 
@@ -40,6 +43,11 @@ import scala.jdk.javaapi.CollectionConverters
  * Contains, IS [NOT] NULL) are string predicates: the executor tests them on the host, once per
  * distinct string where Xolve is the scan (the scan's codes), and hands the kernel an INT input of
  * 1, 0 or NULL (DESIGN.md §5zm). Spark compares strings by their UTF-8 bytes, as Xolve does.
+ * <p>
+ * Spark 4.3's VECTOR_COSINE_SIMILARITY, VECTOR_INNER_PRODUCT and VECTOR_L2_DISTANCE of an
+ * ARRAY&lt;FLOAT&gt; column and a constant are Xolve's similarity kernels in Spark's arithmetic
+ * ({@link VectorSimilarity#SPARK}); a row the kernel can't take as it is (a length other than the
+ * constant's, a NULL element) is evaluated by Spark itself (§5zv).
  */
 @CompileStatic
 class SparkTranslator {
@@ -56,6 +64,8 @@ class SparkTranslator {
         List<Boolean> inputNullable = []
         List<String> inputNames = []
         Map<Integer, String> deviceInputs = new TreeMap<>()
+        /** vector inputs (ARRAY<FLOAT> columns a similarity reads): position -> the constant's dimensions */
+        Map<Integer, Integer> vectorDims = new TreeMap<>()
         /** string predicates the executor evaluates on the host: input name (s0, s1...) -> the predicate, over f<i> */
         Map<String, StrPred> hostPredicates = new LinkedHashMap<>()
 
@@ -70,7 +80,10 @@ class SparkTranslator {
         static String col(int i) { "f$i" }
 
         Map<String, Field> deviceSchema() {
-            deviceInputs.collectEntries { Integer i, String type -> [col(i), DeviceColumn.ofKernelType(col(i), type, inputNullable[i])] } as Map<String, Field>
+            // a vector input is always nullable: the rows Spark evaluates itself are NULL to the kernel
+            deviceInputs.collectEntries { Integer i, String type ->
+                [col(i), type == 'vector' ? DeviceColumn.vector(col(i), vectorDims[i]) : DeviceColumn.ofKernelType(col(i), type, inputNullable[i])]
+            } as Map<String, Field>
         }
 
         /** the host predicates' INT inputs */
@@ -87,7 +100,9 @@ class SparkTranslator {
         }
     }
 
-    static Translation translate(List<NamedExpression> projectList, Expression condition, List<Attribute> input, boolean ansi) {
+    /** floatVectors: Spark's similarities in float (a device without fp64, drift allowed) rather than exactly */
+    static Translation translate(List<NamedExpression> projectList, Expression condition, List<Attribute> input, boolean ansi,
+                                 boolean floatVectors = false) {
         def t = new Translation()
         input.each { Attribute a ->
             t.inputTypes << a.dataType()
@@ -95,6 +110,7 @@ class SparkTranslator {
             t.inputNames << a.name()
         }
         def tr = new SparkTranslator(t, input, ansi)
+        tr.vectorDialect = floatVectors ? VectorSimilarity.SPARK_FLOAT : VectorSimilarity.SPARK
         if (condition != null) {
             def c = tr.expr(condition)
             if (c.type != 'bool') throw new Refused('filter is not a predicate')
@@ -115,6 +131,8 @@ class SparkTranslator {
             t.computed["o$j".toString()] = tr.fit(tr.expr(e), want).expr
         }
         if (!t.computed && t.filter == null) throw new Refused('nothing to compute')
+        def unsized = t.deviceInputs.find { Integer i, String type -> type == 'vector' && !t.vectorDims.containsKey(i) }
+        if (unsized) throw new Refused("${t.inputNames[unsized.key]}: an ARRAY<FLOAT> column that no vector similarity reads")
         if (t.filter != null) {
             def unsupported = t.outputTypes.find { !compactable(it) }
             if (unsupported) throw new Refused("compacting a filtered column of type ${unsupported.simpleString()}")
@@ -144,6 +162,7 @@ class SparkTranslator {
     private final Translation t
     private final List<Attribute> input
     private final boolean ansi
+    private String vectorDialect = VectorSimilarity.SPARK
 
     private SparkTranslator(Translation t, List<Attribute> input, boolean ansi) {
         this.t = t
@@ -208,9 +227,11 @@ class SparkTranslator {
             case Not: return new Typed(new XNot(predicate(((Not) e).child())), 'bool')
             case IsNull:
                 if (stringColumn(((IsNull) e).child()) >= 0) return host(stringColumn(((IsNull) e).child()), 'isnull', [])
+                if (vectorColumn(((IsNull) e).child()) >= 0) return vectorIsNull(((IsNull) e).child(), false)
                 return new Typed(new XIsNull(expr(((IsNull) e).child()).expr, false), 'bool')
             case IsNotNull:
                 if (stringColumn(((IsNotNull) e).child()) >= 0) return host(stringColumn(((IsNotNull) e).child()), 'isnotnull', [])
+                if (vectorColumn(((IsNotNull) e).child()) >= 0) return vectorIsNull(((IsNotNull) e).child(), true)
                 return new Typed(new XIsNull(expr(((IsNotNull) e).child()).expr, true), 'bool')
             case In:
                 def in = (In) e
@@ -273,10 +294,112 @@ class SparkTranslator {
             case Abs:
                 if (!(out in ['float', 'double'])) throw new Refused('integer ABS')
                 return fn('abs', e, out)
+            case StaticInvoke:
+                def si = (StaticInvoke) e
+                if (si.staticObject().name == VECTOR_FUNCTIONS) return vectorSimilarity(si)
+                throw new Refused("${si.functionName()} is not supported")
             default:
                 if (e.getClass().name.startsWith(SEDONA)) return spatial(e)
                 throw new Refused("${e.prettyName().toUpperCase()} is not supported")
         }
+    }
+
+    // ---- Spark 4.3's vector functions: an ARRAY<FLOAT> column against a constant (§5zv) ----
+    // RuntimeReplaceable, so the physical plan holds their replacement, a StaticInvoke of
+    // VectorFunctionImplUtils (by name: Spark 4.3's catalyst, and only it, has the class)
+
+    static final String VECTOR_FUNCTIONS = 'org.apache.spark.sql.catalyst.expressions.VectorFunctionImplUtils'
+    static final Map<String, String> VECTOR_METRICS = [vectorCosineSimilarity: 'cosine', vectorInnerProduct: 'dot', vectorL2Distance: 'euclidean']
+
+    private Typed vectorSimilarity(StaticInvoke si) {
+        String metric = VECTOR_METRICS[si.functionName()]
+        List<Expression> args = CollectionConverters.asJava(si.arguments()).toList()
+        String name = args.size() == 3 ? stringLiteral(args[2])?.toUpperCase() : si.functionName()
+        if (metric == null || args.size() != 3) throw new Refused("${name}: not one of Xolve's vector similarities (vector_cosine_similarity, vector_inner_product, vector_l2_distance)")
+        String problem = SparkArithmetic.PROBLEM
+        if (problem) throw new Refused("$name: $problem")
+        int column = vectorColumn(args[0]) >= 0 ? 0 : vectorColumn(args[1]) >= 0 ? 1 : -1
+        float[] q = column < 0 ? null : constantVector(args[1 - column], name)
+        if (q == null) throw new Refused("$name between an ARRAY<FLOAT> column and a constant")
+        int i = vectorColumn(args[column])
+        if (q.length == 0) throw new Refused("$name of an empty constant")
+        Integer dims = t.vectorDims[i]
+        if (dims != null && dims != q.length) throw new Refused("${t.inputNames[i]} against constants of ${dims} and ${q.length} dimensions")
+        t.vectorDims[i] = q.length
+        t.deviceInputs[i] = 'vector'
+        new Typed(new VectorSimilarity(metric, new Col(Translation.col(i)), q, vectorDialect), 'float')
+    }
+
+    /**
+     * A vector column's NULL test (Spark infers IS NOT NULL on a similarity's column): its validity.
+     * A row the kernel couldn't take is NULL to it, but Spark evaluates that row's filter itself.
+     */
+    private Typed vectorIsNull(Expression column, boolean negated) {
+        int i = vectorColumn(column)
+        t.deviceInputs[i] = 'vector'
+        new Typed(new XIsNull(new Col(Translation.col(i)), negated), 'bool')
+    }
+
+    /**
+     * Whether this Spark's VectorFunctionImplUtils computes as Xolve's port of it does (Spark 4.3's:
+     * double sums in blocks of eight): checked once, on vectors where float and double sums differ,
+     * by calling Spark's own functions. Spark 4.2 summed in float, so its scores aren't reproduced.
+     */
+    @CompileStatic
+    static class SparkArithmetic {
+        static final String PROBLEM = check()
+
+        private static String check() {
+            try {
+                def utils = Class.forName(VECTOR_FUNCTIONS)
+                def rnd = new Random(11)
+                for (int trial = 0; trial < 40; trial++) {
+                    int dim = 9 + trial % 24
+                    float[] a = new float[dim], b = new float[dim]
+                    for (int j = 0; j < dim; j++) {
+                        a[j] = (float) (rnd.nextGaussian() * (trial % 3 == 0 ? 1e3 : 1))
+                        b[j] = (float) rnd.nextGaussian()
+                    }
+                    for (def m : VECTOR_METRICS.entrySet()) {
+                        Object[] args = [array(a), array(b), org.apache.spark.unsafe.types.UTF8String.fromString('probe')] as Object[]
+                        def spark = (Float) utils.getMethod(m.key, ArrayData, ArrayData, org.apache.spark.unsafe.types.UTF8String).invoke(null, args)
+                        def xolve = org.apache.xolve.expr.Vectors.sparkSimilarity(m.value, a, b)
+                        if (spark == null ? xolve != null : xolve == null || Float.floatToRawIntBits(spark) != Float.floatToRawIntBits(xolve))
+                            return "Spark ${version()} computes ${m.key} differently from Spark 4.3, whose arithmetic Xolve reproduces (${spark} against ${xolve})"
+                    }
+                }
+                null
+            } catch (Throwable e) {
+                "this Spark's vector functions can't be checked: $e"
+            }
+        }
+
+        private static String version() {
+            def spark = Class.forName('org.apache.spark.package$').getField('MODULE$').get(null)
+            spark.getClass().getMethod('SPARK_VERSION').invoke(spark)
+        }
+
+        private static ArrayData array(float[] v) {
+            Object[] boxed = new Object[v.length]
+            for (int j = 0; j < v.length; j++) boxed[j] = v[j]
+            new org.apache.spark.sql.catalyst.util.GenericArrayData(boxed)
+        }
+    }
+
+    /** the input position of an ARRAY<FLOAT> column, or -1 */
+    private int vectorColumn(Expression e) {
+        e instanceof AttributeReference && e.dataType() instanceof ArrayType && ((ArrayType) e.dataType()).elementType() instanceof FloatType ?
+                indexOf((AttributeReference) e) : -1
+    }
+
+    /** a constant ARRAY<FLOAT> (a literal, or anything foldable), or null; a NULL in it is refused */
+    private static float[] constantVector(Expression e, String name) {
+        if (!e.foldable() || !(e.dataType() instanceof ArrayType) || !(((ArrayType) e.dataType()).elementType() instanceof FloatType)) return null
+        def value = e.eval(null)
+        if (value == null) throw new Refused("$name of a NULL constant")
+        def a = (ArrayData) value
+        for (int j = 0; j < a.numElements(); j++) if (a.isNullAt(j)) throw new Refused("$name of a constant with a NULL element")
+        a.toFloatArray()
     }
 
     // ---- Apache Sedona's ST_ functions: a point of columns against a constant geometry (§5y) ----

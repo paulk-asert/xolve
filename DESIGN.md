@@ -354,6 +354,8 @@ and batch runtime are Groovy.
   tests;
 * refused: integer and decimal arithmetic (overflow), LN/LOG (NULL for x <= 0 in Spark),
   LEAST/GREATEST (Spark skips NULLs), casts to integers, filters using drift-sensitive functions.
+* Spark 4.3's vector functions (`vector_cosine_similarity` and friends) in Spark's own arithmetic:
+  §5zv.
 
 **Data movement:** numeric inputs are bulk-copied from Spark's vectors into device-visible Arrow
 columns, since Spark's Parquet reader doesn't produce Arrow buffers. Unfiltered outputs go back as
@@ -2015,7 +2017,8 @@ and embeddings: the same every time.
 * **Storage:** compaction of files and deleted rows.
 * **Concurrency:** one writer per directory (a store reads the state when opened).
 * **Upsert:** pre-embedded documents (Spring AI's `EmbeddedDocument`).
-* **Engines:** ~~`COSINE_SIMILARITY`-style functions in Calcite~~ (built: §5zt) and the Spark rule.
+* **Engines:** ~~`COSINE_SIMILARITY`-style functions in Calcite~~ (built: §5zt) ~~and the Spark
+  rule~~ (built: Spark 4.3's own `vector_cosine_similarity` and friends, §5zv).
 * **jitLLM:** ~~embeddings computed in the query~~ (built: `Query.embed`, §5zo).
 
 ## 5za. Built: semantic filters (a model's yes/no per row)
@@ -3491,7 +3494,7 @@ them out, and still does unless asked.
 * **Top-k** for an ordinary ORDER BY.
 
 **Not yet:**
-* the similarity functions through the Spark rule;
+* the similarity functions through the Spark rule (built since: Spark's own, §5zv);
 * `EMBED` of a column (`Query.embed` from SQL);
 * approximate indexes (roadmap item 21; built since: §5zu).
 
@@ -3572,6 +3575,109 @@ What the numbers mean:
 * product quantisation, to keep the vectors compressed;
 * HNSW, for a lower fixed cost per query, which matters more here than the rows read.
 
+## 5zv. Built: Spark's vector functions under the Spark rule
+
+Spark 4.3 has vector functions of its own: `vector_cosine_similarity`, `vector_inner_product` and
+`vector_l2_distance`, over `ARRAY<FLOAT>`. The Spark rule (§5e) now gives them to Xolve's
+similarity kernels (§5z), where one side is a column and the other a constant:
+
+```sql
+SELECT id, vector_cosine_similarity(emb, array(0.12F, -0.40F, ...)) AS score
+FROM docs WHERE category = 2 ORDER BY score DESC LIMIT 10
+```
+
+**Spark's answer, bit for bit.** The rule only takes what gives Spark's result (§5e), and Spark
+computes these differently from Xolve's float kernels:
+* **The arithmetic:** Spark's `VectorFunctionImplUtils` widens each float to double, sums eight
+  products left to right and adds them to a running total, then the rest one by one, and rounds
+  the result to float. Xolve's kernels sum in float.
+* **The NULLs:** a cosine is NULL where either norm is 0 (Xolve's gives NaN), and a NULL element
+  makes the result NULL.
+* **The errors:** arrays of different lengths raise `VECTOR_DIMENSION_MISMATCH`.
+
+So `VectorSimilarity` has a Spark dialect (`VectorSimilarity.SPARK`), and the kernel generator
+emits Spark's loop exactly: the same blocks of eight, the same order of additions, in double. The
+query's own sum of squares is computed on the host in Spark's order. On the CPU backend this is
+bit-identical to Spark, which `SparkVectorTest` checks on every row.
+
+**Only where Spark computes them that way.** Spark 4.2 summed in float, and its cosine was NULL
+below `Float.MIN_NORMAL`; 4.3 moved to double. Rather than trust a version number, the translator
+calls the running Spark's own `VectorFunctionImplUtils` once, on 40 pairs of vectors where float
+and double sums differ, and compares each result with Xolve's port, bit for bit. Where any differs,
+the functions stay with Spark, with the reason. Under Spark 4.2 (`xolve-gluten` runs the same tests
+there) that reads `Spark 4.2.0 computes vectorCosineSimilarity differently from Spark 4.3, whose
+arithmetic Xolve reproduces (3.3405074E-4 against 3.3405822E-4)`.
+
+**On a GPU:**
+* **With fp64,** cosine and inner product are exact as well. A float times a float is exact in
+  double, so a device that fuses a multiply and an add gets the same sums.
+* **L2 distance's squares are rounded,** so a device that fuses them into the sum could differ in
+  the last bit. It counts as drift, like the transcendental functions (§2): with fp64 it needs
+  `spark.xolve.allowDrift=true` on the GPU, and stays with Spark in a filter.
+* **Without fp64** (Apple GPUs), the node stays with Spark, with the reason. With
+  `spark.xolve.allowDrift=true` the similarities are computed in float (`SPARK_FLOAT`, Spark's
+  NULLs kept), in a projection only: in a filter they could select different rows, so a filter
+  stays with Spark.
+* **Not yet run on a device with fp64.** This machine's GPU (Metal) has none, so the exact device
+  path is untested; `gradle :xolve-spark:sparkVectorGpu` checks it bit for bit where there is one.
+
+**Rows the kernel can't take go to Spark.** Spark reads the column as `ARRAY<FLOAT>`, a list per
+row; the kernel wants `dim` floats per row, as Xolve's vector columns are laid out.
+* **Staging:** each array is copied into the kernel's vector layout. A NULL array is NULL.
+* **The rest:** an array of another length, or with a NULL element, is NULL to the kernel too. The
+  row is then evaluated by Spark itself (`XolveRowEval`: Spark's own predicate and projection,
+  made per partition), and its selection bit and computed columns are overwritten.
+* **So errors come where Spark raises them.** For a wrong-length row, Spark evaluates the filter
+  first. Where the filter drops the row, neither raises an error. Where Spark evaluates the
+  similarity, both raise `VECTOR_DIMENSION_MISMATCH`.
+* **IS NOT NULL on the column,** which Spark infers next to a similarity, reads the vector's
+  validity. A row the kernel couldn't take is decided by Spark anyway.
+
+**What stays with Spark, with the reason:**
+* two columns compared with each other;
+* `vector_norm` and `vector_normalize`;
+* a constant with a NULL element;
+* an `ARRAY<FLOAT>` column that only a NULL test reads;
+* a filtered node that outputs an array column (compaction doesn't copy arrays yet).
+
+Xolve's own scan doesn't read `ARRAY<FLOAT>`, so these nodes always run over Spark's scan.
+
+**Measured** (`gradle :xolve-spark:sparkVectorBench`: 100,000 vectors of 384 dimensions,
+local[2], Apple M4 Pro, best of 5; a second run moved each figure by about 10 ms):
+
+| query | Spark alone | Xolve, CPU (exact) | Xolve, GPU (float, drift allowed) |
+|---|---|---|---|
+| every score, into the no-op sink | 91 ms | 84 ms (kernel 20 ms) | 99 ms (kernel 37 ms) |
+| the best ten | 82 ms | 93 ms (kernel 22 ms) | 94 ms (kernel 36 ms) |
+
+There is no speedup here. Spark's own loop is tight, and most of the time goes to decoding nested
+Parquet arrays and staging them. What changes is that a vector similarity no longer keeps a whole
+Project or Filter with Spark. It now fuses with the rest of the node's expressions, and with a
+partial aggregate over them (§5zg), in Spark's arithmetic.
+
+**Tested:**
+* **`SparkVectorTest`:** Spark alone and with Xolve on the CPU, every float compared by its bits:
+  * the three functions in a projection, the constant on either side;
+  * a filter on the score, arithmetic on it, the best ten, and a partial aggregate;
+  * NULL vectors, zero vectors (NULL cosines), and rows with a NULL element (over 200, evaluated
+    by Spark);
+  * a wrong-length row, filtered out before the similarity (no error) and evaluated (Spark's
+    error, from both);
+  * the refusals and their reasons;
+  * under Spark 4.2 (`xolve-gluten`), every one of them kept by Spark, with the reason.
+* **`VectorTest`:** the Spark dialect's kernel against a port of Spark's loop, bit for bit, at 21
+  dimensions (two blocks and a tail).
+* **`sparkVectorGpu`** on this machine: refused without fp64. With drift allowed, it ran on the
+  GPU, within 1e-5 for cosine and 1e-6 of the norms' product for the inner product, and a filter
+  was refused.
+
+**Not yet:**
+* Spark's `ORDER BY ... LIMIT` as Xolve's top-k (it is Spark's TakeOrderedAndProject over Xolve's
+  scores);
+* staging straight from Spark's contiguous child vector, rather than array by array;
+* Spark 4.3's nearest-by join (by similarity or distance), which Spark rewrites into a cross join
+  and a top k per left row: a batch of queries against a table, made for a kernel.
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -3611,7 +3717,7 @@ What the numbers mean:
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zu; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zv; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -3714,8 +3820,8 @@ builds on.
     `VectorStore` and a LangChain4j `EmbeddingStore` (§5z); jitLLM's `EmbeddingSession` computes
     embeddings inside the query (`Query.embed`, §5zo); Xolve SQL searches them with
     `COSINE_SIMILARITY` and `EMBED`, ORDER BY ... LIMIT as Xolve's top-k (§5zt); an IVF index, used
-    in SQL by `COSINE_SIMILARITY_APPROXIMATE` (§5zu). Next: the similarity functions in the Spark
-    rule; `EMBED` of a column (`Query.embed` from SQL); for the index, a faster build (assignment in a
+    in SQL by `COSINE_SIMILARITY_APPROXIMATE` (§5zu); Spark 4.3's own vector functions run in Xolve's
+    kernels in Spark's arithmetic, bit for bit (§5zv). Next: `EMBED` of a column (`Query.embed` from SQL); for the index, a faster build (assignment in a
     kernel), indexes the vector stores keep up to date as documents come, product quantisation for
     memory, and a fixed cost per query below 10 ms. More jitNN operators: ONNX sessions,
     scoring models (float outputs), fit as a query step; `Tensor.of(FloatArray...)` upstream (§5c).

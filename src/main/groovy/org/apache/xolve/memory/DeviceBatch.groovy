@@ -113,6 +113,12 @@ class DeviceBatch implements AutoCloseable {
             ((buf.getByte(DeviceColumn.HEADER + (row >> 3)) >> (row & 7)) & 1) != 0
         }
 
+        void set(int row, boolean on) {
+            long at = DeviceColumn.HEADER + (row >> 3)
+            int b = buf.getByte(at)
+            buf.setByte(at, on ? (b | (1 << (row & 7))) : (b & ~(1 << (row & 7))))
+        }
+
         int cardinality(int rows) {
             int count = 0
             int fullBytes = rows >> 3

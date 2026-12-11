@@ -97,7 +97,8 @@ filters, on the CPU or the GPU. They aren't called per row over the network.
 - **In SQL.** `AI_FILTER` and `AI_CLASSIFY` put the same judgments in a query, after its ordinary
   conditions, so the model sees only the rows they keep. `COSINE_SIMILARITY(embedding,
   EMBED('...'))` searches by meaning, fused with the filters. An agent can write both through the
-  MCP server too.
+  MCP server too. Under Spark, Spark 4.3's own `vector_cosine_similarity` runs in the same kernels,
+  with Spark's scores to the last bit.
 - **Through the frameworks.** It sits behind Spring AI's `VectorStore` and LangChain4j's
   `EmbeddingStore`, giving the same results as their in-memory reference stores.
 

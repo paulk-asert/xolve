@@ -113,6 +113,46 @@ class VectorTest {
         assertTrue(u.message.contains('vector column emb'), u.message)
     }
 
+    /**
+     * Spark's arithmetic (VectorSimilarity.SPARK): double sums in blocks of eight, rounded to float,
+     * bit for bit what the host computes, with 21 dimensions (two blocks and a tail); a zero vector's
+     * cosine is NULL. The float variant (SPARK_FLOAT) keeps Spark's NULLs.
+     */
+    @Test
+    void sparksArithmeticIsReproducedBitForBit() {
+        int dim = 21
+        def rnd = new Random(23)
+        def data = (0..<3000).collect { int i ->
+            float[] v = new float[dim]
+            if (i % 211 != 5) for (int j = 0; j < dim; j++) v[j] = (float) (rnd.nextGaussian() * (i % 7 == 0 ? 1e3 : 1))
+            [id: i, category: 0, emb: (i % 101 == 3 ? null : v)] as Map<String, Object>
+        }
+        def path = dir.resolve('spark-dialect.parquet')
+        write(path, data, dim)
+        float[] q = new float[dim]
+        for (int j = 0; j < dim; j++) q[j] = (float) rnd.nextGaussian()
+        ['cosine', 'dot', 'euclidean'].each { String metric ->
+            def r = Query.parquet(path).project(id: 'id', score: new org.apache.xolve.expr.VectorSimilarity(metric, new org.apache.xolve.expr.Col('emb'), q, 'spark'))
+                    .execute(new CpuBackend())
+            assertEquals(data.size(), r.rows.size())
+            r.rows.each { row ->
+                def emb = (float[]) data[row.id as int].emb
+                Float want = emb == null ? null : Vectors.sparkSimilarity(metric, emb, q)
+                if (want == null) assertNull(row.score, "$metric row $row.id")
+                else assertEquals(Float.floatToRawIntBits(want), Float.floatToRawIntBits(row.score as float), "$metric row $row.id: $want vs $row.score")
+            }
+            assertTrue(r.rows.any { it.score == null && data[it.id as int].emb != null } == (metric == 'cosine'), "$metric: a zero vector's NULL")
+        }
+        def f = Query.parquet(path).project(id: 'id', score: new org.apache.xolve.expr.VectorSimilarity('cosine', new org.apache.xolve.expr.Col('emb'), q, 'spark-float'))
+                .execute(new CpuBackend())
+        f.rows.each { row ->
+            def emb = (float[]) data[row.id as int].emb
+            Float want = emb == null ? null : Vectors.sparkSimilarity('cosine', emb, q)
+            if (want == null) assertNull(row.score, "row $row.id")
+            else assertTrue(Math.abs(want - (row.score as float)) <= 1e-5f, "row $row.id: $want vs $row.score")
+        }
+    }
+
     /** the same searches on the device: gradle testVectorGpu */
     static void main(String[] args) {
         dir = java.nio.file.Files.createTempDirectory('xolve-vectors')

@@ -63,7 +63,7 @@ class RowEvaluator {
             case Call: return call((Call) e, row)
             case VectorSimilarity:
                 def vs = (VectorSimilarity) e
-                return Vectors.similarity(vs.metric, (List<? extends Number>) eval(vs.column, row), vs.query)
+                return Vectors.similarity(vs.metric, (List<? extends Number>) eval(vs.column, row), vs.query, vs.dialect)
             case SpatialRelate:
                 def sr = (SpatialRelate) e
                 def sx = eval(sr.x, row), sy = eval(sr.y, row)

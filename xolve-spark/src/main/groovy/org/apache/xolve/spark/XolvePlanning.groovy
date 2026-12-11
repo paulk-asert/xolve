@@ -32,6 +32,11 @@ import java.util.concurrent.CopyOnWriteArrayList
  * Spark's exactly, unless {@code spark.xolve.allowDrift=true} accepts the difference. Xolve's CPU
  * backend calls java.lang.Math, as Spark does, so it takes them either way. A filter that calls one
  * stays with Spark even then: it could select different rows.
+ * <p>
+ * Spark's vector similarities are computed as Spark does, in double (§5zv): exactly on the CPU and
+ * on a device with fp64, except that a device may fuse VECTOR_L2_DISTANCE's rounded squares into its
+ * sum, which counts as drift. On a device without fp64 (Apple GPUs) they stay with Spark, unless
+ * drift is allowed: then they are computed in float, in a projection only.
  */
 @CompileStatic
 class XolvePlanning {
@@ -99,10 +104,18 @@ class XolvePlanning {
             def t = SparkTranslator.translate(projectList, condition, input, ansi)
             def kernel = KernelGenerator.generate(t.deviceSchema() + t.hostSchema(), t.filter, t.computed)
             if (backend == 'cpu') return accept(t, 'cpu', "cost/row ${kernel.costPerRow}")
-            if (kernel.drift && !allowDrift) return refuse("the expression uses ${kernel.drift.toUpperCase()}, whose device result may differ from java.lang.Math in its last bits (spark.xolve.allowDrift=true accepts that; spark.xolve.backend=cpu is exact)")
+            boolean vectors = !t.vectorDims.isEmpty()
+            if (vectors && kernel.usesDouble && allowDrift && TornadoBackend.available() && !fp64()) {
+                // no fp64: Spark's similarities in float, the accepted drift
+                t = SparkTranslator.translate(projectList, condition, input, ansi, true)
+                kernel = KernelGenerator.generate(t.deviceSchema() + t.hostSchema(), t.filter, t.computed)
+            }
+            if (kernel.drift && !allowDrift) return refuse("the expression uses ${kernel.drift.toUpperCase()}, whose device result may differ from ${vectors ? "Spark's" : 'java.lang.Math'} in its last bits (spark.xolve.allowDrift=true accepts that; spark.xolve.backend=cpu is exact)")
+            String filterDrift = t.filter == null ? null : KernelGenerator.drift(t.filter)
+            if (filterDrift) return refuse("the filter uses ${filterDrift.toUpperCase()}, whose device result may differ from Spark's and so select different rows")
             if (!TornadoBackend.available()) return refuse('no TornadoVM runtime in this JVM')
             if (!kernel.gpuCapable) return refuse('too many columns for one TornadoVM task')
-            if (kernel.usesDouble && !fp64()) return refuse("the expression computes in DOUBLE and the device has no fp64")
+            if (kernel.usesDouble && !fp64()) return refuse("the expression computes in DOUBLE and the device has no fp64${vectors ? ' (spark.xolve.allowDrift=true computes vector similarities in float; spark.xolve.backend=cpu is exact)' : ''}")
             if (kernel.costPerRow < minCost) return refuse("cost/row ${kernel.costPerRow} is below spark.xolve.minCost=$minCost: Spark's codegen is faster")
             accept(t, 'gpu', "cost/row ${kernel.costPerRow}${kernel.drift ? ", ${kernel.drift.toUpperCase()} may drift: allowed" : ''}")
         } catch (SparkTranslator.Refused r) {

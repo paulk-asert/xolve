@@ -45,9 +45,26 @@ import java.util.concurrent.atomic.AtomicLong
  *   <li>out, with a filter: Spark batches have no selection vector, so the selected rows are
  *   compacted into fresh vectors, as Velox under Gluten does</li>
  * </ul>
+ * An ARRAY&lt;FLOAT&gt; input of a vector similarity is staged into the kernel's vector layout. A
+ * row it can't take as it is (a length other than the constant's, a NULL element) is NULL to the
+ * kernel, and is then evaluated by Spark itself ({@link RowFallback}): its filter and computed
+ * columns are Spark's, raising Spark's error where Spark would.
  */
 @CompileStatic
 class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
+    /** Spark's own evaluation of the node's filter and computed columns, for single rows (made per partition) */
+    @CompileStatic
+    static interface RowFallback {
+        /** the filter, as Spark evaluates it (true without one) */
+        boolean select(org.apache.spark.sql.catalyst.InternalRow row)
+
+        /** the computed columns, in output order */
+        org.apache.spark.sql.catalyst.InternalRow compute(org.apache.spark.sql.catalyst.InternalRow row)
+    }
+
+    /** rows Spark evaluated itself (vectors the kernel couldn't take), for the tests and demos */
+    static final AtomicLong rowsBySpark = new AtomicLong()
+
     static final AtomicLong rowsIn = new AtomicLong(), rowsOut = new AtomicLong(), batches = new AtomicLong(), kernelNanos = new AtomicLong()
     static volatile String lastRanOn = ''
 
@@ -75,9 +92,14 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
     private FieldVector[] inArrow
     private FieldVector[] arrowTargets
 
+    private final RowFallback fallback
+    private int[] patchRows = new int[16]
+    private int patchCount
+
     /** over Spark's batches: stage the kernel's inputs */
-    XolveBatchIterator(Iterator<ColumnarBatch> input, SparkTranslator.Translation t, String backendName) {
+    XolveBatchIterator(Iterator<ColumnarBatch> input, SparkTranslator.Translation t, String backendName, RowFallback fallback = null) {
         this.input = input
+        this.fallback = fallback
         this.t = t
         this.backendName = backendName
         this.files = null
@@ -88,6 +110,7 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
     /** as the scan: these files' columns (the scan node's output, by position), decoded by Xolve */
     XolveBatchIterator(List<String> files, List<String> columns, SparkTranslator.Translation t, String backendName, int batchSize) {
         this.input = null
+        this.fallback = null
         this.t = t
         this.backendName = backendName
         this.files = files.collect { java.nio.file.Path.of(URI.create(it)) }
@@ -184,12 +207,18 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
     private void step() {
         ColumnVector[] in
         int n
+        ColumnarBatch sparkBatch = null
         if (input != null) {
             def batch = input.next()
+            sparkBatch = batch
             n = batch.numRows()
             if (batch.numCols() > 0) inputVectors << batch.column(0).getClass().simpleName
             if (this.batch == null || this.batch.capacity < n) open(Math.max(n, 4096))
-            deviceCols.each { Integer idx, DeviceColumn dc -> stage(batch.column(idx), dc, n) }
+            patchCount = 0
+            deviceCols.each { Integer idx, DeviceColumn dc ->
+                if (DeviceColumn.isVector(dc.field)) stageVectors(batch.column(idx), dc, n)
+                else stage(batch.column(idx), dc, n)
+            }
             hostTests.each { String name, org.apache.xolve.expr.HostStringTest test ->
                 def cv = batch.column(SparkTranslator.Translation.position(test.matcher.pred))
                 def arrow = cv instanceof org.apache.spark.sql.vectorized.ArrowColumnVector ? ((org.apache.spark.sql.vectorized.ArrowColumnVector) cv).valueVector : null
@@ -216,6 +245,7 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
         long start = System.nanoTime()
         DeviceBatch out = compute.next()
         kernelNanos.addAndGet(System.nanoTime() - start)
+        if (sparkBatch != null && patchCount > 0) patch(sparkBatch, out, n)
         lastRanOn = compute.stats.detail
         batches.incrementAndGet()
         rowsIn.addAndGet(n)
@@ -315,6 +345,89 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
         dc.vector.validityBuffer.setOne(0, (n + 7) >> 3)
         if (cv.hasNull()) for (int i = 0; i < n; i++) if (cv.isNullAt(i)) dc.setNull(i)
         dc.valueCount = n
+    }
+
+    /**
+     * An ARRAY<FLOAT> column into the kernel's vector layout (row r's floats at r * dim). A NULL array
+     * is NULL; an array of another length, or with a NULL element, is NULL to the kernel too, and the
+     * row is left for Spark ({@link #patch}).
+     */
+    private void stageVectors(ColumnVector cv, DeviceColumn dc, int n) {
+        int dim = dc.dim
+        def seg = ((FloatArray) dc.values).segment
+        dc.vector.validityBuffer.setOne(0, (n + 7) >> 3)
+        // Spark's own vectors say whether any element is NULL; otherwise each array is checked
+        def data = cv instanceof WritableColumnVector ? ((WritableColumnVector) cv).arrayData() : null
+        boolean elementNulls = data == null || data.hasNull()
+        for (int r = 0; r < n; r++) {
+            if (cv.isNullAt(r)) { dc.setNull(r); continue }
+            float[] v
+            if (data != null) {
+                if (((WritableColumnVector) cv).getArrayLength(r) != dim) { bad(dc, r); continue }
+                int offset = ((WritableColumnVector) cv).getArrayOffset(r)
+                if (elementNulls && anyNull(data, offset, dim)) { bad(dc, r); continue }
+                v = data.getFloats(offset, dim)
+            } else {
+                def a = cv.getArray(r)
+                if (a.numElements() != dim) { bad(dc, r); continue }
+                boolean nulls = false
+                for (int j = 0; j < dim && !nulls; j++) nulls = a.isNullAt(j)
+                if (nulls) { bad(dc, r); continue }
+                v = a.toFloatArray()
+            }
+            MemorySegment.copy(v, 0, seg, ValueLayout.JAVA_FLOAT, (long) r * dim * 4L, dim)
+        }
+        dc.valueCount = n
+    }
+
+    private static boolean anyNull(ColumnVector data, int offset, int dim) {
+        for (int j = 0; j < dim; j++) if (data.isNullAt(offset + j)) return true
+        false
+    }
+
+    /** a row the kernel can't take: NULL to it, and evaluated by Spark after the kernel */
+    private void bad(DeviceColumn dc, int r) {
+        dc.setNull(r)
+        if (patchCount > 0 && patchRows[patchCount - 1] == r) return   // two vector columns, one row
+        if (patchCount == patchRows.length) patchRows = Arrays.copyOf(patchRows, patchCount * 2)
+        patchRows[patchCount++] = r
+    }
+
+    /**
+     * The rows left for Spark: its filter decides the selection bit, and for a selected row its
+     * computed columns overwrite the kernel's. Spark raises its own errors (VECTOR_DIMENSION_MISMATCH)
+     * for exactly the rows it evaluates.
+     */
+    private void patch(ColumnarBatch sparkBatch, DeviceBatch out, int n) {
+        if (fallback == null) throw new IllegalStateException('vectors the kernel cannot take, and no Spark evaluation to hand them to')
+        int[] rows = patchRows
+        if (deviceCols.count { Integer i, DeviceColumn dc -> DeviceColumn.isVector(dc.field) } > 1) {
+            rows = Arrays.copyOf(patchRows, patchCount)
+            Arrays.sort(rows)
+        }
+        int previous = -1
+        for (int p = 0; p < patchCount; p++) {
+            int r = rows[p]
+            if (r == previous) continue
+            previous = r
+            def row = sparkBatch.getRow(r)
+            boolean keep = t.filter == null || fallback.select(row)
+            if (t.filter != null && out.selection != null) out.selection.set(r, keep)
+            rowsBySpark.incrementAndGet()
+            if (!keep || t.computed.isEmpty()) continue
+            def values = fallback.compute(row)
+            int c = 0
+            for (int j = 0; j < t.passthrough.size(); j++) {
+                if (t.passthrough[j] >= 0) continue
+                def v = out.vector("o$j".toString())
+                if (values.isNullAt(c)) v.setNull(r)
+                else if (v instanceof org.apache.arrow.vector.Float4Vector) ((org.apache.arrow.vector.Float4Vector) v).set(r, values.getFloat(c))
+                else if (v instanceof org.apache.arrow.vector.Float8Vector) ((org.apache.arrow.vector.Float8Vector) v).set(r, values.getDouble(c))
+                else if (v instanceof IntVector) ((IntVector) v).set(r, values.getBoolean(c) ? 1 : 0)
+                else throw new IllegalStateException("a computed column of ${v.class.simpleName}")
+                c++
+            }
+        }
     }
 
     /** no filter: computed columns are Arrow vectors over Xolve's buffers, the rest are the child's */

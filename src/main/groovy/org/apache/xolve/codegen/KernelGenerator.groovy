@@ -426,6 +426,12 @@ $hostPlan}
             case Case:
                 def c = (Case) e
                 return (c.conditions + c.values).findResult { Expr x -> drift(x) } ?: (c.otherwise ? drift(c.otherwise) : null)
+            case VectorSimilarity:
+                // Spark's similarities computed in float, or its L2 distance, whose rounded squares a
+                // device may fuse into the sum: the last bits can differ from Spark's
+                def vs = (VectorSimilarity) e
+                return vs.dialect == VectorSimilarity.SPARK_FLOAT ? "vector ${vs.metric} in float" :
+                        vs.dialect == VectorSimilarity.SPARK && vs.metric == 'euclidean' ? 'vector_l2_distance' : null
             default: return null
         }
     }
@@ -816,6 +822,7 @@ $hostPlan}
         String q = "qv${queries++}"
         params << new GeneratedKernel.Param(q, 'FloatArray', GeneratedKernel.Role.CONSTANT, null,
                 uk.ac.manchester.tornado.api.types.arrays.FloatArray.fromArray(v.query))
+        if (v.dialect == VectorSimilarity.SPARK) return sparkSimilarity(v, col, q, dim)
         String acc = fresh(), nn = fresh(), j = fresh(), x = fresh(), d = fresh(), base = fresh()
         String zero = literal(new Lit(0f, 'float')).value
         line "float $acc = $zero"
@@ -848,8 +855,83 @@ $hostPlan}
                 line "$den = $den * $qn"
                 line "float $t = $zero"
                 line "$t = $acc / $den"
+                if (v.dialect == VectorSimilarity.SPARK_FLOAT) {
+                    // Spark's cosine is NULL where either norm is 0
+                    String ok = fresh()
+                    line "int $ok = ${col.valid}"
+                    line "if ($den == $zero) { $ok = 0 }"
+                    return new Val(t, ok, 'float')
+                }
         }
         new Val(t, col.valid, 'float')
+    }
+
+    /**
+     * Spark's arithmetic (VectorFunctionImplUtils): the floats widened to double, eight products summed
+     * left to right and then added to the total, the rest one by one, the result rounded to float.
+     * A float times a float is exact in double, so a device that fuses a multiply and an add gets the
+     * same sums for cosine and the inner product; L2's squared differences are rounded, so it counts
+     * as drift on a device ({@link #drift}). The query's own sum of squares is Spark's, computed here.
+     */
+    private Val sparkSimilarity(VectorSimilarity v, Val col, String q, int dim) {
+        boolean l2 = v.metric == 'euclidean', cosine = v.metric == 'cosine'
+        String acc = fresh(), nn = fresh(), j = fresh(), base = fresh()
+        String zero = literal(new Lit(0d, 'double')).value
+        line "double $acc = $zero"
+        if (cosine) line "double $nn = $zero"
+        line "int $base = i * $dim"
+        int blocks = (dim >> 3) << 3
+        if (blocks > 0) {
+            line "for (int $j = 0; $j < $blocks; $j += 8) {"
+            List<String> terms = [], squares = []
+            for (int k = 0; k < 8; k++) {
+                String x = fresh(), y = fresh()
+                line "    double $x = ${col.value}.get($base + $j + $k)"
+                line "    double $y = ${q}.get($j + $k)"
+                if (l2) {
+                    String d = fresh()
+                    line "    double $d = $x - $y"
+                    terms << "$d * $d".toString()
+                } else {
+                    terms << "$x * $y".toString()
+                    squares << "$x * $x".toString()
+                }
+            }
+            line "    $acc = $acc + (${terms.join(' + ')})"
+            if (cosine) line "    $nn = $nn + (${squares.join(' + ')})"
+            line '}'
+        }
+        if (blocks < dim) {
+            String x = fresh(), y = fresh()
+            line "for (int $j = $blocks; $j < $dim; $j++) {"
+            line "    double $x = ${col.value}.get($base + $j)"
+            line "    double $y = ${q}.get($j)"
+            if (l2) {
+                String d = fresh()
+                line "    double $d = $x - $y"
+                line "    $acc = $acc + $d * $d"
+            } else {
+                line "    $acc = $acc + $x * $y"
+                if (cosine) line "    $nn = $nn + $x * $x"
+            }
+            line '}'
+        }
+        String t = fresh()
+        if (v.metric == 'dot') {
+            line "float $t = (float) $acc"
+            return new Val(t, col.valid, 'float')
+        }
+        if (l2) {
+            line "float $t = (float) ${Functions.render('sqrt', [acc])}"
+            return new Val(t, col.valid, 'float')
+        }
+        String qn = literal(new Lit(org.apache.xolve.expr.Vectors.sparkNormSquared(v.query), 'double')).value
+        String norm = fresh(), ok = fresh()
+        line "double $norm = ${Functions.render('sqrt', ["$nn * $qn".toString()])}"
+        line "float $t = ${literal(new Lit(0f, 'float')).value}"
+        line "int $ok = ${col.valid}"
+        line "if ($norm == $zero) { $ok = 0 } else { $t = (float) ($acc / $norm) }"
+        new Val(t, ok, 'float')
     }
 
     // ---- spatial predicates against a constant shape ----

@@ -34,7 +34,7 @@ class Rewrites {
             case VectorSimilarity:
                 def vs = (VectorSimilarity) e
                 def c = substitute(vs.column, columns)
-                return c instanceof Col ? new VectorSimilarity(vs.metric, c, vs.query) : vs   // only a renamed column substitutes
+                return c instanceof Col ? new VectorSimilarity(vs.metric, c, vs.query, vs.dialect) : vs   // only a renamed column substitutes
         }
         throw new UnsupportedOperationException("can't rewrite $e")
     }

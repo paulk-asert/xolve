@@ -85,6 +85,26 @@ tasks.register('sparkDemo', JavaExec) {
     args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
 }
 
+// Spark's vector similarities on the device (DESIGN.md §5zv): exact with fp64, float when drift is allowed without
+tasks.register('sparkVectorGpu', JavaExec) {
+    group = 'verification'
+    description = "Checks Spark's vector similarities on TornadoVM against Spark alone"
+    mainClass = 'org.apache.xolve.spark.SparkVectorTest'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = java21
+    jvmArgs(jvmFlags + extra)
+}
+
+tasks.register('sparkVectorBench', JavaExec) {
+    group = 'application'
+    description = "Spark's VECTOR_COSINE_SIMILARITY over 384-dimension embeddings: Spark alone, Xolve on the CPU and the GPU"
+    mainClass = 'org.apache.xolve.spark.SparkVectorBench'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = java21
+    jvmArgs(jvmFlags + extra + ['-Xmx6g'])
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}
+
 // Apache Kyuubi in front of Spark with Xolve's extension (DESIGN.md §5zh). kyuubiDist downloads Kyuubi and
 // Spark's binary releases into the root build directory once (checked against their SHA-512 files);
 // kyuubiDemo starts a Kyuubi server on localhost, whose Spark engine loads the extension from

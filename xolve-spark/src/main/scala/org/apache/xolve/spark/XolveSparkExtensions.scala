@@ -4,7 +4,7 @@ import org.apache.spark.TaskContext
 import org.apache.spark.rdd.RDD
 import org.apache.spark.sql.{SparkSession, SparkSessionExtensions}
 import org.apache.spark.sql.catalyst.InternalRow
-import org.apache.spark.sql.catalyst.expressions.{Alias, And, Attribute, Expression, IsNotNull, NamedExpression}
+import org.apache.spark.sql.catalyst.expressions.{Alias, And, Attribute, Expression, IsNotNull, NamedExpression, Predicate, UnsafeProjection}
 import org.apache.spark.sql.catalyst.rules.Rule
 import org.apache.spark.sql.execution.{BinaryExecNode, ColumnarRule, ColumnarToRowExec, InputAdapter, WholeStageCodegenExec, FileSourceScanExec, FilterExec, LeafExecNode, ProjectExec, SparkPlan, UnaryExecNode}
 import org.apache.spark.sql.execution.joins.{BroadcastHashJoinExec, XolveBroadcastRows}
@@ -57,8 +57,19 @@ case class XolveOverrides(session: SparkSession) extends Rule[SparkPlan] {
 
     def replace(node: SparkPlan, projectList: Seq[NamedExpression], condition: Option[Expression], child: SparkPlan): SparkPlan = {
       val d = XolvePlanning.decide(projectList.asJava, condition.orNull, child.output.asJava, ansi, backend, minCost, allowDrift)
-      if (d.isAccepted) XolveCalcExec(node.output, d.getTranslation, d.getBackend, child) else node
+      if (d.isAccepted) XolveCalcExec(node.output, d.getTranslation, d.getBackend, child, rowEval(d.getTranslation, projectList, condition, child)) else node
     }
+
+    // with vector inputs, Spark's own expressions for the rows the kernel can't take (XolveRowEval)
+    def rowEval(t: SparkTranslator.Translation, projectList: Seq[NamedExpression], condition: Option[Expression],
+                child: SparkPlan): Option[XolveRowEval] =
+      if (t.getVectorDims.isEmpty) None
+      else {
+        val computed = projectList.zipWithIndex.collect {
+          case (e, j) if t.getPassthrough.get(j) < 0 => e match { case a: Alias => a.child; case x => x }
+        }
+        Some(XolveRowEval(condition, computed, child.output))
+      }
 
     def scanProblem(s: FileSourceScanExec): String =
       if (!takeScans) "spark.xolve.scan=false"
@@ -74,7 +85,7 @@ case class XolveOverrides(session: SparkSession) extends Rule[SparkPlan] {
         files.asJava, problem, allowDrift)
       if (d.isAccepted && d.isScan)
         XolveScanExec(node.output, d.getTranslation, d.getBackend, d.getFiles.asScala.toSeq, d.getColumns.asScala.toSeq, batchSize)
-      else if (d.isAccepted) XolveCalcExec(node.output, d.getTranslation, d.getBackend, s)
+      else if (d.isAccepted) XolveCalcExec(node.output, d.getTranslation, d.getBackend, s, rowEval(d.getTranslation, projectList, condition, s))
       else node
     }
 
@@ -244,8 +255,27 @@ case class XolveScanExec(output: Seq[Attribute], translation: SparkTranslator.Tr
     s"XolveScan[$backend] ${files.size} Parquet file(s) [${columns.mkString(", ")}] $translation"
 }
 
+/**
+ * Spark's own evaluation of a Project/Filter's condition and computed columns, row by row, for the
+ * rows whose vectors Xolve's kernel can't take (another length, a NULL element): Spark decides them
+ * and raises its errors for them. Not an expression itself, so the plan's expressions are unchanged.
+ */
+case class XolveRowEval(condition: Option[Expression], computed: Seq[Expression], input: Seq[Attribute]) {
+  /** for one partition: Spark's predicate and projection are not thread-safe */
+  def evaluator(partition: Int): XolveBatchIterator.RowFallback = {
+    val predicate = condition.map { c => val p = Predicate.create(c, input); p.initialize(partition); p }
+    val projection = UnsafeProjection.create(computed, input)
+    projection.initialize(partition)
+    new XolveBatchIterator.RowFallback {
+      override def select(row: InternalRow): Boolean = predicate.forall(_.eval(row))
+      override def compute(row: InternalRow): InternalRow = projection(row)
+    }
+  }
+}
+
 /** A columnar Project/Filter evaluated by one Xolve kernel, on the GPU through TornadoVM or on the CPU. */
-case class XolveCalcExec(output: Seq[Attribute], translation: SparkTranslator.Translation, backend: String, child: SparkPlan)
+case class XolveCalcExec(output: Seq[Attribute], translation: SparkTranslator.Translation, backend: String, child: SparkPlan,
+                         rowEval: Option[XolveRowEval] = None)
     extends UnaryExecNode {
 
   override def supportsColumnar: Boolean = true
@@ -259,8 +289,10 @@ case class XolveCalcExec(output: Seq[Attribute], translation: SparkTranslator.Tr
   def executeWith[T: ClassTag](f: XolveBatchIterator => Iterator[T]): RDD[T] = {
     val t = translation
     val b = backend
+    val re = rowEval
     child.executeColumnar().mapPartitions { batches =>
-      val it = new XolveBatchIterator(batches.asJava, t, b)
+      val fallback = re.map(_.evaluator(Option(TaskContext.get()).map(_.partitionId()).getOrElse(0))).orNull
+      val it = new XolveBatchIterator(batches.asJava, t, b, fallback)
       Option(TaskContext.get()).foreach(_.addTaskCompletionListener[Unit](_ => it.close()))
       f(it)
     }

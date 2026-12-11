@@ -480,6 +480,23 @@ On 500,000 clustered vectors, probing 8 of 700 lists read 1.3% of the rows and f
 serve it, `_APPROXIMATE` is refused with the reason, rather than quietly computed exactly.
 [§5zu](DESIGN.md#5zu-built-an-ivf-vector-index-vectorindex)
 
+Under Spark, Spark 4.3's own vector functions over `ARRAY<FLOAT>` columns run in Xolve's kernels,
+with nothing to change in the query:
+
+```sql
+SELECT id, title, vector_cosine_similarity(emb, array(0.12F, -0.40F, ...)) AS score
+FROM docs WHERE category = 2 ORDER BY score DESC LIMIT 10
+```
+
+Xolve computes them the way Spark does: in double, eight elements to a step, rounded to float. The
+scores are Spark's bit for bit, on the CPU and on GPUs with fp64. A row Xolve's kernel can't take
+(an array of another length, a NULL element) is handed back to Spark, so Spark's error comes
+exactly where Spark would raise it. On a GPU without fp64, the similarities stay with Spark unless
+`spark.xolve.allowDrift=true` lets them run in float. On 100,000 vectors of 384 dimensions it runs
+no faster than Spark's own loop. The gain is that the rest of the Project or Filter isn't kept
+from Xolve because a similarity is in it.
+[§5zv](DESIGN.md#5zv-built-sparks-vector-functions-under-the-spark-rule)
+
 ### Semantic filters: a model's yes/no per row, after the cheap work
 
 ```groovy
