@@ -29,7 +29,7 @@ class SemanticClassifyOperator implements Operator {
     private final List<String> labels, descriptions
     private final SemanticClassifier model
     private final double minProbability
-    private final int batch, maxCalls
+    private final ModelCalls<List<Double>> calls
     private final BufferAllocator allocator
     private final Map<String, Field> outFields
     private final Stats stats
@@ -39,11 +39,17 @@ class SemanticClassifyOperator implements Operator {
     private DeviceColumn confCol
     private DeviceBatch out
     private DeviceBatch boundTo
-    private long classified, cached, calls, unlabelled
+    private long classified, cached, unlabelled
 
     SemanticClassifyOperator(Operator child, String column, String output, String confidence, String question, List<String> labels,
                              List<String> descriptions, SemanticClassifier model, double minProbability, int batch, int maxCalls,
                              BufferAllocator allocator) {
+        this(child, column, output, confidence, question, labels, descriptions, model, minProbability, batch, maxCalls, 1, allocator)
+    }
+
+    SemanticClassifyOperator(Operator child, String column, String output, String confidence, String question, List<String> labels,
+                             List<String> descriptions, SemanticClassifier model, double minProbability, int batch, int maxCalls,
+                             int parallel, BufferAllocator allocator) {
         def f = child.outputFields[column]
         if (f == null) throw new IllegalArgumentException("semantic classification of $column: no such column, have ${child.outputFields.keySet()}")
         if (!(f.type instanceof ArrowType.Utf8)) throw new IllegalArgumentException("semantic classification of $column: a string column, not ${f.type}")
@@ -59,8 +65,7 @@ class SemanticClassifyOperator implements Operator {
         this.descriptions = descriptions
         this.model = model
         this.minProbability = minProbability
-        this.batch = batch
-        this.maxCalls = maxCalls
+        this.calls = new ModelCalls<List<Double>>(model.name, Math.min(parallel, Math.max(1, model.maxParallel)), batch, maxCalls)
         this.allocator = allocator
         outFields = new LinkedHashMap<>(child.outputFields)
         outFields[output] = new Field(output, new FieldType(true, ArrowType.Utf8.INSTANCE, null), null)
@@ -92,22 +97,14 @@ class SemanticClassifyOperator implements Operator {
             String t = texts.getObject(r).toString()
             if (!cache.containsKey(t) && asking.add(t)) ask << t
         }
-        for (int from = 0; from < ask.size(); from += batch) {
-            if (calls >= maxCalls) {
-                throw new SemanticBudgetExceeded("semantic classification '${question}': more than its budget of $maxCalls model call(s) " +
-                        "($classified text(s) classified so far, ${ask.size() - from} still to ask in this batch). Filter more first, or raise maxCalls.")
-            }
-            def chunk = ask.subList(from, Math.min(ask.size(), from + batch))
-            def answers = model.classify(question, labels, descriptions, chunk)
-            if (answers.size() != chunk.size()) throw new IllegalStateException("${model.name} answered ${answers.size()} of ${chunk.size()} texts")
-            calls++
-            chunk.eachWithIndex { String t, int i ->
-                def p = answers[i]
-                if (p != null && p.size() != labels.size()) throw new IllegalStateException("${model.name} gave ${p.size()} probabilities for ${labels.size()} labels")
-                cache[t] = p
-            }
-            classified += chunk.size()
-        }
+        calls.ask(ask, { List<String> chunk -> model.classify(question, labels, descriptions, chunk) } as java.util.function.Function<List<String>, List<List<Double>>>,
+                { String t, List<Double> p ->
+                    if (p != null && p.size() != labels.size()) throw new IllegalStateException("${model.name} gave ${p.size()} probabilities for ${labels.size()} labels")
+                    cache[t] = p
+                    classified++
+                } as java.util.function.BiConsumer<String, List<Double>>,
+                { int left -> new SemanticBudgetExceeded("semantic classification '${question}': more than its budget of ${calls.maxCalls} model call(s) " +
+                        "($classified text(s) classified so far, $left still to ask in this batch). Filter more first, or raise maxCalls.") } as java.util.function.IntFunction<RuntimeException>)
         labelVec.reset()
         long labelledHere = 0
         for (int r = 0; r < n; r++) {
@@ -133,7 +130,9 @@ class SemanticClassifyOperator implements Operator {
         out.rowCount = n
         stats.batches++
         stats.rowsOut += labelledHere
-        stats.detail = String.format('%,d classified in %,d call(s), %,d from the cache, %,d with no label; ', classified, calls, cached, unlabelled) +
+        stats.detail = String.format('%,d classified in %,d call(s)', classified, calls.calls) +
+                (calls.parallel > 1 ? String.format(', up to %d at once', calls.parallel) : '') +
+                String.format(', %,d from the cache, %,d with no label; ', cached, unlabelled) +
                 counts.collect { k, v -> "$k ${String.format('%,d', v)}" }.join(', ')
         stats.nanos += System.nanoTime() - start
         out
@@ -154,6 +153,7 @@ class SemanticClassifyOperator implements Operator {
     }
 
     void close() {
+        calls.close()
         if (out != null) { out.selection = null; out.close() }
         child.close()
     }

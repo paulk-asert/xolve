@@ -94,6 +94,9 @@ filters, on the CPU or the GPU. They aren't called per row over the network.
   GPU takes 4.8 s for the demo query.
 - **Classification.** The same models classify rows into a fixed list of labels, with a
   probability for each, and an answer outside the list is left empty rather than guessed.
+- **In SQL.** `AI_FILTER` and `AI_CLASSIFY` put the same judgments in a query, after its ordinary
+  conditions, so the model sees only the rows they keep. An agent can write them through the MCP
+  server too.
 - **Through the frameworks.** It sits behind Spring AI's `VectorStore` and LangChain4j's
   `EmbeddingStore`, giving the same results as their in-memory reference stores.
 

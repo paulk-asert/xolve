@@ -275,7 +275,11 @@ class Query {
      * rows they keep. Options: {@code column} (required), {@code model} (a {@link SemanticModel},
      * required), {@code threshold} (the probability of yes to keep a row, default 0.5), {@code batch}
      * (texts per model call, default 16), {@code maxCalls} (the model calls this query may make,
-     * default 100: past it the query stops with {@link org.apache.xolve.ai.SemanticBudgetExceeded}).
+     * default 100: past it the query stops with {@link org.apache.xolve.ai.SemanticBudgetExceeded}),
+     * {@code parallel} (batches asked at once, default 1: more only if the model is safe to call
+     * from several threads, and never more than its {@code maxParallel}, 4 for remote chat models
+     * and 1 for jitLLM), {@code probability} (a FLOAT
+     * column with each row's probability of yes, which later steps can read).
      * <pre>
      * Query.parquet('reviews').filter('stars <= 2').semanticFilter(column: 'text', model: judge,
      *         'Is this review about late delivery?')
@@ -288,7 +292,8 @@ class Query {
         steps << ([kind: 'semantic', question: question, column: options.column.toString(), model: options.model,
                    threshold: options.threshold == null ? 0.5d : ((Number) options.threshold).doubleValue(),
                    batch: options.batch == null ? 16 : ((Number) options.batch).intValue(),
-                   maxCalls: options.maxCalls == null ? 100 : ((Number) options.maxCalls).intValue()] as Map<String, Object>)
+                   maxCalls: options.maxCalls == null ? 100 : ((Number) options.maxCalls).intValue(),
+                   parallel: parallel(options), probability: options.probability?.toString()] as Map<String, Object>)
         this
     }
 
@@ -302,7 +307,8 @@ class Query {
      * all required; {@code confidence} (a FLOAT column with the label's probability, which later
      * steps can filter on), {@code minProbability} (below it the label is NULL, default 0),
      * {@code batch} (texts per model call, default 16), {@code maxCalls} (default 100: past it the
-     * query stops with {@link org.apache.xolve.ai.SemanticBudgetExceeded}).
+     * query stops with {@link org.apache.xolve.ai.SemanticBudgetExceeded}), {@code parallel} (as for
+     * {@link #semanticFilter}).
      * <pre>
      * Query.parquet('reviews').filter('stars <= 2')
      *      .semanticClassify(column: 'text', output: 'topic', labels: ['delivery', 'quality', 'price'],
@@ -325,8 +331,23 @@ class Query {
                    confidence: options.confidence?.toString(), labels: labels, descriptions: descriptions, model: options.model,
                    minProbability: options.minProbability == null ? 0d : ((Number) options.minProbability).doubleValue(),
                    batch: options.batch == null ? 16 : ((Number) options.batch).intValue(),
-                   maxCalls: options.maxCalls == null ? 100 : ((Number) options.maxCalls).intValue()] as Map<String, Object>)
+                   maxCalls: options.maxCalls == null ? 100 : ((Number) options.maxCalls).intValue(),
+                   parallel: parallel(options)] as Map<String, Object>)
         this
+    }
+
+    /** a semantic step's batches at once: as asked (default 1, opt-in), capped at the model's most */
+    private static int parallel(Map<String, Object> options) {
+        int most = Math.max(1, ((org.apache.xolve.ai.ParallelCalls) options.model).maxParallel)
+        if (options.parallel == null) return 1
+        int asked = ((Number) options.parallel).intValue()
+        if (asked < 1) throw new IllegalArgumentException("parallel: at least 1, not $asked")
+        Math.min(asked, most)
+    }
+
+    /** the column a semantic filter adds, if any */
+    private static List<String> semanticOutputs(Map<String, Object> step) {
+        step.probability == null ? [] as List<String> : [(String) step.probability]
     }
 
     /** the columns a classify step adds */
@@ -461,6 +482,10 @@ class Query {
                     plan << step
                     current?.addAll(classifyOutputs(step))
                     break
+                case 'semantic':
+                    plan << step
+                    current?.addAll(semanticOutputs(step))
+                    break
                 case 'custom':
                     plan << step
                     current = null
@@ -484,8 +509,8 @@ class Query {
                     plan[i] = b
                     plan[i + 1] = a
                     changed = true
-                } else if (a.kind == 'semantic' && b.kind == 'filter') {
-                    // the cheap filter first: the model only sees the rows it keeps
+                } else if (a.kind == 'semantic' && b.kind == 'filter' && !((Expr) b.expr).columns.any { it in semanticOutputs(a) }) {
+                    // the cheap filter first, unless it reads the probability: the model only sees the rows it keeps
                     plan[i] = b
                     plan[i + 1] = a
                     changed = true
@@ -605,8 +630,10 @@ class Query {
                     if (needed != null) { needed.removeAll(classifyOutputs(step)); needed << (String) step.column }
                     break
                 case 'topk':
-                case 'semantic':
                     needed?.add((String) step.column)
+                    break
+                case 'semantic':
+                    if (needed != null) { needed.removeAll(semanticOutputs(step)); needed << (String) step.column }
                     break
                 default:
                     needed = null
@@ -747,8 +774,10 @@ class Query {
                     if (needed != null) { needed.removeAll(joinColumns(step).keySet()); needed.addAll((List<String>) step.probeKeys) }
                     break
                 case 'topk':
-                case 'semantic':
                     needed?.add((String) step.column)
+                    break
+                case 'semantic':
+                    if (needed != null) { needed.removeAll(semanticOutputs(step)); needed << (String) step.column }
                     break
                 default:
                     return null
@@ -857,11 +886,12 @@ class Query {
                     op = attach(new SemanticClassifyOperator(op, (String) step.column, (String) step.output, (String) step.confidence,
                             (String) step.question, (List<String>) step.labels, (List<String>) step.descriptions,
                             (org.apache.xolve.ai.SemanticClassifier) step.model,
-                            (double) step.minProbability, (int) step.batch, (int) step.maxCalls, allocator))
+                            (double) step.minProbability, (int) step.batch, (int) step.maxCalls, (int) step.parallel, allocator))
                     break
                 case 'semantic':
                     op = attach(new SemanticFilterOperator(op, (String) step.column, (String) step.question,
-                            (org.apache.xolve.ai.SemanticModel) step.model, (double) step.threshold, (int) step.batch, (int) step.maxCalls, allocator))
+                            (org.apache.xolve.ai.SemanticModel) step.model, (double) step.threshold, (int) step.batch, (int) step.maxCalls,
+                            (int) step.parallel, (String) step.probability, allocator))
                     break
                 case 'topk':
                     op = attach(new TopKOperator(op, (String) step.column, (int) step.k, (boolean) step.descending, allocator))

@@ -84,4 +84,69 @@ class SemanticFilterTest {
         assertEquals(3, judge.calls.size())
         assertTrue(e.message.contains('budget of 3 model call(s)'), e.message)
     }
+
+    /** DeliveryJudge's answers, slowly, from several threads at once: records the most in flight */
+    static class SlowJudge extends DeliveryJudge {
+        final java.util.concurrent.atomic.AtomicInteger inFlight = new java.util.concurrent.atomic.AtomicInteger()
+        volatile int most
+        int getMaxParallel() { 8 }
+
+        synchronized void record(List<String> texts) { calls << new ArrayList<String>(texts) }
+
+        List<Double> judge(String question, List<String> texts) {
+            int now = inFlight.incrementAndGet()
+            synchronized (this) { most = Math.max(most, now) }
+            Thread.sleep(50)
+            record(texts)
+            inFlight.decrementAndGet()
+            texts.collect { String t -> t =~ /late|courier|delivery|arrived|transit/ ? 0.92d : t.contains('box') ? 0.55d : 0.08d }
+        }
+    }
+
+    @Test
+    void batchesGoInParallelAndGiveTheSameRows() {
+        def serial = reviewsQ().semanticFilter(column: 'text', model: new DeliveryJudge(), batch: 1, 'delivery?')
+                .filter('stars <= 2').execute(new CpuBackend())
+        def judge = new SlowJudge()
+        def r = reviewsQ().semanticFilter(column: 'text', model: judge, batch: 1, parallel: 4, 'delivery?')
+                .filter('stars <= 2').execute(new CpuBackend())
+        assertEquals(serial.rows*.id as Set, r.rows*.id as Set)
+        assertTrue(judge.most > 1 && judge.most <= 4, "at most 4 at once, more than 1: ${judge.most}")
+        assertTrue(r.profile.find { it.contains('judged') }.contains('up to 4 at once'), r.profile.join('\n'))
+    }
+
+    @Test
+    void parallelIsCappedAtTheModelsMost() {
+        def judge = new DeliveryJudge()          // a model that says nothing: one call at a time
+        def r = reviewsQ().semanticFilter(column: 'text', model: judge, batch: 1, parallel: 8, 'delivery?').execute(new CpuBackend())
+        assertFalse(r.profile.join('\n').contains('at once'), r.profile.join('\n'))
+    }
+
+    @Test
+    void theBudgetIsExactWithCallsInParallel() {
+        def judge = new SlowJudge()
+        def e = assertThrows(SemanticBudgetExceeded) {
+            reviewsQ().semanticFilter(column: 'text', model: judge, batch: 1, maxCalls: 5, parallel: 4, 'delivery?').execute(new CpuBackend())
+        }
+        assertEquals(5, judge.calls.size())
+        assertTrue(e.message.contains('budget of 5 model call(s)'), e.message)
+    }
+
+    @Test
+    void aProbabilityColumnCanBeReadAfterTheFilter() {
+        def r = reviewsQ().semanticFilter(column: 'text', model: new DeliveryJudge(), probability: 'p', 'delivery?')
+                .filter('stars <= 2')
+                .filter('p >= 0.9')                   // reads the probability: stays after the model
+                .execute(new CpuBackend())
+        def want = reviews.findAll { (int) it.stars <= 2 && it.text != null && it.text =~ /late|courier|delivery|arrived|transit/ }*.id
+        assertEquals(want as Set, r.rows*.id as Set)
+        assertTrue(r.rows.every { Math.abs(((Number) it.p).doubleValue() - 0.92d) < 1e-6 })
+        def plan = r.profile.join('\n')
+        assertTrue(plan.indexOf('SemanticFilter') < plan.indexOf('FilterProject[filter (stars <= 2)'), plan)
+        // and the maybes keep their probability
+        def boxes = reviewsQ().semanticFilter(column: 'text', model: new DeliveryJudge(), probability: 'p', 'delivery?')
+                .filter('p < 0.9').execute(new CpuBackend())
+        assertTrue(boxes.rows.every { it.text.contains('box') && Math.abs(((Number) it.p).doubleValue() - 0.55d) < 1e-6 })
+        assertFalse(boxes.rows.isEmpty())
+    }
 }

@@ -22,7 +22,9 @@ import org.apache.calcite.rel.core.TableScan
 import org.apache.calcite.rel.core.Values
 import org.apache.calcite.rel.rules.CoreRules
 import org.apache.calcite.rel.type.RelDataType
+import org.apache.calcite.rex.RexCall
 import org.apache.calcite.rex.RexLiteral
+import org.apache.calcite.rex.RexUtil
 import org.apache.calcite.schema.SchemaPlus
 import org.apache.calcite.sql.SqlKind
 import org.apache.calcite.sql.parser.SqlParser
@@ -53,6 +55,8 @@ import java.util.function.Consumer
  *   probes (the preserved side of an outer join), the other is planned as a query of its own and
  *   built into a table kernels probe; filters and column trimming are pushed into both sides first</li>
  * </ul>
+ * A model's judgment comes in through {@code AI_FILTER} and {@code AI_CLASSIFY} ({@link AiFunctions}):
+ * Xolve's semantic steps, after the cheap filters, with the models registered by {@link #model}.
  * Anything else (other joins, strings in expressions, integer arithmetic...) is refused
  * with the reason; there is no other engine underneath to fall back to.
  * <pre>
@@ -72,6 +76,105 @@ class XolveSql {
     XolveSql memory(Object budget) { memoryBudget = org.apache.xolve.memory.MemoryBudget.parse(budget); this }
 
     XolveSql table(String name, Path path) { table(name, new ParquetTable(path)) }
+
+    /** the models AI_FILTER and AI_CLASSIFY may name, in the order registered: the first is the default */
+    final Map<String, Object> models = new LinkedHashMap<>()
+    private final Map<String, Object> aiOptions = [:]
+
+    /**
+     * A model for AI_FILTER (a {@link org.apache.xolve.ai.SemanticModel}) and AI_CLASSIFY (a
+     * {@link org.apache.xolve.ai.SemanticClassifier}), or both, as a chat model's {@code ChatJudge} is.
+     */
+    XolveSql model(String name, Object model) {
+        if (!(model instanceof org.apache.xolve.ai.SemanticModel || model instanceof org.apache.xolve.ai.SemanticClassifier)) {
+            throw new IllegalArgumentException("model $name: a SemanticModel or a SemanticClassifier, not ${model?.getClass()?.name}")
+        }
+        models[name] = model
+        this
+    }
+
+    static final Set<String> AI_OPTIONS = ['threshold', 'minProbability', 'batch', 'maxCalls', 'parallel'] as Set
+
+    /**
+     * Options for every AI function's step: {@code threshold} (AI_FILTER's probability of yes, default
+     * 0.5), {@code minProbability} (AI_CLASSIFY's, default 0), {@code batch}, {@code maxCalls} and
+     * {@code parallel}, as for {@code Query.semanticFilter}. The budget is each function's own.
+     */
+    XolveSql ai(Map<String, Object> options) {
+        def unknown = options.keySet() - AI_OPTIONS
+        if (unknown) throw new IllegalArgumentException("ai: no option ${unknown}; there are ${AI_OPTIONS}")
+        aiOptions.putAll(options)
+        this
+    }
+
+    /** the model a call names (its operand i, if given), else the default, as the kind it needs */
+    private <T> T model(RexCall c, int i, Class<T> kind) {
+        String fn = c.operator.name
+        String name = c.operands.size() > i ? AiFunctions.literalOperand(c, i, 'model name') : null
+        if (models.isEmpty()) throw new RexToXolve.Refused("$fn: no model; register one with XolveSql.model(name, model)")
+        Object m = name == null ? models.values().first()
+                : models.containsKey(name) ? models[name] : models.find { k, v -> k.equalsIgnoreCase(name) }?.value
+        if (m == null) throw new RexToXolve.Refused("$fn: no model '$name'; there are ${models.keySet()}")
+        if (!kind.isInstance(m)) throw new RexToXolve.Refused("$fn: model '${name ?: models.keySet().first()}' is not a ${kind.simpleName}")
+        kind.cast(m)
+    }
+
+    private static String modelName(Object m) {
+        m instanceof org.apache.xolve.ai.SemanticModel ? ((org.apache.xolve.ai.SemanticModel) m).name : ((org.apache.xolve.ai.SemanticClassifier) m).name
+    }
+
+    /** an AI_FILTER conjunct as a semantic filter step */
+    private void aiFilter(RexCall c, Frame frame, Plan plan) {
+        String column = frame.fields[AiFunctions.textField(c)]
+        String question = AiFunctions.literalOperand(c, 1, 'question')
+        def m = model(c, 2, org.apache.xolve.ai.SemanticModel)
+        Map<String, Object> options = new LinkedHashMap<>(aiOptions)
+        options.remove('minProbability')
+        options.column = column
+        options.model = m
+        plan.query.semanticFilter(options, question)
+        plan.describe << "AI_FILTER on $column by ${m.name}: '$question'".toString()
+    }
+
+    /**
+     * Each distinct AI_CLASSIFY call in the nodes as a classify step, its label a new column (its
+     * name appended to {@code names}); the nodes with each call replaced by a reference to it.
+     */
+    private List<org.apache.calcite.rex.RexNode> aiClassify(List<org.apache.calcite.rex.RexNode> nodes, List<String> names, Plan plan,
+                                                             org.apache.calcite.rex.RexBuilder rb) {
+        Map<String, Integer> seen = [:]
+        def shuttle = new org.apache.calcite.rex.RexShuttle() {
+            @Override
+            org.apache.calcite.rex.RexNode visitCall(RexCall call) {
+                if (!AiFunctions.isClassify(call)) return super.visitCall(call)
+                String key = call.toString()
+                Integer index = seen[key]
+                if (index == null) {
+                    String column = names[AiFunctions.textField(call)]
+                    List<String> labels = AiFunctions.labels(call)
+                    String question = call.operands.size() > 2 ? AiFunctions.literalOperand(call, 2, 'question')
+                            : 'Which of the labels fits this text best?'
+                    def m = model(call, 3, org.apache.xolve.ai.SemanticClassifier)
+                    String output = fresh('ai')
+                    Map<String, Object> options = new LinkedHashMap<>(aiOptions)
+                    options.remove('threshold')
+                    options.putAll([column: column, output: output, labels: labels, model: m])
+                    plan.query.semanticClassify(options, question)
+                    plan.describe << "AI_CLASSIFY $column into $labels by ${m.name}: '$question' AS $output".toString()
+                    names << output
+                    index = names.size() - 1
+                    seen[key] = index
+                }
+                rb.makeInputRef(call.type, index)
+            }
+        }
+        nodes.collect { it.accept(shuttle) }
+    }
+
+    private static void aiWhere(Frame frame, Plan plan, String fn) {
+        if (frame.host) throw new RexToXolve.Refused("$fn after a GROUP BY: the model would judge the groups' rows")
+        if (plan.buildSide) throw new RexToXolve.Refused("$fn on a join's build side")
+    }
 
     /** a table someone else plans (a table format: Iceberg's snapshots, partitions and statistics) */
     /** files of any format as a table: a ParquetTable, xolve-orc's OrcTable... */
@@ -129,7 +232,9 @@ class XolveSql {
                         org.apache.calcite.sql.fun.SqlStdOperatorTable.instance(),
                         org.apache.calcite.sql.util.SqlOperatorTables.of(org.apache.calcite.sql.fun.SqlLibraryOperators.TANH),
                         // the ST_ functions (OGC names, as Sedona's): Xolve runs a point against a constant geometry
-                        org.apache.calcite.sql.util.SqlOperatorTables.spatialInstance()))
+                        org.apache.calcite.sql.util.SqlOperatorTables.spatialInstance(),
+                        // AI_FILTER and AI_CLASSIFY: a model's judgment, as Xolve's semantic steps
+                        AiFunctions.TABLE))
                 .build()
         def planner = Frameworks.getPlanner(config)
         RelNode rel
@@ -259,6 +364,27 @@ class XolveSql {
 
     private String fresh(String prefix) { "${prefix}${names++}".toString() }
 
+    /** a filter's conditions without AI functions: in the query (pruning files first, straight over a table), or on the host after a GROUP BY */
+    private void cheapFilter(Filter f, org.apache.calcite.rex.RexNode cond, Frame frame, Plan plan) {
+        def rex = new RexToXolve(frame.fields, f.cluster.rexBuilder)
+        Expr condition = rex.predicate(cond)
+        if (f.input instanceof TableScan && plan.table != null) {
+            // straight over the table: let it prune files (partitions, column statistics)
+            def files = plan.table.filesFor(condition)
+            // nothing can match: one file still gives the scan its schema, and the filter rejects its rows
+            if (files.isEmpty()) files = plan.table.files.take(1)
+            plan.query = Query.files(plan.table.format, files as Object[])
+            plan.describe[plan.describe.size() - 1] = "scan ${plan.table.path} (${plan.table.describePruning(condition)})".toString()
+        }
+        if (!frame.host || plan.buildSide) {
+            plan.query.filter(condition)
+            plan.describe << "filter $condition".toString()
+        } else {
+            plan.host << ([text: "host filter $condition".toString(), condition: condition] as FilterStep)
+            plan.describe << "host: filter $condition".toString()
+        }
+    }
+
     private Frame translate(RelNode rel, Plan plan) {
         switch (rel) {
             case TableScan:
@@ -272,31 +398,40 @@ class XolveSql {
             case Filter:
                 def f = (Filter) rel
                 def frame = translate(f.input, plan)
-                def rex = new RexToXolve(frame.fields, rel.cluster.rexBuilder)
-                Expr condition = rex.predicate(f.condition)
-                if (f.input instanceof TableScan && plan.table != null) {
-                    // straight over the table: let it prune files (partitions, column statistics)
-                    def files = plan.table.filesFor(condition)
-                    // nothing can match: one file still gives the scan its schema, and the filter rejects its rows
-                    if (files.isEmpty()) files = plan.table.files.take(1)
-                    plan.query = Query.files(plan.table.format, files as Object[])
-                    plan.describe[plan.describe.size() - 1] = "scan ${plan.table.path} (${plan.table.describePruning(condition)})".toString()
-                }
-                if (!frame.host || plan.buildSide) {
-                    plan.query.filter(condition)
-                    plan.describe << "filter $condition".toString()
-                } else {
-                    plan.host << ([text: "host filter $condition".toString(), condition: condition] as FilterStep)
-                    plan.describe << "host: filter $condition".toString()
+                def rb = rel.cluster.rexBuilder
+                // the cheap conditions first, then AI_FILTER's, then those reading an AI_CLASSIFY label
+                def conjuncts = RelOptUtil.conjunctions(f.condition)
+                def aiFilters = conjuncts.findAll { AiFunctions.isFilter(it) }
+                def classifying = conjuncts.findAll { !AiFunctions.isFilter(it) && AiFunctions.contains(it, AiFunctions.AI_CLASSIFY) }
+                if (aiFilters) aiWhere(frame, plan, 'AI_FILTER')
+                if (classifying) aiWhere(frame, plan, 'AI_CLASSIFY')
+                def cheap = conjuncts.findAll { !(it in aiFilters) && !(it in classifying) }
+                if (cheap) cheapFilter(f, RexUtil.composeConjunction(rb, cheap), frame, plan)
+                aiFilters.each { aiFilter((RexCall) it, frame, plan) }
+                if (classifying) {
+                    List<String> names = new ArrayList<>(frame.fields)
+                    def rewritten = aiClassify(classifying, names, plan, rb)
+                    Expr labelled = new RexToXolve(names, rb).predicate(RexUtil.composeConjunction(rb, rewritten))
+                    plan.query.filter(labelled)
+                    plan.describe << "filter $labelled".toString()
                 }
                 return frame
             case Project:
                 def p = (Project) rel
                 def frame = translate(p.input, plan)
-                def rex = new RexToXolve(frame.fields, rel.cluster.rexBuilder)
+                List<String> names = frame.fields
+                List<org.apache.calcite.rex.RexNode> projects = p.projects
+                if (projects.any { AiFunctions.contains(it, AiFunctions.AI_CLASSIFY) }) {
+                    aiWhere(frame, plan, 'AI_CLASSIFY')
+                    names = new ArrayList<>(frame.fields)
+                    projects = aiClassify(projects, names, plan, rel.cluster.rexBuilder)
+                }
+                def rex = new RexToXolve(names, rel.cluster.rexBuilder)
                 List<String> fields = []
                 LinkedHashMap<String, Expr> outputs = [:]
-                p.projects.each { node ->
+                projects.each { node ->
+                    // straight over the table: let it prune files (partitions, column statistics)
+
                     def t = rex.translate(node)
                     if (t.expr instanceof Col) {
                         // a column passes through under its own name (strings can only pass through)

@@ -5,6 +5,7 @@ import org.apache.arrow.memory.BufferAllocator
 import org.apache.arrow.vector.FieldVector
 import org.apache.arrow.vector.types.pojo.ArrowType
 import org.apache.arrow.vector.types.pojo.Field
+import org.apache.xolve.memory.DeviceColumn
 import org.apache.arrow.vector.util.Text
 import org.apache.xolve.ai.SemanticBudgetExceeded
 import org.apache.xolve.ai.SemanticModel
@@ -15,25 +16,35 @@ import org.apache.xolve.memory.DeviceBatch
  * {@link SemanticModel} for each selected row, kept if the probability of yes is at least the
  * threshold. The planner puts the cheap filters before it, so the model sees only what they keep.
  * Texts go to the model in batches; a text seen before (in this query) is answered from the cache;
- * a NULL text is not asked about and not kept. The budget caps the model calls: past it the query
- * stops with {@link SemanticBudgetExceeded}, before the call.
+ * a NULL text is not asked about and not kept. Up to {@code parallel} batches are asked at once (no
+ * more than the model's {@code maxParallel}). The budget caps the model calls: past it the query
+ * stops with {@link SemanticBudgetExceeded}, before the call. With a probability column, each
+ * selected row's probability of yes is added too (a FLOAT, NULL where the model gave no answer or
+ * the text is NULL), for later steps to filter, sort or aggregate on.
  */
 @CompileStatic
 class SemanticFilterOperator implements Operator {
     private final Operator child
-    private final String column, question
+    private final String column, question, probability
     private final SemanticModel model
     private final double threshold
-    private final int batch, maxCalls
+    private final ModelCalls<Double> calls
     private final BufferAllocator allocator
+    private final Map<String, Field> outFields
     private final Stats stats
     private final Map<String, Double> cache = new HashMap<>()
+    private DeviceColumn probCol
     private DeviceBatch out
     private DeviceBatch boundTo
-    private long judged, cached, calls, kept
+    private long judged, cached, kept
 
     SemanticFilterOperator(Operator child, String column, String question, SemanticModel model, double threshold,
                            int batch, int maxCalls, BufferAllocator allocator) {
+        this(child, column, question, model, threshold, batch, maxCalls, 1, null, allocator)
+    }
+
+    SemanticFilterOperator(Operator child, String column, String question, SemanticModel model, double threshold,
+                           int batch, int maxCalls, int parallel, String probability, BufferAllocator allocator) {
         def f = child.outputFields[column]
         if (f == null) throw new IllegalArgumentException("semantic filter on $column: no such column, have ${child.outputFields.keySet()}")
         if (!(f.type instanceof ArrowType.Utf8)) throw new IllegalArgumentException("semantic filter on $column: a string column, not ${f.type}")
@@ -42,14 +53,19 @@ class SemanticFilterOperator implements Operator {
         this.question = question
         this.model = model
         this.threshold = threshold
-        this.batch = batch
-        this.maxCalls = maxCalls
+        this.probability = probability
+        this.calls = new ModelCalls<Double>(model.name, Math.min(parallel, Math.max(1, model.maxParallel)), batch, maxCalls)
         this.allocator = allocator
+        outFields = new LinkedHashMap<>(child.outputFields)
+        if (probability != null) {
+            if (outFields.containsKey(probability)) throw new IllegalArgumentException("semantic filter: there is already a column $probability")
+            outFields[probability] = DeviceColumn.float4(probability)    // a device column: kernels after the step can read it
+        }
         String q = question.length() > 40 ? question.take(37) + '...' : question
-        stats = new Stats("SemanticFilter[${model.name}: '$q' on $column >= $threshold]")
+        stats = new Stats("SemanticFilter[${model.name}: '$q' on $column >= $threshold${probability ? ", $probability" : ''}]")
     }
 
-    Map<String, Field> getOutputFields() { child.outputFields }
+    Map<String, Field> getOutputFields() { outFields }
 
     Stats getStats() { stats }
 
@@ -70,38 +86,35 @@ class SemanticFilterOperator implements Operator {
             String t = text(texts, r)
             if (!cache.containsKey(t) && asking.add(t)) ask << t
         }
-        for (int from = 0; from < ask.size(); from += batch) {
-            if (calls >= maxCalls) {
-                throw new SemanticBudgetExceeded("semantic filter '${question}': more than its budget of $maxCalls model call(s) " +
-                        "($judged text(s) judged so far, ${ask.size() - from} still to ask in this batch). Filter more first, or raise maxCalls.")
-            }
-            def chunk = ask.subList(from, Math.min(ask.size(), from + batch))
-            def answers = model.judge(question, chunk)
-            if (answers.size() != chunk.size()) throw new IllegalStateException("${model.name} answered ${answers.size()} of ${chunk.size()} texts")
-            calls++
-            chunk.eachWithIndex { String t, int i -> cache[t] = answers[i] }
-            judged += chunk.size()
-        }
+        calls.ask(ask, { List<String> chunk -> model.judge(question, chunk) } as java.util.function.Function<List<String>, List<Double>>,
+                { String t, Double p -> cache[t] = p; judged++ } as java.util.function.BiConsumer<String, Double>,
+                { int left -> new SemanticBudgetExceeded("semantic filter '${question}': more than its budget of ${calls.maxCalls} model call(s) " +
+                        "($judged text(s) judged so far, $left still to ask in this batch). Filter more first, or raise maxCalls.") } as java.util.function.IntFunction<RuntimeException>)
         // keep the rows answered yes: a selection of our own over the input's columns
         def sel = out.selection
         for (int b = 0; b < (n + 7) >> 3; b++) sel.buf.setByte(org.apache.xolve.memory.DeviceColumn.HEADER + b, 0)
         long keptHere = 0
         for (int r = 0; r < n; r++) {
+            probCol?.setNull(r)
             if (!in.isSelected(r) || texts.isNull(r)) continue
             String t = text(texts, r)
             if (!asking.contains(t)) cached++
             Double p = cache[t]
+            if (p != null) probCol?.setFloat(r, p.floatValue())
             if (p != null && p >= threshold) {
                 long off = org.apache.xolve.memory.DeviceColumn.HEADER + (r >> 3)
                 sel.buf.setByte(off, sel.buf.getByte(off) | (1 << (r & 7)))
                 keptHere++
             }
         }
+        probCol?.setValueCount(n)
         out.rowCount = n
         kept += keptHere
         stats.batches++
         stats.rowsOut += keptHere
-        stats.detail = String.format('%,d judged in %,d call(s), %,d from the cache, %,d kept', judged, calls, cached, kept)
+        stats.detail = String.format('%,d judged in %,d call(s)', judged, calls.calls) +
+                (calls.parallel > 1 ? String.format(', up to %d at once', calls.parallel) : '') +
+                String.format(', %,d from the cache, %,d kept', cached, kept)
         stats.nanos += System.nanoTime() - start
         out
     }
@@ -116,10 +129,15 @@ class SemanticFilterOperator implements Operator {
         out = new DeviceBatch(in.capacity)
         in.columnNames.each { String c -> in.device(c) ? out.addDevice(in.device(c), false) : out.addVector(in.vector(c), false) }
         out.selection = new DeviceBatch.Bitmap(allocator, Math.max(8, (in.capacity + 7) & ~7))
+        if (probability != null) {
+            probCol = new DeviceColumn(allocator, outFields[probability], in.capacity)
+            out.addDevice(probCol)
+        }
         boundTo = in
     }
 
     void close() {
+        calls.close()
         out?.close()
         child.close()
     }

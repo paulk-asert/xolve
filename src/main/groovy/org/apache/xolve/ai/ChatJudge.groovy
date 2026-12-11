@@ -11,12 +11,16 @@ import java.util.function.Function
  * in one prompt, numbered, the answer asked for as a JSON array (of true and false, or of labels); if
  * the reply doesn't parse to one valid answer per text, each text is asked about on its own. Chat
  * models give no probability: yes is 1 and no 0, a label it picks 1, and anything else no answer
- * (the row is not kept, or its label is NULL).
+ * (the row is not kept, or its label is NULL). With a semantic step's {@code parallel} option, up to
+ * {@link #maxParallel} batches may be asked at once, so {@code ask} must then be safe to call from
+ * several threads, as Spring AI's and LangChain4j's chat models are.
  */
 @CompileStatic
 class ChatJudge implements SemanticModel, SemanticClassifier {
     final String name
     private final Function<String, String> ask
+    /** how many prompts may be in flight at once: 4 unless set */
+    int maxParallel = 4
 
     ChatJudge(String name, Function<String, String> ask) {
         this.name = name
@@ -24,6 +28,8 @@ class ChatJudge implements SemanticModel, SemanticClassifier {
     }
 
     String getName() { name }
+
+    int getMaxParallel() { maxParallel }
 
     List<Double> judge(String question, List<String> texts) {
         String prompt = """Answer the same yes/no question about each of the numbered texts below.

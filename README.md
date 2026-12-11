@@ -48,7 +48,9 @@ expressions and lands in the one fused kernel; one it can't goes back to its eng
     ([§5o](DESIGN.md#5o-built-analytics-and-ai-in-one-query-fraud-scoring)); vector search as a Spring AI `VectorStore` and a
     LangChain4j `EmbeddingStore` ([§5z](DESIGN.md#5z-built-vector-search-and-xolve-as-a-spring-ai-vectorstore-xolve-spring-ai));
     semantic filters and classification judged in-process by jitLLM, where Qwen3 8B labelled 12 of
-    12 test reviews in 5.5 s ([§5za](DESIGN.md#5za-built-semantic-filters-a-models-yesno-per-row));
+    12 test reviews in 5.5 s ([§5za](DESIGN.md#5za-built-semantic-filters-a-models-yesno-per-row)),
+    and the same in SQL as `AI_FILTER` and `AI_CLASSIFY`, after the cheap conditions
+    ([§5zr](DESIGN.md#5zr-built-ai_filter-and-ai_classify-in-sql-with-parallel-model-calls));
   - **feeding the systems that serve AI:** scores handed to Pinot ([§5zf](DESIGN.md#5zf-built-apache-pinot-as-the-serving-layer-xolve-pinot)),
     fresh data from Kafka and Fluss, and embeddings computed where Xolve scans (`Query.embed`) and loaded
     into Doris's vector index, where a local agent searches them and asks Xolve for exact numbers
@@ -164,7 +166,7 @@ are in its header comment).
 | `xolve-gluten/` | Xolve as an Apache Gluten 1.8 backend (Spark 4.2): a plain Gluten `Backend`, no Substrait or JNI; Gluten's release downloaded and verified by the build, see DESIGN.md §5k |
 | `xolve-flight/` | Xolve as an Arrow Flight service (SQL in, Arrow out); a Python client, an Apache Hamilton dataflow and a pyarrow check in `python/`, see DESIGN.md §5j |
 | `xolve-beam/` | Xolve under Apache Beam: `XolveRead` (whole query per file, partial aggregates merged by Beam) and Beam SQL tables with filter push-down, see DESIGN.md §5i |
-| `xolve-sql/` | SQL for Xolve: Apache Calcite parses and plans, Xolve runs the plan (checked against Calcite's own execution), see DESIGN.md §5h |
+| `xolve-sql/` | SQL for Xolve: Apache Calcite parses and plans, Xolve runs the plan (checked against Calcite's own execution), and `AI_FILTER` and `AI_CLASSIFY` as semantic steps, see DESIGN.md §5h, §5zr |
 | `xolve-wayang/` | Xolve as an Apache Wayang platform: Wayang places operators by cost, Xolve fuses its stages, see DESIGN.md §5g |
 | `xolve-spring-ai/` | Xolve as a Spring AI `VectorStore` (filtered similarity search over Parquet in one kernel, CPU or GPU) and Spring AI chat models behind semantic filters, see DESIGN.md §5z, §5za |
 | `xolve-langchain4j/` | Xolve as a LangChain4j `EmbeddingStore`, and LangChain4j's chat and decision models behind semantic filters, see DESIGN.md §5z, §5za |

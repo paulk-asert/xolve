@@ -55,6 +55,20 @@ class XolveMcpServer {
         Use explain to see the plan Xolve would run. Results are limited (see the limit argument):
         aggregate in SQL rather than fetching rows.'''.stripIndent()
 
+    /**
+     * The instructions, and if models are registered ({@code server.sql.model(name, model)}, before
+     * {@link #serve}), how to ask them for a judgment in SQL.
+     */
+    String instructions() {
+        if (sql.models.isEmpty()) return INSTRUCTIONS
+        INSTRUCTIONS + '\n' + '''\
+            For a judgment a column's values can't give, ask a model in SQL (models: %s; the first is the default):
+            AI_FILTER(text_column, 'yes/no question' [, 'model']) in WHERE, ANDed with the other conditions, keeps
+            the rows the model says yes to; AI_CLASSIFY(text_column, ARRAY['label', ...] [, 'question' [, 'model']])
+            gives one of the labels, or NULL. Each model call is slow: filter with ordinary conditions as well, so
+            the model sees few rows; a query that would make too many calls is refused.'''.stripIndent().formatted(sql.models.keySet().join(', '))
+    }
+
     private static final ToolAnnotations READ_ONLY = ToolAnnotations.builder()
             .readOnlyHint(true).idempotentHint(true).destructiveHint(false).openWorldHint(false).build()
 
@@ -155,7 +169,7 @@ class XolveMcpServer {
         def transport = new StdioServerTransportProvider(McpJsonDefaults.mapper, input, out)
         McpServer.sync(transport)
                 .serverInfo('xolve', '0.1')
-                .instructions(INSTRUCTIONS)
+                .instructions(instructions())
                 .capabilities(McpSchema.ServerCapabilities.builder().tools(false).build())
                 .tools(tools())
                 .build()

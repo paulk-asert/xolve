@@ -158,7 +158,7 @@ y += 56
 # ---- models run inside Xolve's step: analytics and AI in one query (DESIGN.md 5o, 5c)
 svg.append(band(y, 46, 'MODELS IN THE QUERY', [('NEURAL NET in the fused kernel: fraud scoring, same model in every engine', False),
                                                 ('JITNN: k-means on the GPU', False),
-                                                ('VECTOR SEARCH · JITLLM JUDGE', False),
+                                                ('VECTOR SEARCH · AI_FILTER · JITLLM JUDGE', False),
                                                 ('JITLLM: EMBEDDINGS · Query.embed', False)],
                 '#fdf4ff', '#a21caf', '#701a75'))
 y += 58

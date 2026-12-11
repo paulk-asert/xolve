@@ -9,7 +9,7 @@ import groovy.transform.CompileStatic
  * and xolve-langchain4j), or a local one; the core depends on none of them.
  */
 @CompileStatic
-interface SemanticModel {
+interface SemanticModel extends ParallelCalls {
     String getName()
 
     /** one probability of "yes" (0 to 1) per text, in order; null where the model gave no answer */

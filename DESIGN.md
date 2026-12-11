@@ -2112,9 +2112,9 @@ Ollama's `tinyllama` doesn't load: jitLLM's Llama tokenizer expects Llama 3's 12
 TinyLlama has Llama 2's 32K.
 
 **Not done:**
-* a probability column as well as the filter;
-* model calls in parallel (for the remote adapters);
-* SQL's `AI_FILTER`-style function in Calcite and the Spark rule;
+* ~~a probability column as well as the filter~~, ~~model calls in parallel (for the remote
+  adapters)~~ and ~~SQL's `AI_FILTER`-style function in Calcite~~: built in §5zr;
+* the same functions through the Spark rule;
 * jitLLM's batched decode for the judge's branches.
 
 **Classification: a label per row** (`semanticClassify`). The same step's other half: instead of
@@ -3048,7 +3048,9 @@ stdio client, and checks:
 **Next.**
 * the Streamable HTTP transport, bound to localhost, for agents that don't launch processes;
 * Apache Ossie metrics as tools or resources, once Ossie has a release (roadmap item 24);
-* LLM functions in SQL (roadmap item 22), so an agent can ask for a judgment as part of a query.
+* ~~LLM functions in SQL (roadmap item 22), so an agent can ask for a judgment as part of a query~~:
+  `AI_FILTER` and `AI_CLASSIFY` (§5zr). With models registered on the server's `XolveSql`, its
+  instructions tell the agent how to use them.
 
 ## 5zo. Built: an agent loop beside Apache Doris (`xolve-agent`)
 
@@ -3251,6 +3253,107 @@ The cache then held 146 MB for 24 chunks (12M decoded values served 60M times).
 * sharing the cache between processes;
 * the cache's own memory in the per-query budget (§5x): it has its own budget, on the heap.
 
+## 5zr. Built: `AI_FILTER` and `AI_CLASSIFY` in SQL, with parallel model calls
+
+The semantic steps of §5za were reachable only from the `Query` API. Now SQL can reach them too, and
+so can an agent through the MCP server's `query` tool (§5zn).
+
+```sql
+SELECT id, stars, text FROM reviews
+WHERE stars <= 3 AND AI_FILTER(text, 'Is this review complaining about delivery or shipping?')
+
+SELECT AI_CLASSIFY(text, ARRAY['delivery', 'taste', 'price', 'quality'], 'What is this review mainly about?') AS topic,
+       COUNT(*) AS n
+FROM reviews GROUP BY AI_CLASSIFY(text, ARRAY['delivery', 'taste', 'price', 'quality'], 'What is this review mainly about?')
+```
+
+**The functions** (`AiFunctions`, in Calcite's operator table beside the standard and spatial ones):
+* **`AI_FILTER(text, question [, model])`** is BOOLEAN: true if the model answers yes. It becomes a
+  semantic filter step.
+* **`AI_CLASSIFY(text, ARRAY['label', ...] [, question [, model]])`** is VARCHAR: one of the labels,
+  or NULL. It becomes a classify step, and its label a new column, which the rest of the query reads
+  like any string column. It works in SELECT, in WHERE (`AI_CLASSIFY(...) = 'taste'`, a string
+  predicate on the label) and in GROUP BY.
+* **What they take:** the text is a string column; the question, labels and model name are literals,
+  so batching and the per-query cache work as in §5za.
+
+**Models and options:**
+* **Models** are registered on the `XolveSql` session: `sql.model('qwen', new SpringAiSemanticModel(chat))`.
+  The first is the default; a call can name another. A `ChatJudge` is both kinds (yes/no and labels).
+* **Options for every step:** `sql.ai(threshold: 0.6, batch: 8, maxCalls: 50, parallel: 4)`, as
+  for `Query.semanticFilter`.
+
+**The cheap conditions decide what the model sees.**
+* **Splitting WHERE.** `XolveSql` splits the WHERE clause into its AND terms. The terms with no AI
+  function become the fused filter, and prune files as before. Each `AI_FILTER` term becomes a
+  semantic step after them. Terms that read an `AI_CLASSIFY` label become a filter after the
+  classify step.
+* **Refused shapes.** `AI_FILTER` under OR or NOT, or in SELECT, is refused with the reason: there
+  the cheap conditions can't limit what the model is asked, and it isn't clear what a "couldn't
+  judge" answer should mean. Also refused, with the reason:
+  * either function after a GROUP BY, or on a join's build side;
+  * a text that isn't a column;
+  * an unknown model, or one of the wrong kind;
+  * fewer than two distinct labels.
+* **Nondeterministic** to Calcite, so it never tries to fold a call over constants (it couldn't run
+  one).
+
+**A probability column for the filter.** `semanticFilter(..., probability: 'p')` adds each row's
+probability of yes as a FLOAT column, as classification's `confidence:` does. The planner keeps a
+filter that reads it after the model, and moves the others ahead as before.
+
+**Parallel calls.**
+* **The `parallel` option** sends several batches at once (`ModelCalls`, on virtual threads). It
+  defaults to 1: calling a model from several threads is opt-in, since a `ChatModel` of the user's
+  own may not be thread-safe (the first version defaulted to the model's limit, and a test's
+  scripted chat model, recording prompts in a plain list, lost one).
+* **The model's limit:** `ParallelCalls.maxParallel` says how many calls a model takes at once.
+  `ChatJudge` (so Spring AI's and LangChain4j's chat models) and LangChain4j's decision model take 4;
+  `JitLlmJudge` takes 1, since one in-process GPU is fed better by one batched session.
+* **The budget stays exact.** A round of calls starts only as many as the budget has left, and the
+  query stops before the call that would exceed it, as before.
+* **Answers keep their order,** whatever order the calls finish in.
+* **A failed call** fails the step, after the round's other calls have finished.
+
+**Run** (`gradle :xolve-spring-ai:sqlAiDemo -Pargs="model=qwen3:8b parallel=4"`: Spring AI's Ollama
+`ChatModel`, local, batches of 3, on this laptop; without `parallel=4`, one call at a time):
+
+| query | one call at a time | up to 4 at once |
+|---|---|---|
+| `AI_FILTER`, 10 reviews after `stars <= 3`, 4 calls | 28.9 s | 24.0 s |
+| `AI_CLASSIFY` in a GROUP BY, 12 reviews, 4 calls | 89.5 s | 86.7 s |
+
+What the run shows:
+* **The answers** were the same both ways. The filter agreed with the hand labels on all 10 reviews
+  the star filter kept, as the `Query` API's demo does.
+* **The GROUP BY** asked the model once per review, not twice: Calcite plans one projection for the
+  label that both SELECT and GROUP BY use.
+* **Parallel calls barely help a local model.** A local Ollama serving one model on one GPU mostly
+  handles requests one after another. They are for remote services, where each request waits on
+  the network and the provider's queue.
+
+**Tested.**
+* **`AiFunctionsTest`** (xolve-sql) checks each query's rows against the same keyword models
+  applied by hand. It covers:
+  * that the model is asked only about the texts the cheap conditions keep, each once;
+  * the profile's order;
+  * `AI_CLASSIFY` in SELECT, GROUP BY and WHERE;
+  * a named model;
+  * options reaching the steps, the budget included;
+  * every refusal and its reason.
+* **`SemanticFilterTest`** covers:
+  * parallel calls giving the same rows, with at most `parallel` in flight;
+  * the cap at the model's `maxParallel`;
+  * an exact budget with calls in flight;
+  * the probability column, and a filter on it staying after the model.
+
+**Not yet:**
+* the Spark rule;
+* one budget shared by every AI function in a query;
+* `AI_FILTER`'s probability in SQL;
+* the value-producing functions (extraction into typed columns, then summaries), as roadmap item 22
+  orders them.
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -3290,7 +3393,7 @@ The cache then held 146 MB for 24 chunks (12M decoded values served 60M times).
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zq; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zr; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -3390,10 +3493,14 @@ builds on.
     and Spark. More jitNN operators: ONNX sessions,
     scoring models (float outputs), fit as a query step; `Tensor.of(FloatArray...)` upstream (§5c).
 22. **Semantic filters and LLM functions** (§5za has the filter and classification steps, their
-   budget, Spring AI's and LangChain4j's models behind them, and jitLLM in-process on the GPU). Next:
-   * a probability column for the filter, as classification has;
-   * parallel calls for the remote adapters;
-   * `AI_FILTER`- and `AI_CLASSIFY`-style functions in Calcite and the Spark rule;
+   budget, Spring AI's and LangChain4j's models behind them, and jitLLM in-process on the GPU; §5zr
+   has the filter's probability column, parallel calls for the remote adapters, and `AI_FILTER` and
+   `AI_CLASSIFY` in Xolve SQL). Next:
+   * the same functions through the Spark rule: registered with Spark's parser by
+     `XolveSparkExtensions`, nondeterministic, and offloaded by `SparkTranslator`; a plan Xolve
+     refuses would fail with the reason, since Spark has no implementation to keep it;
+   * one budget of model calls shared by every AI function in a query (today each has its own);
+   * one classify step for the same `AI_CLASSIFY` in WHERE and SELECT (today each asks the model);
    * LLM functions that produce values, in order of how far their answers can be checked:
      extraction into typed columns (a number, a date, one of a list: parsed and validated, NULL
      when not), then summaries and free completion, whose text can't be checked and would be

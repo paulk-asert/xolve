@@ -36,6 +36,9 @@ class LangChain4jSemanticModels {
 
         String getName() { name }
 
+        /** one request per text, as a remote chat model's: several may be in flight */
+        int getMaxParallel() { 4 }
+
         List<Double> judge(String question, List<String> texts) {
             texts.collect { String t ->
                 def response = model.decide(DecisionRequest.builder().input(t).question('answer', YesNoQuestion.from(question)).build())

@@ -490,6 +490,25 @@ without), in 5.5 s, with a probability per label that marks the unsure ones; `qw
 Spring AI's chat model agreed on 12 either way, thinking first, in 22 to 56 s.
 [§5za](DESIGN.md#5za-built-semantic-filters-a-models-yesno-per-row)
 
+The same steps in SQL, with the models registered on the session:
+
+```groovy
+def sql = new XolveSql().table('reviews', path).model('qwen', new SpringAiSemanticModel(chatModel))
+sql.execute('''SELECT id, text FROM reviews
+               WHERE stars <= 3 AND AI_FILTER(text, 'Is this review complaining about delivery or shipping?')''')
+sql.execute('''SELECT AI_CLASSIFY(text, ARRAY['delivery', 'taste', 'price', 'quality']) AS topic, COUNT(*) AS n
+               FROM reviews GROUP BY AI_CLASSIFY(text, ARRAY['delivery', 'taste', 'price', 'quality'])''')
+```
+
+The WHERE clause's ordinary conditions still run first, fused, and the model sees only what they
+keep. `AI_FILTER` under OR or NOT is refused with the reason, since the cheap conditions couldn't
+limit it there. `sql.ai(parallel: 4, maxCalls: 50)` sets the steps' options: a remote chat model takes
+several batches at once, within an exact budget of calls. With `qwen3:8b` through Spring AI, the SQL
+filter agreed with the hand labels on all 10 reviews too
+(`gradle :xolve-spring-ai:sqlAiDemo -Pargs="model=qwen3:8b"`). An agent can write the same SQL
+through the MCP server, whose instructions describe the functions when models are registered.
+[§5zr](DESIGN.md#5zr-built-ai_filter-and-ai_classify-in-sql-with-parallel-model-calls)
+
 ### Approximate aggregates, with Apache DataSketches
 
 ```groovy

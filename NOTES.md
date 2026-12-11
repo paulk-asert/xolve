@@ -248,6 +248,12 @@ roadmap item 11 has what Xolve would need.
 * *[§5zq](DESIGN.md#5zq-built-a-table-cache-for-repeated-queries): Arrow's `VarCharVector`* fills a NULL's offsets only when a
   later row is set (or the value count is), so reading offsets straight from the buffer for a range that
   ends in NULLs finds stale values. Take the byte span from the first to the last non-NULL row.
+* *[§5zr](DESIGN.md#5zr-built-ai_filter-and-ai_classify-in-sql-with-parallel-model-calls): Calcite and functions it can't run.*
+  A deterministic function whose operands are all constants is folded by `FILTER_REDUCE_EXPRESSIONS`,
+  which calls its implementation: `AI_FILTER` and `AI_CLASSIFY` have none, so they say they are
+  nondeterministic. A local Ollama on one GPU gains little from parallel calls (28.9 s to 24.0 s for
+  four batches): `parallel` pays off against remote services. It is opt-in (default 1), because a
+  `ChatModel` of the user's own may not be thread-safe.
 
 ## Upstream asks
 

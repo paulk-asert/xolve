@@ -9,7 +9,7 @@ import groovy.transform.CompileStatic
  * depends on none of them.
  */
 @CompileStatic
-interface SemanticClassifier {
+interface SemanticClassifier extends ParallelCalls {
     String getName()
 
     /**

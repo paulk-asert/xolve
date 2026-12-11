@@ -118,6 +118,12 @@ class RexToXolve {
     }
 
     private Typed call(RexCall c) {
+        // the AI functions XolveSql didn't take out as steps: where it can't put them
+        if (c.operator == AiFunctions.AI_FILTER) {
+            throw new Refused("AI_FILTER only as a condition of its own, ANDed with the rest of the WHERE clause " +
+                    "(not under OR, NOT or CASE, nor in SELECT): $c")
+        }
+        if (c.operator == AiFunctions.AI_CLASSIFY) throw new Refused("AI_CLASSIFY here: $c")
         SqlKind kind = c.kind
         String type = kernelType(c.type)
         switch (kind) {

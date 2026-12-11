@@ -22,6 +22,8 @@ dependencies {
 
     // a local model for the demos (Ollama), not the tests
     testImplementation "org.springframework.ai:spring-ai-ollama:$springAiVersion"
+    // AI_FILTER and AI_CLASSIFY in SQL, for sqlAiDemo
+    testImplementation project(':xolve-sql')
     testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
@@ -64,6 +66,17 @@ tasks.register('classifyDemo', JavaExec) {
     group = 'application'
     description = 'Runs a semantic classification through Spring AI and a local Ollama model'
     mainClass = 'org.apache.xolve.springai.ClassifyDemo'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}
+
+// AI_FILTER and AI_CLASSIFY in SQL, through Spring AI and a local Ollama model
+tasks.register('sqlAiDemo', JavaExec) {
+    group = 'application'
+    description = 'Runs AI_FILTER and AI_CLASSIFY in SQL through Spring AI and a local Ollama model'
+    mainClass = 'org.apache.xolve.springai.SqlAiDemo'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags

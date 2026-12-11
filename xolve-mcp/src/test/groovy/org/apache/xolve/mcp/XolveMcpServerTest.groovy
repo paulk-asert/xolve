@@ -125,4 +125,14 @@ class XolveMcpServerTest {
         // and the server is still there
         assert !call('explain', [sql: 'SELECT region, COUNT(*) FROM sales GROUP BY region']).isError()
     }
+
+    @Test
+    void theInstructionsTellOfTheAiFunctionsOnlyWithAModel() {
+        def server = new XolveMcpServer([sales: dir.resolve('sales').toString()], 'cpu')
+        assert !server.instructions().contains('AI_FILTER')
+        def judge = new org.apache.xolve.ai.ChatJudge('judge', { String prompt -> '[]' } as java.util.function.Function<String, String>)
+        server.sql.model('judge', judge)
+        assert server.instructions().contains("AI_FILTER(text_column, 'yes/no question' [, 'model'])")
+        assert server.instructions().contains('models: judge;')
+    }
 }
