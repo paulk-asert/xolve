@@ -39,6 +39,8 @@ columns = [
     ('Apache Groovy', ('#4d7c0f', '#84cc16', '#365a0b'), ['GROOVY DSL', 'SIMPLIFIER', 'FUSED PIPELINE', None, 'JVM'], False, None,
      'GROOVY DATAFLOW DAG'),
     ('Python', ('#475569', '#94a3b8', '#334155'), ['APACHE HAMILTON', 'PYARROW', 'ARROW FLIGHT', None, 'FLIGHT SERVICE'], False, None, None),
+    # agents reach Xolve through its MCP server (DESIGN.md 5zn), as in the agent loop beside Doris (5zo)
+    ('AI agents', ('#c026d3', '#e879f9', '#86198f'), ['AGENT · JITLLM', 'MCP TOOLS', 'XOLVE SQL', None, 'MCP SERVER'], False, None, None),
 ]
 
 n = len(columns)
@@ -157,7 +159,7 @@ y += 56
 svg.append(band(y, 46, 'MODELS IN THE QUERY', [('NEURAL NET in the fused kernel: fraud scoring, same model in every engine', False),
                                                 ('JITNN: k-means on the GPU', False),
                                                 ('VECTOR SEARCH · JITLLM JUDGE', False),
-                                                ('JITLLM: EMBEDDINGS', True)],
+                                                ('JITLLM: EMBEDDINGS · Query.embed', False)],
                 '#fdf4ff', '#a21caf', '#701a75'))
 y += 58
 svg.append(band(y, 46, 'STORAGE', [('APACHE PARQUET', False), ('APACHE ORC', False), ('APACHE ICEBERG · KAFKA', False), ('APACHE PAIMON tables', False),

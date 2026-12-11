@@ -55,6 +55,17 @@ expressions and lands in the one fused kernel; one it can't goes back to its eng
     ([EXAMPLES](EXAMPLES.md#an-agent-loop-beside-apache-doris), [§5zo](DESIGN.md#5zo-built-an-agent-loop-beside-apache-doris-xolve-agent));
   - **a tool agents can trust:** exact answers or refusals with the reason, through Xolve's MCP
     server: tables, plans and SQL as tools ([EXAMPLES](EXAMPLES.md#an-mcp-server-for-agents), [§5zn](DESIGN.md#5zn-built-xolve-as-an-mcp-server-for-agents-xolve-mcp)).
+
+<picture>
+  <source srcset="docs/img/agent-loop-still.png" media="(prefers-color-scheme: light) and (prefers-reduced-motion: reduce)">
+  <source srcset="docs/img/agent-loop-dark-still.png" media="(prefers-reduced-motion: reduce)">
+  <source srcset="docs/img/agent-loop.gif" media="(prefers-color-scheme: light)">
+  <img src="docs/img/agent-loop-dark.gif" width="800" alt="An agent loop beside Apache Doris, looped. Sixteen reviews fly from Xolve's reviews.parquet, embedded with Query.embed, into Doris's HNSW index. The question appears: is there a region where complaints about garden products stand out? The agent (qwen3:8b through jitLLM) searches Doris: the question's point lights its five nearest reviews, which fly back. It asks Xolve through the MCP server with UPPER(category) = 'GARDEN', and Xolve refuses with the reason: UPPER has no Xolve kernel equivalent. The agent rewrites the query, and Xolve's counts per region grow: 23 in region 3, then 7, 7, 6, 4, 4, 3 and 2. The answer types in: region 3, 23 garden complaints, the most, next 7, from SQL; reviews mention leaking hoses. Every model turn and tool call drops a square into the trace, which goes to Doris, and Doris totals it: 4 model turns, 1 search, 2 queries, 1 refused.">
+</picture>
+
+The agent loop beside Doris ([EXAMPLES](EXAMPLES.md#an-agent-loop-beside-apache-doris)): Xolve embeds where it scans and
+answers exactly or refuses with the reason, Doris indexes and serves, and a local model reasons and calls tools.
+
 - **Spatial, with JTS's answers:** OGC predicates under Wayang and Sedona, and row groups skipped by
   bounding box, 3 of 16 read in the test ([§5y](DESIGN.md#5y-built-spatial-predicates-the-subset-wayang-and-sedona-share)).
 - **Your data, where it lives:** Parquet, ORC, Iceberg, Paimon, Fluss log tables (read as Fluss's own Arrow
@@ -99,7 +110,7 @@ Query.parquet('build/sales')
 
 <picture>
   <source srcset="docs/img/xolve-overview.svg" media="(prefers-color-scheme: light)">
-  <img src="docs/img/xolve-overview-dark.svg" alt="Xolve under Spark, Flink, Beam, Wayang, its own SQL front end, Groovy and Python, with models in the query">
+  <img src="docs/img/xolve-overview-dark.svg" alt="Xolve under Spark, Flink, Beam, Wayang, its own SQL front end, Groovy, Python and AI agents (through its MCP server), with models in the query">
 </picture>
 
 The same Xolve brick sits under every stack, as Velox does under Presto, Spark (Gluten) and

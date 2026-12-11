@@ -18,7 +18,7 @@ its API and its users; Xolve sits underneath and does the numeric work.
 
 <picture>
   <source srcset="docs/img/xolve-overview.svg" media="(prefers-color-scheme: light)">
-  <img src="docs/img/xolve-overview-dark.svg" alt="Xolve under Spark, Flink, Beam, Wayang, its own SQL front end, Groovy and Python, with models in the query">
+  <img src="docs/img/xolve-overview-dark.svg" alt="Xolve under Spark, Flink, Beam, Wayang, its own SQL front end, Groovy, Python and AI agents (through its MCP server), with models in the query">
 </picture>
 
 ## Why not just use the projects directly?
@@ -69,6 +69,15 @@ fresh data, hybrid search, LLM functions in SQL and MCP servers for agents. Xolv
 compete with that. It isn't a database: it stores nothing and serves nothing. It is the
 compute brick inside such stacks, the place where models meet data, inside the engines a team
 already runs. It has three roles there.
+
+<picture>
+  <source srcset="docs/img/agent-loop-still.png" media="(prefers-color-scheme: light) and (prefers-reduced-motion: reduce)">
+  <source srcset="docs/img/agent-loop-dark-still.png" media="(prefers-reduced-motion: reduce)">
+  <source srcset="docs/img/agent-loop.gif" media="(prefers-color-scheme: light)">
+  <img src="docs/img/agent-loop-dark.gif" width="800" alt="An agent loop beside Apache Doris, looped. Sixteen reviews fly from Xolve's reviews.parquet, embedded with Query.embed, into Doris's HNSW index. The question appears: is there a region where complaints about garden products stand out? The agent (qwen3:8b through jitLLM) searches Doris: the question's point lights its five nearest reviews, which fly back. It asks Xolve through the MCP server with UPPER(category) = 'GARDEN', and Xolve refuses with the reason: UPPER has no Xolve kernel equivalent. The agent rewrites the query, and Xolve's counts per region grow: 23 in region 3, then 7, 7, 6, 4, 4, 3 and 2. The answer types in: region 3, 23 garden complaints, the most, next 7, from SQL; reviews mention leaking hoses. Every model turn and tool call drops a square into the trace, which goes to Doris, and Doris totals it: 4 model turns, 1 search, 2 queries, 1 refused.">
+</picture>
+
+*Each system doing what it's for: Xolve embeds and computes exactly, Doris indexes and serves, a local model reasons and calls tools. The counts and the question are a real run's (§5zo); the refused query is added to show the loop, with the reason Xolve gives ([docs/img/agent-loop.js](docs/img/agent-loop.js)).*
 
 **1. Inference inside analytics.** Models run in the query, next to the data, after the cheap
 filters, on the CPU or the GPU. They aren't called per row over the network.
