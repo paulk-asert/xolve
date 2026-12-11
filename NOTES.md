@@ -210,6 +210,13 @@ roadmap item 11 has what Xolve would need.
   what its batches cover. That left a stall in Fluss itself (§5zi), seen with its own row scanner
   too, with large writer batches.
 
+* *[§5zk](DESIGN.md#5zk-built-ginq-over-xolve-results-and-ginqs-sql-backend-over-xolve): Arrow's Flight SQL JDBC driver*
+  shades its own Arrow, with only Netty's allocator. In a JVM that also has Xolve's unshaded Arrow
+  (and so `-Darrow.allocation.manager.type=Unsafe`), the driver looks for an unsafe allocator it
+  doesn't have: set the type to `Netty` there. On its own it needs `--add-opens java.base/java.nio`.
+* *§5zk: Gradle and a server the demo starts.* A failed `JavaExec` skips its `doLast`, so a server
+  started in `doFirst` and stopped in `doLast` is left running. The demo starts and stops it itself.
+
 ## Upstream asks
 
 Changes in other projects that would make Xolve's integrations simpler or faster.
@@ -247,3 +254,10 @@ Changes in other projects that would make Xolve's integrations simpler or faster
 * *[§5p](DESIGN.md#5p-built-apache-opendal-for-object-stores-xolve-opendal), OpenDAL.* `xolve-opendal`'s
   NIO `FileSystemProvider` has nothing Xolve-specific in it, so it could be offered to
   OpenDAL itself.
+* *[§5zk](DESIGN.md#5zk-built-ginq-over-xolve-results-and-ginqs-sql-backend-over-xolve), Groovy (GEP-26).*
+  Notes from running the reference implementation against two engines, for the PR:
+  * `==` becomes `IS NOT DISTINCT FROM`, which is right for Groovy's null-safe equality. A bound
+    value is never null, though, so `=` would serve, and some engines plan `=` better.
+  * The native provider has one dialect, ANSI. `FETCH FIRST` and `NULLS LAST` suit Calcite, but
+    not MySQL-family engines such as Doris, so they need jOOQ. A small dialect choice in the
+    native provider (`LIMIT`) would avoid that.

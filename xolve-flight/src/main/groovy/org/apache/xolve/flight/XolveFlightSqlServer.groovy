@@ -92,15 +92,41 @@ class XolveFlightSqlServer extends BasicFlightSqlProducer implements AutoCloseab
         }
     }
 
-    // ---- prepared statements: the handle is the SQL (no parameters)
+    // ---- prepared statements: the handle is the SQL. Parameters (?) are typed by Calcite's validator and
+    // sent to the client as the parameter schema; their values arrive over DoPut, as an Arrow batch, and
+    // are bound into the SQL as literals. The client gets a new handle (Flight SQL's stateless form):
+    // the SQL as prepared, NUL, the SQL as bound, so the statement can be bound again with new values.
+    // The bound SQL is also kept under the old handle, for clients that don't take the new one.
+
+    private static final String BOUND = '\u0000'
+
+    /** handle (the SQL as prepared) -> the SQL with its parameters' last values bound */
+    private final Map<String, String> bound = new java.util.concurrent.ConcurrentHashMap<>()
+
+    /** the SQL as prepared, from a handle in either form */
+    private static String prepared(ByteString handle) {
+        String h = handle.toStringUtf8()
+        int i = h.indexOf(BOUND)
+        i < 0 ? h : h.substring(0, i)
+    }
+
+    /** the SQL to run: as bound, from a handle in either form */
+    private String resolve(ByteString handle) {
+        String h = handle.toStringUtf8()
+        int i = h.indexOf(BOUND)
+        i >= 0 ? h.substring(i + 1) : bound.getOrDefault(h, h)
+    }
 
     void createPreparedStatement(FlightSql.ActionCreatePreparedStatementRequest request, FlightProducer.CallContext context,
                                  FlightProducer.StreamListener<Result> listener) {
         try {
-            Schema schema = schemaOf(request.query)
+            def types = engine.parameterTypes(request.query)
+            // the result's columns don't depend on the values: planned with a placeholder of each type
+            Schema schema = schemaOf(types ? org.apache.xolve.sql.XolveSql.bind(request.query, types.collect { placeholder(it) }) : request.query)
             def result = FlightSql.ActionCreatePreparedStatementResult.newBuilder()
                     .setPreparedStatementHandle(ByteString.copyFromUtf8(request.query))
                     .setDatasetSchema(ByteString.copyFrom(schema.serializeAsMessage()))
+                    .setParameterSchema(ByteString.copyFrom(parameterSchema(types).serializeAsMessage()))
                     .build()
             listener.onNext(new Result(Any.pack(result).toByteArray()))
             listener.onCompleted()
@@ -111,18 +137,82 @@ class XolveFlightSqlServer extends BasicFlightSqlProducer implements AutoCloseab
 
     void closePreparedStatement(FlightSql.ActionClosePreparedStatementRequest request, FlightProducer.CallContext context,
                                 FlightProducer.StreamListener<Result> listener) {
+        bound.remove(prepared(request.preparedStatementHandle))
         listener.onCompleted()
+    }
+
+    /** a prepared statement's parameter values: the first row of the batch, bound into its SQL */
+    Runnable acceptPutPreparedStatementQuery(FlightSql.CommandPreparedStatementQuery command, FlightProducer.CallContext context,
+                                             FlightStream stream, FlightProducer.StreamListener<PutResult> ack) {
+        return {
+            try {
+                String sql = prepared(command.preparedStatementHandle)
+                List<Object> values = null
+                while (stream.next()) {
+                    def root = stream.root
+                    if (values == null && root.rowCount > 0) {
+                        values = root.fieldVectors.collect { org.apache.arrow.vector.FieldVector v ->
+                            def o = v.getObject(0)
+                            o instanceof org.apache.arrow.vector.util.Text ? o.toString() : o
+                        }
+                    }
+                }
+                String withValues = org.apache.xolve.sql.XolveSql.bind(sql, values ?: [])
+                bound[sql] = withValues
+                def result = FlightSql.DoPutPreparedStatementResult.newBuilder()
+                        .setPreparedStatementHandle(ByteString.copyFromUtf8(sql + BOUND + withValues)).build().toByteArray()
+                def buf = allocator.buffer(result.length)
+                buf.writeBytes(result)
+                ack.onNext(PutResult.metadata(buf))
+                buf.close()
+                ack.onCompleted()
+            } catch (Exception e) {
+                ack.onError(CallStatus.INVALID_ARGUMENT.withDescription(e.message ?: e.toString()).toRuntimeException())
+            }
+        } as Runnable
+    }
+
+    private static Object placeholder(org.apache.calcite.sql.type.SqlTypeName t) {
+        switch (t) {
+            case org.apache.calcite.sql.type.SqlTypeName.CHAR: case org.apache.calcite.sql.type.SqlTypeName.VARCHAR: return ''
+            case org.apache.calcite.sql.type.SqlTypeName.BOOLEAN: return false
+            default: return 0
+        }
+    }
+
+    /** the parameters' Arrow types, from the SQL types Calcite inferred */
+    private static Schema parameterSchema(List<org.apache.calcite.sql.type.SqlTypeName> types) {
+        new Schema(types.withIndex().collect { org.apache.calcite.sql.type.SqlTypeName t, int i ->
+            org.apache.arrow.vector.types.pojo.ArrowType arrow
+            switch (t) {
+                case org.apache.calcite.sql.type.SqlTypeName.INTEGER: case org.apache.calcite.sql.type.SqlTypeName.SMALLINT:
+                case org.apache.calcite.sql.type.SqlTypeName.TINYINT:
+                    arrow = new org.apache.arrow.vector.types.pojo.ArrowType.Int(32, true); break
+                case org.apache.calcite.sql.type.SqlTypeName.BIGINT:
+                    arrow = new org.apache.arrow.vector.types.pojo.ArrowType.Int(64, true); break
+                case org.apache.calcite.sql.type.SqlTypeName.REAL: case org.apache.calcite.sql.type.SqlTypeName.FLOAT:
+                    arrow = new org.apache.arrow.vector.types.pojo.ArrowType.FloatingPoint(org.apache.arrow.vector.types.FloatingPointPrecision.SINGLE); break
+                case org.apache.calcite.sql.type.SqlTypeName.DOUBLE: case org.apache.calcite.sql.type.SqlTypeName.DECIMAL:
+                    arrow = new org.apache.arrow.vector.types.pojo.ArrowType.FloatingPoint(org.apache.arrow.vector.types.FloatingPointPrecision.DOUBLE); break
+                case org.apache.calcite.sql.type.SqlTypeName.BOOLEAN:
+                    arrow = org.apache.arrow.vector.types.pojo.ArrowType.Bool.INSTANCE; break
+                default:
+                    arrow = org.apache.arrow.vector.types.pojo.ArrowType.Utf8.INSTANCE
+            }
+            new org.apache.arrow.vector.types.pojo.Field("param${i + 1}".toString(),
+                    org.apache.arrow.vector.types.pojo.FieldType.nullable(arrow), null)
+        })
     }
 
     FlightInfo getFlightInfoPreparedStatement(FlightSql.CommandPreparedStatementQuery command, FlightProducer.CallContext context,
                                               FlightDescriptor descriptor) {
-        Schema schema = schemaOf(command.preparedStatementHandle.toStringUtf8())
+        Schema schema = schemaOf(resolve(command.preparedStatementHandle))
         new FlightInfo(schema, descriptor, [new FlightEndpoint(new Ticket(Any.pack(command).toByteArray()))], -1, -1)
     }
 
     void getStreamPreparedStatement(FlightSql.CommandPreparedStatementQuery command, FlightProducer.CallContext context,
                                     FlightProducer.ServerStreamListener listener) {
-        run(command.preparedStatementHandle.toStringUtf8(), listener)
+        run(resolve(command.preparedStatementHandle), listener)
     }
 
     // ---- metadata

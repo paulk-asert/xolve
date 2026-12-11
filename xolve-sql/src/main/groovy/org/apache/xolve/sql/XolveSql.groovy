@@ -155,6 +155,10 @@ class XolveSql {
                 .addRuleInstance(CoreRules.JOIN_CONDITION_PUSH)
                 .addRuleInstance(CoreRules.PROJECT_JOIN_TRANSPOSE)
                 .addRuleInstance(CoreRules.FILTER_MERGE)
+                // filter conditions simplified: x IS NOT DISTINCT FROM 'a' (Groovy's null-safe ==, as GINQ's
+                // SQL provider writes it) expands to x = 'a' OR (x IS NULL AND 'a' IS NULL), and the second
+                // half, never true, goes. Filters only: projections, whose values must match, aren't folded
+                .addRuleInstance(CoreRules.FILTER_REDUCE_EXPRESSIONS)
                 // merge projections however large the merged expressions get: Calcite's default (bloat
                 // 100) keeps a model's projection apart from the features it uses many times, but Xolve's
                 // kernel generator computes common subexpressions once, so merging only enables fusion
@@ -163,6 +167,73 @@ class XolveSql {
                 .build())
         hep.root = rel
         hep.findBestExp()
+    }
+
+    /**
+     * The types of a statement's parameters ({@code ?}), in order, as Calcite's validator infers them
+     * from where each is used: what a JDBC client needs to bind a prepared statement's values.
+     */
+    List<SqlTypeName> parameterTypes(String sql) {
+        Map<Integer, SqlTypeName> types = new TreeMap<>()
+        def collect = new org.apache.calcite.rex.RexShuttle() {
+            org.apache.calcite.rex.RexNode visitDynamicParam(org.apache.calcite.rex.RexDynamicParam p) {
+                types[p.index] = p.type.sqlTypeName
+                p
+            }
+        }
+        new org.apache.calcite.rel.RelVisitor() {
+            void visit(RelNode node, int ordinal, RelNode parent) {
+                node.accept(collect)
+                super.visit(node, ordinal, parent)
+            }
+        }.go(rel(sql))
+        types.values().toList()
+    }
+
+    /**
+     * The statement with its parameters replaced by literals: numbers as written, strings quoted (a
+     * quote doubled), booleans and NULL by name. A {@code ?} inside a string, a quoted identifier or a
+     * comment isn't a parameter. Other types are refused, with the reason.
+     */
+    static String bind(String sql, List<Object> values) {
+        def out = new StringBuilder()
+        int next = 0
+        for (int i = 0; i < sql.length(); i++) {
+            char c = sql.charAt(i)
+            if (c == (char) '\'' || c == (char) '"') {                 // a string or a quoted identifier, as written
+                int end = i + 1
+                while (end < sql.length() && (sql.charAt(end) != c || (end + 1 < sql.length() && sql.charAt(end + 1) == c && ++end))) end++
+                out.append(sql, i, Math.min(end + 1, sql.length()))
+                i = end
+            } else if (c == (char) '-' && i + 1 < sql.length() && sql.charAt(i + 1) == (char) '-') {
+                int end = sql.indexOf('\n', i)
+                if (end < 0) end = sql.length()
+                out.append(sql, i, end)
+                i = end - 1
+            } else if (c == (char) '?') {
+                if (next >= values.size()) throw new RexToXolve.Refused("parameter ${next + 1} has no value")
+                out.append(literal(values[next++]))
+            } else {
+                out.append(c)
+            }
+        }
+        if (next < values.size()) throw new RexToXolve.Refused("${values.size()} values for $next parameter(s)")
+        out.toString()
+    }
+
+    private static String literal(Object v) {
+        switch (v) {
+            case null: return 'NULL'
+            case Boolean: return v ? 'TRUE' : 'FALSE'
+            case Integer: case Long: case Short: case Byte: case BigInteger: return v.toString()
+            case Float: case Double:
+                double d = ((Number) v).doubleValue()
+                if (Double.isNaN(d) || Double.isInfinite(d)) throw new RexToXolve.Refused("a parameter of $v")
+                return new BigDecimal(v.toString()).toPlainString()
+            case BigDecimal: return ((BigDecimal) v).toPlainString()
+            case CharSequence: return "'" + v.toString().replace("'", "''") + "'"
+            default: throw new RexToXolve.Refused("a parameter of type ${v.getClass().simpleName}")
+        }
     }
 
     Plan plan(String sql) {

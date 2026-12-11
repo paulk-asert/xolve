@@ -10,6 +10,7 @@ dependencies {
     implementation rootProject
     implementation "org.apache.groovy:groovy:$groovyVersion"
 
+    testImplementation "org.apache.groovy:groovy-ginq:$groovyVersion"        // GinqExample: GINQ over a Xolve result
     testImplementation "org.apache.arrow:arrow-vector:$arrowVersion"
     testImplementation "org.apache.parquet:parquet-hadoop:$parquetVersion"
     testImplementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
@@ -20,4 +21,15 @@ dependencies {
 tasks.named('test') {
     useJUnitPlatform()
     jvmArgs '--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED', '--enable-preview'
+}
+
+// GINQ shaping a Xolve result (EXAMPLES.md): the top three regions, joined with an in-memory table
+tasks.register('ginqDemo', JavaExec) {
+    group = 'application'
+    description = 'Xolve aggregates the sales files; GINQ joins, filters, orders and limits the answer'
+    mainClass = 'org.apache.xolve.groovy.GinqExample'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs '--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED', '--enable-preview'
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
 }

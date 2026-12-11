@@ -35,6 +35,8 @@ expressions and lands in the one fused kernel; one it can't goes back to its eng
   a compile-time transform keeps a closure's source, so both give the same plan, and a closure
   Xolve can't run is a compile error with the reason
   ([EXAMPLES](EXAMPLES.md#the-same-with-closures), [§5zb](DESIGN.md#5zb-built-expressions-as-groovy-closures-xolve-groovy)).
+  GINQ shapes Xolve's results, and with Groovy 7's SQL backend (a preview) a GINQ query becomes
+  SQL that Xolve runs ([EXAMPLES](EXAMPLES.md#ginq-groovys-query-language), [§5zk](DESIGN.md#5zk-built-ginq-over-xolve-results-and-ginqs-sql-backend-over-xolve)).
 - **Joins that stay fused:** broadcast hash joins inside the kernel, with one-to-many matches and
   BIGINT, string and composite keys ([§5u](DESIGN.md#5u-built-broadcast-hash-joins-fused-into-the-kernels)).
 - **AI in the query, not beside it:** models, vector search and LLM judgments run in-process over
@@ -148,7 +150,8 @@ are in its header comment).
 | `xolve-wayang/` | Xolve as an Apache Wayang platform: Wayang places operators by cost, Xolve fuses its stages, see DESIGN.md §5g |
 | `xolve-spring-ai/` | Xolve as a Spring AI `VectorStore` (filtered similarity search over Parquet in one kernel, CPU or GPU) and Spring AI chat models behind semantic filters, see DESIGN.md §5z, §5za |
 | `xolve-langchain4j/` | Xolve as a LangChain4j `EmbeddingStore`, and LangChain4j's chat and decision models behind semantic filters, see DESIGN.md §5z, §5za |
-| `xolve-groovy/` | Xolve expressions as Groovy closures, `filter { price > 20 && qty != null }`: a global AST transform keeps their source, see DESIGN.md §5zb |
+| `xolve-groovy/` | Xolve expressions as Groovy closures, `filter { price > 20 && qty != null }`: a global AST transform keeps their source, see DESIGN.md §5zb; and GINQ over a Xolve result, §5zk |
+| `xolve-ginq/` | GINQ's SQL backend (GEP-26, a Groovy 7 preview) over Xolve's Flight SQL service and Apache Doris; only built when the Groovy 7 snapshot is in `~/.m2`, see DESIGN.md §5zk |
 | `xolve-airflow/` | the demo query as an Airflow 3.4 Dag (Java SDK, declared in Groovy), see its README |
 | `xolve-spark/` | Xolve under Spark SQL: a `ColumnarRule` extension (Scala glue, Groovy translator and runtime) with partial aggregates inside Xolve's node, the same behind Apache Kyuubi and with Apache Celeborn's shuffle, see DESIGN.md §5e, §5zg, §5zh, §5zj |
 | `xolve-jitnn/` | jitNN models inside queries: zero-copy tensors over Arrow columns, k-means demo (needs jitNN installed locally and JDK 25, see DESIGN.md §5c) |
@@ -207,6 +210,8 @@ Spark SQL through the extension, and through Apache Gluten:
 ./gradlew :xolve-spark:celebornDemo # Spark's shuffle through Apache Celeborn (downloads Celeborn, ~0.43 GB, once; macOS/Linux)
 ./gradlew :xolve-kyuubi:kyuubiJdbcDemo # Kyuubi's JDBC engine in front of Xolve (Flight SQL) and Apache Doris (Docker)
 ./gradlew deviceShareDemo           # several sessions' queries sharing one GPU (xolve.gpu.slots, xolve.gpu.whenBusy)
+./gradlew :xolve-groovy:ginqDemo    # GINQ over a Xolve result: Xolve aggregates, GINQ joins, orders and limits
+./gradlew :xolve-ginq:ginqSqlDemo   # GINQ as SQL (Groovy 7 preview, GEP-26) on Xolve and Apache Doris (Docker)
 ```
 
 Analytics and AI: the fraud-scoring network in the query, in every engine (DESIGN.md §5o):

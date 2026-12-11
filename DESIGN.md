@@ -1400,7 +1400,8 @@ takes SQL as a flight's command, which pyarrow can use but SQL tools can't. Arro
 standard protocol SQL tools speak over Flight: ADBC (Apache Arrow's database connectivity, for
 Python, Go, C...), the Flight SQL JDBC driver, DBeaver. The server builds on Arrow's
 `BasicFlightSqlProducer` and §5j's engine (the same planning and streaming, refactored out):
-* statements and prepared statements (the handle is the SQL; no parameters), planned when a client
+* statements and prepared statements (the handle is the SQL; parameters typed by Calcite and bound
+  over DoPut since §5zk), planned when a client
   asks for the flight's info, so a query Xolve can't run fails there, with Xolve's reason;
 * metadata: one catalog `xolve` with one schema `main` holding the tables (with their Arrow schemas
   when asked), table types, and SQL info (server name, read-only, no transactions, `"` quoting).
@@ -2763,6 +2764,86 @@ Spark's shuffle, for 8 output rows. The cause is still to be found (`stages=true
 run's stage times). The data at stake is small here, since a partial aggregate shrinks the shuffle;
 what Celeborn is for, large shuffles, comes with Xolve's columnar shuffle (roadmap items 15, 35).
 
+## 5zk. Built: GINQ over Xolve results, and GINQ's SQL backend over Xolve
+
+GINQ is Groovy's built-in query language (`GQ { from ... where ... select ... }`). There are two
+ways to use it with Xolve: over the rows Xolve returns, which works in Groovy 6 today, and as SQL
+that Xolve itself runs, through GEP-26's SQL backend (a preview of Groovy 7).
+
+**Over a result** (`GinqExample`, `./gradlew :xolve-groovy:ginqDemo`). Xolve runs the heavy part
+(a filter, a projection and a GROUP BY over 4M rows, fused into one kernel, giving 8 rows). GINQ then
+joins those 8 rows with an in-memory table, filters, orders and keeps three. Nothing moves from GINQ
+to Xolve: GINQ only sees the answer, so this suits small answers. `GinqOverResultsTest` checks it
+against plain Groovy over the same rows.
+
+**As SQL.** GEP-26 (`groovy-ginq-sql`, [apache/groovy#2658](https://github.com/apache/groovy/pull/2658))
+translates a GINQ query to SQL as it compiles:
+`GQL(provider: 'native-sql', dataSource: sql) { from s in 'sales' ... }`. A construct it can't
+translate is a compile error. Captured variables become `?` parameters, and `groovy.sql.Sql` runs
+the statement. The native provider writes ANSI SQL. The `jooq-sql` provider renders through jOOQ, at
+compile time only, for a named dialect. Xolve needed two changes for this:
+
+* **Parameters in Flight SQL** (`XolveFlightSqlServer`). Prepared statements took no parameters
+  before (§5s). Now:
+  * **Typing:** Calcite's validator infers each `?`'s type from where it's used
+    (`XolveSql.parameterTypes`). The prepared statement reports those types as its parameter
+    schema, which JDBC drivers need in order to bind values.
+  * **Planning:** the result schema comes from planning the statement with a placeholder of each
+    type.
+  * **Binding:** the values arrive over DoPut as an Arrow batch. They're bound into the SQL as
+    literals (`XolveSql.bind`): numbers as written, strings quoted, with any quote doubled. A `?`
+    inside a string, a quoted name or a comment isn't a parameter. NaN, infinities and other types
+    are refused.
+  * **Handles:** the new handle carries both the SQL as prepared and the SQL as bound (Flight SQL's
+    stateless form), so the statement can be bound again with new values. `XolveFlightSqlTest`
+    binds one JDBC prepared statement twice, through Arrow's Flight SQL JDBC driver.
+  * **Why literals:** binding values as literals means the plan is the one the same SQL would get
+    written by hand, so file pruning and kernel constants work as they always do.
+* **Null-safe equality.** GINQ's `==` is Groovy's null-safe equality, so the provider writes
+  `s.region IS NOT DISTINCT FROM ?`.
+  * Calcite expands that into `= ... OR (... IS NULL AND ... IS NULL)`. With a bound value the
+    second half can never be true, but it reached Xolve's kernels as an extra `IS NULL` test.
+  * Calcite's `FILTER_REDUCE_EXPRESSIONS` now simplifies filter conditions. It's applied to filters
+    only: projections, whose values must match bit for bit, aren't constant-folded.
+  * The tests of every module that uses Xolve's SQL pass with it (74 tests in ten modules).
+
+**The demo** (`xolve-ginq`, `GinqSqlDemo`, `./gradlew :xolve-ginq:ginqSqlDemo`):
+* **Engines:** the same four GINQ queries on Xolve (its Flight SQL service, through Arrow's Flight
+  SQL JDBC driver) and on Apache Doris 4.1.5 (Docker, ports on localhost, the same Parquet files
+  stream-loaded).
+* **Providers:** the native provider for Xolve, whose Calcite reads `FETCH FIRST ? ROWS ONLY`. For
+  Doris, jOOQ's MySQL dialect (`LIMIT ?`, `<=>`), since the native provider has a single, ANSI
+  dialect for now.
+* **Two Groovy versions:** the client runs on Groovy 7.0.0-SNAPSHOT, while Xolve's server runs in
+  its own JVM on Xolve's Groovy 6, so the two never share a classpath. The demo starts and stops
+  the server itself.
+* **In the build only when the snapshot is there:** the module is included only when
+  `groovy-ginq-sql` 7.0.0-SNAPSHOT is in `~/.m2`, so CI doesn't build it.
+* **Output:** each query prints the SQL each engine received, with its parameters.
+
+| query (4M rows, M-series Mac, best of 3, indicative) | Xolve | Doris | answers |
+|---|---|---|---|
+| revenue per category, `price > ?`, GROUP BY, ORDER BY | 198 ms | 46 ms | the same |
+| orders per region, `price < ?`, GROUP BY, HAVING `COUNT(*) > ?` | 79 ms | 60 ms | the same |
+| the five dearest orders in a region: `==`, ORDER BY, LIMIT `?` | 946 ms | 27 ms | the same |
+| orders per region, `category == ?` (a string predicate) | refused | 18 ms | |
+
+Doris is faster on every query, as expected:
+* It holds the rows in its own storage, while Xolve reads the Parquet files for every query.
+* Xolve sorts on the host: the top five reads all of the region's rows, about 500,000, and sorts
+  them there.
+* The refusal is a documented limit (strings or dictionaries in kernels, item 1 of the roadmap).
+  Its reason now says so ("Xolve's kernels compute and compare numbers; strings pass through"),
+  where before it named the placeholder literal.
+
+What the demo shows is GINQ written once and translated twice: Xolve takes the ANSI form as a
+plain Calcite client would, and gives the same answers as Doris.
+
+**Not done:** Spark through Kyuubi as a third engine. Kyuubi's Hive JDBC driver binds parameters on
+the client, and Spark SQL reads MySQL's `<=>` and `LIMIT`, so jOOQ's MySQL dialect might serve it.
+Mixed mode (GINQ over a database result and a collection together) isn't in GEP-26's reference
+implementation yet.
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -2802,7 +2883,7 @@ what Celeborn is for, large shuffles, comes with Xolve's columnar shuffle (roadm
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zj; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zk; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -2975,3 +3056,7 @@ builds on.
     claim the same operators. Its place is as a baseline: Auron and Comet as columns beside "Spark
     alone" and "with Xolve" in the Spark tables (§5e, §5zg), to show where a fused JVM/GPU kernel
     beats a native CPU engine and where it doesn't.
+37. **GINQ's SQL backend** (§5zk runs GEP-26's translated SQL on Xolve and Doris): Spark through
+    Kyuubi as a third engine; GINQ's mixed mode, when GEP-26 has it, with Xolve as the database side;
+    and string equality against a bound value in the kernels (item 1), which GINQ's `==` on a string
+    column needs.

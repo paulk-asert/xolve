@@ -159,6 +159,15 @@ class XolveFlightServer extends NoOpFlightProducer implements AutoCloseable {
         listener.onCompleted()
     }
 
+    /** a statement's parameter types (see XolveSql.parameterTypes), or a Flight error the client can read */
+    List<org.apache.calcite.sql.type.SqlTypeName> parameterTypes(String sql) {
+        try {
+            engine().parameterTypes(sql)
+        } catch (Exception e) {
+            throw CallStatus.INVALID_ARGUMENT.withDescription(e.message ?: e.toString()).toRuntimeException()
+        }
+    }
+
     /** planned, or a Flight error the client can read */
     XolveSql.Plan planned(String sql) {
         try {

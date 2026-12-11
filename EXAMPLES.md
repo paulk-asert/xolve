@@ -609,6 +609,89 @@ Xolve run directly within 1e-7:
 
 [§5s](DESIGN.md#5s-built-arrow-flight-sql-and-an-apache-superset-dashboard-over-xolve)
 
+### GINQ, Groovy's query language
+
+**Over a Xolve result.** GINQ queries any collection, so it can shape what Xolve hands back. Xolve
+does the heavy part (4M rows from the Parquet files, filtered and grouped in one fused pass, down to 8 rows),
+and GINQ joins those rows with an in-memory table, filters, orders and keeps the top three
+(`./gradlew :xolve-groovy:ginqDemo`):
+
+```groovy
+def totals = Query.parquet('build/sales')
+                  .filter('price > 20 && qty != null')
+                  .project(region: 'region', revenue: 'price * qty')
+                  .aggregate(['region'], sum('revenue'), count())
+                  .execute().rows                      // 8 rows
+
+GQ {
+    from t in totals
+    join r in REGIONS on r.id == t.region              // [[id: 0, name: 'North', manager: 'Ana'], ...]
+    where t.count > 100_000
+    orderby t.sum_revenue in desc
+    limit 3
+    select r.name, r.manager, Math.round(t.sum_revenue) as revenue, t.count as orders
+}
+```
+```
++-----------+---------+-----------+--------+
+| name      | manager | revenue   | orders |
++-----------+---------+-----------+--------+
+| West      | Di      | 472851211 | 407023 |
+| Mountains | Hal     | 472676068 | 408048 |
+| Coast     | Fi      | 472477009 | 407132 |
++-----------+---------+-----------+--------+
+```
+
+None of GINQ's work is pushed down to Xolve here: GINQ runs over the 8 rows, in memory.
+
+**As SQL, run by Xolve (Groovy 7, a preview).** GEP-26 gives GINQ a SQL backend: Groovy translates
+the query to SQL as it compiles (a construct it can't translate is a compile error), the captured
+variables become parameters, and a database runs it. `xolve-ginq` runs the same GINQ queries on
+Xolve, over its Flight SQL service, and on Apache Doris, built against Groovy from
+[apache/groovy#2658](https://github.com/apache/groovy/pull/2658):
+
+```groovy
+def db = Sql.newInstance('jdbc:arrow-flight-sql://localhost:32012/?useEncryption=false')
+float minPrice = 150
+GQL(provider: 'native-sql', dataSource: db) {         // for Doris: provider: 'jooq-sql', dialect: 'MYSQL'
+    from s in 'sales'
+    where s.price > minPrice && s.qty != null
+    groupby s.category into g
+    orderby g.category
+    select g.category, g.count() as orders, g.sum(s -> s.price * s.qty) as revenue
+}
+```
+```
+Xolve (198 ms) ran: SELECT s.category AS category, COUNT(*) AS orders, COALESCE(SUM(s.price * s.qty), 0) AS revenue
+    FROM sales s WHERE s.price > ? AND s.qty IS NOT NULL GROUP BY s.category ORDER BY s.category ASC NULLS LAST
+    with [150.0]
+category  orders  revenue
+   books  130647  240479309.81
+   games  131084  241680153.30
+   ...
+    toys  131381  242551845.52
+Doris (46 ms) ran: select s.category as category, count(*) as orders, coalesce(sum((s.price * s.qty)), 0) as revenue
+    from sales as s where (s.price > ? and s.qty is not null) group by s.category
+    order by case when s.category is not null then 0 else 1 end, s.category asc
+    with [150.0]
+the same answer from both
+```
+
+* Each engine gets SQL in its own dialect: ANSI SQL (`FETCH FIRST ? ROWS ONLY`) for Xolve's
+  Calcite, and MySQL's (`LIMIT ?`, `<=>`) from jOOQ for Doris.
+* The demo also runs a GROUP BY with HAVING, and a top five with ORDER BY and LIMIT. Xolve and Doris
+  give the same answers to all three.
+* A fourth query filters on a string (`s.category == 'garden'`). Xolve refuses it, with the reason
+  (its kernels compare numbers), and Doris answers it.
+* Doris is faster on these: it has the 4M rows loaded in its own storage, while Xolve reads the
+  Parquet files for every query.
+
+`./gradlew :xolve-ginq:ginqSqlDemo` runs it, with Doris in Docker. Add `-Pargs="doris=false"` for
+Xolve alone. The module is only part of the build when Groovy 7's `groovy-ginq-sql` snapshot is in
+`~/.m2`, from building the PR's branch with `./gradlew publishToMavenLocal`.
+
+[§5zk](DESIGN.md#5zk-built-ginq-over-xolve-results-and-ginqs-sql-backend-over-xolve)
+
 ### Jupyter notebooks, in Groovy
 
 [`notebooks/xolve-tour.ipynb`](notebooks/xolve-tour.ipynb) runs Xolve in Jupyter on the

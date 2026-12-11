@@ -36,6 +36,12 @@ include 'xolve-fluss'
 // Xolve as an Apache Kyuubi JDBC engine (through its Arrow Flight SQL service)
 include 'xolve-kyuubi'
 
+// GINQ's SQL backend (GEP-26) over Xolve and Doris: needs Groovy 7.0.0-SNAPSHOT from apache/groovy#2658 in the
+// local Maven repository (see xolve-ginq/build.gradle), so it is only included when that is there
+if (new File(System.getProperty('user.home'), '.m2/repository/org/apache/groovy/groovy-ginq-sql/7.0.0-SNAPSHOT').exists()) {
+    include 'xolve-ginq'
+}
+
 // the demo query as an Apache Airflow Dag, through Airflow 3.4's Java SDK
 include 'xolve-airflow'
 

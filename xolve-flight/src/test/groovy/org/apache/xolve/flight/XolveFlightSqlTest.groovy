@@ -101,4 +101,23 @@ class XolveFlightSqlTest {
             assert e.message.contains("Xolve can't run this") && e.message.contains('VARCHAR')
         }
     }
+
+    /** a JDBC prepared statement with parameters, bound twice with new values (Arrow's Flight SQL JDBC driver) */
+    @Test
+    void jdbcPreparedStatementsTakeParameters() {
+        Class.forName('org.apache.arrow.driver.jdbc.ArrowFlightJdbcDriver')
+        java.sql.DriverManager.getConnection("jdbc:arrow-flight-sql://localhost:${server.port}/?useEncryption=false").withCloseable { c ->
+            def ps = c.prepareStatement('SELECT region, COUNT(*) AS n FROM sales WHERE price > ? AND qty IS NOT NULL AND region <> ? GROUP BY region')
+            assert ps.parameterMetaData.parameterCount == 2
+            [[20f, 3], [150f, 5]].each { List<Object> p ->
+                ps.setFloat(1, p[0] as float)
+                ps.setInt(2, p[1] as int)
+                List<List<Object>> rows = []
+                def rs = ps.executeQuery()
+                while (rs.next()) rows << [rs.getObject(1), rs.getObject(2)]
+                assert rows && sorted(rows) == sorted(direct("SELECT region, COUNT(*) AS n FROM sales WHERE price > ${p[0]} AND qty IS NOT NULL AND region <> ${p[1]} GROUP BY region"))
+            }
+            ps.close()
+        }
+    }
 }

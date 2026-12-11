@@ -21,6 +21,7 @@ dependencies {
 
     testImplementation "org.apache.groovy:groovy-json:$groovyVersion"   // SupersetDemo
     testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly "org.apache.arrow:flight-sql-jdbc-driver:$arrowVersion"   // prepared statements with parameters, over JDBC
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
@@ -29,7 +30,9 @@ def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-a
 
 tasks.named('test') {
     useJUnitPlatform()
-    jvmArgs jvmFlags
+    // the JDBC test puts Arrow's Flight SQL JDBC driver (its own shaded Arrow, with Netty's allocator only)
+    // in the server's JVM: it sees the unshaded unsafe allocator and looks for its own; Netty for both
+    jvmArgs jvmFlags + ['-Darrow.allocation.manager.type=Netty']
 }
 
 configurations { tornadoRuntime }

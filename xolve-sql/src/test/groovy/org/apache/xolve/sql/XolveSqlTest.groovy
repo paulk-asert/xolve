@@ -1,5 +1,7 @@
 package org.apache.xolve.sql
 
+import org.apache.calcite.sql.type.SqlTypeName
+
 import org.apache.calcite.jdbc.CalciteConnection
 import org.apache.xolve.exec.CpuBackend
 import org.apache.xolve.io.SalesData
@@ -187,6 +189,24 @@ class XolveSqlTest {
         assert sql.execute('SELECT 1', new CpuBackend()).rows == [[1]]
         def rows = sql.execute("SELECT * FROM (VALUES (1, 2.5, 'a'), (2, 3.5, 'b')) AS t(n, x, s)", new CpuBackend()).rows
         assert rows == [[1, 2.5d, 'a'], [2, 3.5d, 'b']]
+    }
+
+    @Test
+    void parametersAreTypedAndBound() {
+        def sql = tables(new XolveSql())
+        String q = "SELECT region, COUNT(*) AS n FROM sales WHERE price > ? AND region IN (?, ?) GROUP BY region"
+        assert sql.parameterTypes(q) == [SqlTypeName.REAL, SqlTypeName.INTEGER, SqlTypeName.INTEGER]
+        String bound = XolveSql.bind(q, [20.5f, 2, 5])
+        assert bound == "SELECT region, COUNT(*) AS n FROM sales WHERE price > 20.5 AND region IN (2, 5) GROUP BY region"
+        assert sql.execute(bound, new CpuBackend()).rows*.get(0).sort() == [2, 5]
+        // a ? in a string, a quoted name or a comment isn't a parameter; quotes in a value are doubled
+        assert XolveSql.bind("SELECT 'a?' AS \"b?\", ? -- what?\n", ["it's"]) == "SELECT 'a?' AS \"b?\", 'it''s' -- what?\n"
+        try { XolveSql.bind('SELECT ?', []); assert false } catch (RexToXolve.Refused e) { assert e.message.contains('no value') }
+        // null-safe equality with a value (GINQ's ==) is plain equality: no IS NULL left in the plan
+        String nullSafe = 'SELECT id FROM sales WHERE region IS NOT DISTINCT FROM 2 AND price > 100'
+        assert !sql.plan(nullSafe).describe.join('\n').toLowerCase().contains('null')
+        assert sql.execute(nullSafe, new CpuBackend()).rows*.get(0).sort() ==
+                sql.execute('SELECT id FROM sales WHERE region = 2 AND price > 100', new CpuBackend()).rows*.get(0).sort()
     }
 
     @Test

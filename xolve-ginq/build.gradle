@@ -1,0 +1,54 @@
+plugins { id 'groovy' }
+
+// GINQ's SQL backend (GEP-26, Groovy 7's groovy-ginq-sql) over Xolve's Arrow Flight SQL service and Apache
+// Doris: the same GINQ query, translated to SQL by Groovy, run by each engine (DESIGN.md section 5zk). Built
+// against Groovy 7.0.0-SNAPSHOT from apache/groovy#2658 in the local Maven repository, so this module is only
+// included when that snapshot is there (settings.gradle). It holds no Xolve code: Xolve's Flight SQL service
+// runs in a JVM of its own, on Xolve's Groovy, and this demo reaches it over JDBC.
+def groovy7 = '7.0.0-SNAPSHOT'
+
+repositories {
+    mavenLocal { content { includeGroup 'org.apache.groovy' } }   // only the Groovy snapshot
+    mavenCentral()
+}
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+dependencies {
+    implementation "org.apache.groovy:groovy:$groovy7"
+    implementation "org.apache.groovy:groovy-sql:$groovy7"
+    implementation "org.apache.groovy:groovy-ginq:$groovy7"
+    implementation "org.apache.groovy:groovy-ginq-sql:$groovy7"
+    compileOnly 'org.jooq:jooq:3.19.36'          // the jooq-sql provider renders at compile time: MySQL's SQL for Doris
+    runtimeOnly "org.apache.arrow:flight-sql-jdbc-driver:$arrowVersion"
+    runtimeOnly 'com.mysql:mysql-connector-j:8.4.0'
+}
+
+configurations.configureEach {
+    resolutionStrategy.eachDependency { if (it.requested.group == 'org.apache.groovy') it.useVersion groovy7 }
+}
+
+def java21 = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+evaluationDependsOn(':xolve-flight')
+
+// GINQ over Xolve (its Flight SQL service, started here in its own JVM over build/sales) and Doris (Docker)
+tasks.register('ginqSqlDemo', JavaExec) {
+    group = 'application'
+    description = 'GINQ queries translated to SQL by groovy-ginq-sql (GEP-26), run on Xolve and on Apache Doris'
+    dependsOn 'classes', ':xolve-flight:classes'
+    mainClass = 'org.apache.xolve.ginq.GinqSqlDemo'
+    classpath = sourceSets.main.runtimeClasspath
+    javaLauncher = java21
+    jvmArgs '--add-opens=java.base/java.nio=ALL-UNNAMED'   // Arrow's Flight SQL JDBC driver
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+    doFirst {
+        File sales = rootProject.layout.buildDirectory.dir('sales').get().asFile
+        if (!sales.isDirectory()) throw new GradleException("no ${sales}: run ./gradlew runCpu once, which writes it")
+        // the demo starts Xolve's Flight SQL service itself, in a JVM of its own, and stops it however it ends
+        systemProperty 'xolve.server.java', java21.get().executablePath.asFile.path
+        systemProperty 'xolve.server.cp', project(':xolve-flight').sourceSets.main.runtimeClasspath.asPath
+        systemProperty 'xolve.server.log', layout.buildDirectory.file('flight-server.log').get().asFile.path
+        systemProperty 'xolve.flight.port', '32012'
+        systemProperty 'xolve.sales', sales.path
+    }
+}

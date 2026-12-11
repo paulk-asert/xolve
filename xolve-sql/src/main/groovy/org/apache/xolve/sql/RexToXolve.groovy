@@ -105,6 +105,8 @@ class RexToXolve {
             // the exact value is kept until the context says which type it is used in
             case 'decimal': return new Typed(new Lit(l.getValueAs(BigDecimal), 'double'), 'decimal')
         }
+        if (l.type.sqlTypeName in [SqlTypeName.CHAR, SqlTypeName.VARCHAR])
+            throw new Refused("a string in an expression or predicate ($l): Xolve's kernels compute and compare numbers; strings pass through")
         throw new Refused("literal $l of type ${l.type}")
     }
 
