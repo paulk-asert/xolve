@@ -14,17 +14,34 @@ import org.codehaus.groovy.control.CompilePhase
  * {@code 'qty > 100 ? price * 0.9 : price'}, {@code 'sqrt(price * price + tax * tax)'}.
  * Identifiers are columns, {@code == null}/{@code != null} are IS [NOT] NULL, and the ternary
  * operator is CASE WHEN. Nothing is ever executed by Groovy: we only walk the syntax tree.
+ * <p>
+ * Strings and dates: a column compared with a string ({@code category == 'books'}, {@code <},
+ * {@code !=}...), {@code category in ['books', 'toys']}, {@code category.startsWith('ga')} (also
+ * {@code endsWith}, {@code contains} and {@code like('g_r%')}) are string predicates ({@link StrPred}),
+ * which the host evaluates and the kernel combines. {@code date('2026-01-31')} is a DATE literal (a
+ * day count, as a DATE column holds), for comparisons with DATE columns.
  */
 @CompileStatic
 class ExprParser {
     private static final Map<String, String> ARITH = ['+': '+', '-': '-', '*': '*', '/': '/']
     private static final Set<String> CMP = ['>', '>=', '<', '<=', '==', '!='] as Set
+    private static final Map<String, String> FLIP = ['>': '<', '>=': '<=', '<': '>', '<=': '>=', '==': '==', '!=': '!=']
+
+    /** a string constant, while parsing: it must end up compared with a column (a StrPred) */
+    @groovy.transform.TupleConstructor
+    private static class StrLit extends Expr {
+        String value
+        boolean isPredicate() { false }
+        void collectColumns(Set<String> into) {}
+        String toString() { "'$value'" }
+    }
 
     static Expr parse(String text) { parse(text, [:]) }
 
     /**
      * As {@link #parse(String)}, with some names bound to values rather than columns: a Groovy
-     * closure's captured locals ({@link ClosureSource}). Only numbers (and null) can be bound.
+     * closure's captured locals ({@link ClosureSource}): numbers, null, strings (compared with a
+     * string column) and {@code java.time.LocalDate}s (compared with a DATE column).
      */
     static Expr parse(String text, Map<String, ?> bound) {
         List<ASTNode> nodes = new AstBuilder().buildFromString(CompilePhase.CONVERSION, true, text)
@@ -38,7 +55,14 @@ class ExprParser {
      * An expression from Groovy syntax already parsed: the string form's tree, or a closure's body
      * as the compiler sees it (xolve-groovy checks a closure's body with this at compile time).
      */
-    static Expr fromAst(Expression e, Map<String, ?> bound) { convert(e, bound) }
+    static Expr fromAst(Expression e, Map<String, ?> bound) {
+        def x = convert(e, bound)
+        Rewrites.transform(x) { Expr n ->
+            if (n instanceof StrLit) throw new IllegalArgumentException("a string (${n}) can only be compared with a column")
+            null
+        }
+        x
+    }
 
     private static Expr convert(Expression e, Map<String, ?> bound) {
         switch (e) {
@@ -52,12 +76,15 @@ class ExprParser {
                 if (bound.containsKey(name)) {
                     def v = bound[name]
                     if (v == null || v instanceof Number) return new Lit((Number) v)
-                    throw new IllegalArgumentException("$name is a ${v.getClass().simpleName}: only numbers can be used from a variable")
+                    if (v instanceof CharSequence) return new StrLit(v.toString())
+                    if (v instanceof java.time.LocalDate) return new Lit((int) ((java.time.LocalDate) v).toEpochDay(), 'int')
+                    throw new IllegalArgumentException("$name is a ${v.getClass().simpleName}: only numbers, strings and dates can be used from a variable")
                 }
                 return new Col(name)
             case ConstantExpression:
                 def v = ((ConstantExpression) e).value
                 if (v == null || v instanceof Number) return new Lit((Number) v)
+                if (v instanceof String) return new StrLit((String) v)
                 throw new IllegalArgumentException("Unsupported literal: $v")
             case UnaryMinusExpression:
                 return convert(((UnaryMinusExpression) e).expression, bound).negative()
@@ -68,8 +95,11 @@ class ExprParser {
                 return new Case([convert(t.booleanExpression, bound)], [convert(t.trueExpression, bound)], convert(t.falseExpression, bound))
             case MethodCallExpression:
                 def m = (MethodCallExpression) e
-                if (!m.implicitThis) throw new IllegalArgumentException("Unsupported call: ${m.text}")
+                if (!m.implicitThis) return stringMethod(m, bound)
                 def args = ((TupleExpression) m.arguments).expressions.collect { convert(it, bound) }
+                if (m.methodAsString == 'date' && args.size() == 1 && args[0] instanceof StrLit) {
+                    return new Lit((int) java.time.LocalDate.parse(((StrLit) args[0]).value).toEpochDay(), 'int')
+                }
                 if (m.methodAsString == 'isNull' && args.size() == 1) return args[0].isNull()
                 if (m.methodAsString == 'isNotNull' && args.size() == 1) return args[0].isNotNull()
                 return Exprs.call(m.methodAsString, *args)
@@ -86,13 +116,52 @@ class ExprParser {
             if (op == '==') return convert(b.leftExpression, bound).isNull()
             if (op == '!=') return convert(b.leftExpression, bound).isNotNull()
         }
+        if (op == 'in') return inList(b, bound)
         def l = convert(b.leftExpression, bound)
         def r = convert(b.rightExpression, bound)
+        if (l instanceof StrLit || r instanceof StrLit) {
+            if (!(op in CMP)) throw new IllegalArgumentException("a string can only be compared with a column, not used with $op: ${b.text}")
+            if (l instanceof Col && r instanceof StrLit) return new StrPred(((Col) l).name, op, [((StrLit) r).value])
+            if (r instanceof Col && l instanceof StrLit) return new StrPred(((Col) r).name, FLIP[op], [((StrLit) l).value])
+            throw new IllegalArgumentException("a string can only be compared with a column: ${b.text}")
+        }
         if (ARITH.containsKey(op)) return new Arith(op, l, r)
         if (op in CMP) return new Cmp(op, l, r)
         if (op == '&&') return new Logic('and', l, r)
         if (op == '||') return new Logic('or', l, r)
         throw new IllegalArgumentException("Unsupported operator: $op")
+    }
+
+    /** {@code column in ['a', 'b']} */
+    private static Expr inList(BinaryExpression b, Map<String, ?> bound) {
+        def col = convert(b.leftExpression, bound)
+        if (!(col instanceof Col) || !(b.rightExpression instanceof ListExpression)) {
+            throw new IllegalArgumentException("Unsupported: ${b.text} (in needs a column and a list of strings)")
+        }
+        def values = ((ListExpression) b.rightExpression).expressions.collect { Expression x ->
+            def v = convert(x, bound)
+            if (!(v instanceof StrLit)) throw new IllegalArgumentException("Unsupported: ${b.text} (in takes a list of strings)")
+            ((StrLit) v).value
+        }
+        new StrPred(((Col) col).name, 'in', values)
+    }
+
+    /** column.startsWith('x'), endsWith, contains, like('pattern') */
+    private static Expr stringMethod(MethodCallExpression m, Map<String, ?> bound) {
+        def target = m.objectExpression instanceof VariableExpression ? convert(m.objectExpression, bound) : null
+        def args = ((TupleExpression) m.arguments).expressions.collect { convert(it, bound) }
+        if (target instanceof Col && args.size() == 1 && args[0] instanceof StrLit) {
+            String v = ((StrLit) args[0]).value
+            String escaped = v.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+            String name = ((Col) target).name
+            switch (m.methodAsString) {
+                case 'startsWith': return new StrPred(name, 'like', [escaped + '%'])
+                case 'endsWith': return new StrPred(name, 'like', ['%' + escaped])
+                case 'contains': return new StrPred(name, 'like', ['%' + escaped + '%'])
+                case 'like': return new StrPred(name, 'like', [v])
+            }
+        }
+        throw new IllegalArgumentException("Unsupported call: ${m.text}")
     }
 
     private static boolean isNull(Expression e) {

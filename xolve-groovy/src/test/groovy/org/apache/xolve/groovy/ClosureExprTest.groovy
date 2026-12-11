@@ -92,11 +92,12 @@ class ClosureExprTest {
     }
 
     @Test
-    void aCapturedStringIsRefusedWithItsPlace() {
-        def r = 'north'
-        def e = assertThrows(IllegalArgumentException) { Query.parquet(sales).filter { stars == r } }
+    void aCapturedStringIsAStringPredicateAndRefusedElsewhereWithItsPlace() {
+        def r = 'books'
+        assertEquals([ExprParser.parse("category == 'books' && price > 20")], exprs(Query.parquet(sales).filter { category == r && price > 20 }))
+        def e = assertThrows(IllegalArgumentException) { Query.parquet(sales).filter { price * r > 1 } }
         assertTrue(e.message.startsWith('ClosureExprTest.groovy:'), e.message)
-        assertTrue(e.message.contains('r is a String'), e.message)
+        assertTrue(e.message.contains("can only be compared with a column"), e.message)
     }
 
     @Test
@@ -159,7 +160,7 @@ class ClosureExprTest {
                 price = 'cheap'
                 Query.parquet(file).filter { price > 1 }''')
         }
-        assertTrue(e.message.contains('price is a String'), e.message)
+        assertTrue(e.message.contains('can only be compared with a column'), e.message)
     }
 
     @Test

@@ -16,6 +16,10 @@ import org.apache.xolve.expr.JoinValue
 import org.apache.xolve.expr.Logic
 import org.apache.xolve.expr.Not
 import org.apache.xolve.expr.Rewrites
+import org.apache.xolve.expr.StrPred
+import org.apache.xolve.expr.Cmp
+import org.apache.xolve.expr.Lit
+import org.apache.xolve.expr.IsNull
 import org.apache.xolve.memory.MemoryBudget
 import org.apache.xolve.memory.MemoryBudgetExceeded
 import org.apache.xolve.io.WriteFormat
@@ -618,6 +622,70 @@ class Query {
         passThrough(op) + (Map<String, Expr>) step.exprs
     }
 
+    /** the expressions a step evaluates */
+    private static List<Expr> stepExprs(Map<String, Object> step) {
+        switch (step.kind) {
+            case 'filter': return [(Expr) step.expr]
+            case 'project': case 'extend': return ((Map<String, Expr>) step.exprs).values().toList()
+        }
+        []
+    }
+
+    /** the string columns e tests (string predicates, IS NULL on a string column), into {@code into} */
+    private static void stringColumns(Expr e, Map<String, org.apache.arrow.vector.types.pojo.Field> fields, Set<String> into) {
+        Rewrites.transform(e) { Expr n ->
+            def p = asStringPredicate(n, fields)
+            if (p != null && fields[p.column]?.type instanceof org.apache.arrow.vector.types.pojo.ArrowType.Utf8) into << p.column
+            p == null ? null : n
+        }
+    }
+
+    private int stringPredicates
+
+    /**
+     * e with each string predicate replaced by a test of a planner's INT column (1, 0 or NULL) that a
+     * StringPredicateOperator fills on the host, into {@code preds}: what kernels can't read, they
+     * read as an INT
+     */
+    private Expr lowerStrings(Expr e, Map<String, org.apache.arrow.vector.types.pojo.Field> fields, Map<String, StrPred> preds) {
+        if (e == null) return null
+        Rewrites.transform(e) { Expr n ->
+            def p = asStringPredicate(n, fields)
+            if (p == null) return null
+            String name = "#str${stringPredicates++}".toString()
+            preds[name] = p
+            (Expr) new Cmp('==', new Col(name), new Lit(1, 'int'))
+        }
+    }
+
+    private Map<String, Expr> lowerStrings(Map<String, Expr> exprs, Map<String, org.apache.arrow.vector.types.pojo.Field> fields, Map<String, StrPred> preds) {
+        exprs == null ? null : exprs.collectEntries { String k, Expr e -> [k, lowerStrings(e, fields, preds)] } as Map<String, Expr>
+    }
+
+    /**
+     * n as one string predicate, or null: a StrPred; IS [NOT] NULL on a string column; an OR of
+     * equalities and INs on one string column (as SQL's IN arrives, expanded), as one IN
+     */
+    private static StrPred asStringPredicate(Expr n, Map<String, org.apache.arrow.vector.types.pojo.Field> fields) {
+        if (n instanceof StrPred) return (StrPred) n
+        if (n instanceof IsNull && ((IsNull) n).operand instanceof Col) {
+            String c = ((Col) ((IsNull) n).operand).name
+            if (fields[c]?.type instanceof org.apache.arrow.vector.types.pojo.ArrowType.Utf8) return new StrPred(c, ((IsNull) n).negated ? 'isnotnull' : 'isnull', [])
+        }
+        if (n instanceof Logic && ((Logic) n).op == 'or') {
+            List<Expr> parts = disjuncts(n)
+            if (parts.every { it instanceof StrPred && ((StrPred) it).op in ['==', 'in'] } &&
+                    parts.collect { ((StrPred) it).column }.unique().size() == 1) {
+                return new StrPred(((StrPred) parts[0]).column, 'in', parts.collectMany { ((StrPred) it).values }.unique())
+            }
+        }
+        null
+    }
+
+    private static List<Expr> disjuncts(Expr e) {
+        e instanceof Logic && ((Logic) e).op == 'or' ? disjuncts(((Logic) e).left) + disjuncts(((Logic) e).right) : [e]
+    }
+
     private static Expr toExpr(Object o) {
         if (o instanceof Expr) return (Expr) o
         if (o instanceof Closure) return ClosureSource.expr((Closure) o)   // xolve-groovy kept its source
@@ -714,6 +782,11 @@ class Query {
             def scanPart = Rewrites.and(Rewrites.conjuncts((Expr) steps[0].expr).findAll { !Rewrites.hasJoin(it) })
             if (scanPart != null) ((org.apache.xolve.ops.FilterableScan) scan).pushFilter(scanPart)
         }
+        // string columns a string predicate tests: the scan gives their codes, so each distinct string is tested once
+        if (scan instanceof org.apache.xolve.ops.ParquetScan) {
+            def coded = ((org.apache.xolve.ops.ParquetScan) scan).codedColumns
+            steps.each { Map<String, Object> s -> stepExprs(s).each { Expr e -> stringColumns(e, scan.outputFields, coded) } }
+        }
         Operator op = scan
         int i = 0
         def fused = fuse && scan instanceof Scan ? tryFuse(steps, (Scan) scan, backend, newAllocator('aggregate')) : null
@@ -727,15 +800,30 @@ class Query {
                     Map<String, Expr> projections = null
                     if (next?.kind == 'project') { projections = (Map<String, Expr>) next.exprs; i++ }   // fuse
                     else if (next?.kind == 'extend' && !hostColumns(next)) { projections = extended(op, next); i++ }
-                    op = attach(new ComputeOperator(op, (Expr) step.expr, projections, backend, allocator))
+                    Map<String, StrPred> preds = [:]
+                    def before = op
+                    Expr condition = lowerStrings((Expr) step.expr, op.outputFields, preds)
+                    projections = lowerStrings(projections, op.outputFields, preds)
+                    if (preds) {
+                        op = attach(new StringPredicateOperator(op, preds, allocator))
+                        newAllocator('filter')
+                        if (projections == null) projections = passThrough(before)   // the predicates' columns stay the planner's
+                    }
+                    op = attach(new ComputeOperator(op, condition, projections, backend, allocator))
                     break
                 case 'project':
-                    op = attach(new ComputeOperator(op, null, (Map<String, Expr>) step.exprs, backend, allocator))
+                    Map<String, StrPred> preds = [:]
+                    def exprs = lowerStrings((Map<String, Expr>) step.exprs, op.outputFields, preds)
+                    if (preds) { op = attach(new StringPredicateOperator(op, preds, allocator)); newAllocator('project') }
+                    op = attach(new ComputeOperator(op, null, exprs, backend, allocator))
                     break
                 case 'extend':
                     def host = hostColumns(step)
-                    def kernelSide = ((Map<String, Expr>) step.exprs).findAll { String k, Expr e -> !host.containsKey(k) }
-                    if (kernelSide) op = attach(new ComputeOperator(op, null, passThrough(op) + kernelSide, backend, allocator))
+                    Map<String, StrPred> preds = [:]
+                    def kernelSide = lowerStrings(((Map<String, Expr>) step.exprs).findAll { String k, Expr e -> !host.containsKey(k) }, op.outputFields, preds)
+                    def passing = passThrough(op)
+                    if (preds) { op = attach(new StringPredicateOperator(op, preds, allocator)); newAllocator('extend') }
+                    if (kernelSide) op = attach(new ComputeOperator(op, null, passing + kernelSide, backend, allocator))
                     if (host) {
                         if (kernelSide) newAllocator('join columns')
                         op = attach(new JoinColumnsOperator(op, host, allocator))

@@ -23,9 +23,15 @@ import org.apache.xolve.expr.*
  *   DECIMAL or DOUBLE operand makes it double, so {@code price > 20.1} compares exactly</li>
  *   <li>division of floating point values is IEEE (x / 0 is Infinity or NaN), as Calcite computes it</li>
  * </ul>
+ * Strings: a string column compared with a string literal (=, <>, <, <=, >, >=, and so IN), LIKE
+ * and IS [NOT] NULL are string predicates ({@link StrPred}), which the host evaluates and the
+ * kernel combines; a CHAR literal's trailing spaces are dropped (SQL's PAD SPACE, and Calcite pads
+ * an IN list's literals to one length). DATE is a day count, an INT to the kernels, and a DATE
+ * literal is its day count.
+ * <p>
  * Refused, with the reason: arithmetic typed INTEGER, BIGINT or DECIMAL (Xolve computes in
- * floating point), casts to integers from floating point, strings beyond a bare column, and
- * operators with no kernel equivalent.
+ * floating point), casts to integers from floating point, strings beyond a bare column compared
+ * with constants, and operators with no kernel equivalent.
  */
 @CompileStatic
 class RexToXolve {
@@ -58,7 +64,8 @@ class RexToXolve {
         switch (t.sqlTypeName) {
             case SqlTypeName.INTEGER:
             case SqlTypeName.SMALLINT:
-            case SqlTypeName.TINYINT: return 'int'
+            case SqlTypeName.TINYINT:
+            case SqlTypeName.DATE: return 'int'      // a day count
             case SqlTypeName.REAL: return 'float'
             case SqlTypeName.FLOAT:
             case SqlTypeName.DOUBLE: return 'double'
@@ -136,9 +143,14 @@ class RexToXolve {
                 for (int i = 1; i < c.operands.size(); i++) e = new Logic(op, e, predicate(c.operands[i]))
                 return new Typed(e, 'bool')
             case SqlKind.NOT: return new Typed(new Not(predicate(c.operands[0])), 'bool')
+            case SqlKind.LIKE:
+                return new Typed(like(c), 'bool')
             case SqlKind.IS_NULL:
             case SqlKind.IS_NOT_NULL:
                 def operand = translate(c.operands[0])
+                if (operand.type == 'string' && operand.expr instanceof Col) {
+                    return new Typed(new StrPred(((Col) operand.expr).name, kind == SqlKind.IS_NOT_NULL ? 'isnotnull' : 'isnull', []), 'bool')
+                }
                 // kernels read numeric columns only (a string column's validity isn't device memory yet)
                 if (operand.type == 'string') throw new Refused("IS NULL on a string column: $c")
                 return new Typed(new IsNull(operand.expr, kind == SqlKind.IS_NOT_NULL), 'bool')
@@ -249,12 +261,48 @@ class RexToXolve {
         new Typed(new Arith(op, as(translate(c.operands[0]), type, c), as(translate(c.operands[1]), type, c)), type)
     }
 
+    static final Map<String, String> FLIP = ['>': '<', '>=': '<=', '<': '>', '<=': '>=', '==': '==', '!=': '!=']
+
     private Typed cmp(String op, RexCall c) {
+        String lc = stringColumn(c.operands[0]), rc = stringColumn(c.operands[1])
+        String lv = stringLiteral(c.operands[0]), rv = stringLiteral(c.operands[1])
+        if (lc != null && rv != null) return new Typed(new StrPred(lc, op, [rv]), 'bool')
+        if (rc != null && lv != null) return new Typed(new StrPred(rc, FLIP[op], [lv]), 'bool')
         def l = translate(c.operands[0]), r = translate(c.operands[1])
         [l, r].each { Typed t -> if (t.type == 'string') throw new Refused("string comparison $c") }
         String type = l.type == 'int' && r.type == 'int' ? 'int'
                 : [l.type, r.type].any { it in ['double', 'decimal', 'bigint'] } ? 'double' : 'float'
         new Typed(new Cmp(op, as(l, type, c), as(r, type, c)), 'bool')
+    }
+
+    /** the column, if n is a string column (or a cast of one to another string type) */
+    private String stringColumn(RexNode n) {
+        if (n instanceof RexCall && ((RexCall) n).kind == SqlKind.CAST && kernelType(n.type) == 'string') n = ((RexCall) n).operands[0]
+        n instanceof RexInputRef && kernelType(n.type) == 'string' ? names[((RexInputRef) n).index] : null
+    }
+
+    /** the value, if n is a string literal (or a cast of one): a CHAR's padding dropped */
+    private static String stringLiteral(RexNode n) {
+        if (n instanceof RexCall && ((RexCall) n).kind == SqlKind.CAST && kernelType(n.type) == 'string') n = ((RexCall) n).operands[0]
+        if (!(n instanceof RexLiteral) || kernelType(n.type) != 'string' || ((RexLiteral) n).null) return null
+        String v = ((RexLiteral) n).getValueAs(String)
+        n.type.sqlTypeName == SqlTypeName.CHAR ? v.replaceFirst(/ +$/, '') : v
+    }
+
+    /** column LIKE 'pattern' [ESCAPE 'c'], as the matcher reads patterns (backslash escapes) */
+    private Expr like(RexCall c) {
+        String col = stringColumn(c.operands[0])
+        String pattern = c.operands.size() > 1 ? stringLiteral(c.operands[1]) : null
+        if (col == null || pattern == null) throw new Refused("LIKE other than a string column against a pattern: $c")
+        String escape = c.operands.size() > 2 ? stringLiteral(c.operands[2]) : null
+        def p = new StringBuilder()
+        for (int i = 0; i < pattern.length(); i++) {
+            char ch = pattern.charAt(i)
+            if (escape != null && escape.length() == 1 && ch == escape.charAt(0) && i + 1 < pattern.length()) p.append('\\').append(pattern.charAt(++i))
+            else if (ch == (char) '\\') p.append('\\\\')                  // a backslash is literal without ESCAPE
+            else p.append(ch)
+        }
+        new StrPred(col, 'like', [p.toString()])
     }
 
     private Typed cast(RexCall c, String type) {

@@ -52,7 +52,20 @@ class DeviceColumn implements AutoCloseable {
     private final ArrowBuf validityAlloc
 
     static boolean supports(ArrowType type) {
-        isFloat4(type) || isFloat8(type) || isInt32(type)
+        isFloat4(type) || isFloat8(type) || isInt32(type) || isDate32(type)
+    }
+
+    /**
+     * DATE: a day count since 1970-01-01, in 32 bits, as Arrow's DateDayVector and Parquet's DATE
+     * hold it. Kernels see it as an INT column (compared with day-count literals); it keeps its type,
+     * so it comes out as a date.
+     */
+    static boolean isDate32(ArrowType type) {
+        type instanceof ArrowType.Date && ((ArrowType.Date) type).unit == org.apache.arrow.vector.types.DateUnit.DAY
+    }
+
+    static Field date32(String name, boolean nullable = true) {
+        new Field(name, new FieldType(nullable, new ArrowType.Date(org.apache.arrow.vector.types.DateUnit.DAY), null), null)
     }
 
     /**
@@ -200,7 +213,9 @@ class DeviceColumn implements AutoCloseable {
 
     void setInt(int i, int v) {
         def x = vector
-        if (x instanceof IntVector) x.set(i, v) else throw notA('INT')
+        if (x instanceof IntVector) x.set(i, v)
+        else if (x instanceof org.apache.arrow.vector.DateDayVector) x.set(i, v)
+        else throw notA('INT')
     }
 
     void setDouble(int i, double v) {

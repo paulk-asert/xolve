@@ -21,6 +21,13 @@ class Rewrites {
                 def c = (Case) e
                 return new Case(c.conditions.collect { substitute(it, columns) }, c.values.collect { substitute(it, columns) },
                         c.otherwise == null ? null : substitute(c.otherwise, columns))
+            case StrPred:
+                // a string predicate reads a column by name: a renamed column renames it
+                def sp = (StrPred) e
+                def to = columns[sp.column]
+                if (to == null) return e
+                if (to instanceof Col) return new StrPred(((Col) to).name, sp.op, sp.values)
+                throw new UnsupportedOperationException("a string predicate over a computed value: $e with ${sp.column} = $to")
             case JoinMatch: def m = (JoinMatch) e; return new JoinMatch(m.table, substitute(m.key, columns))
             case JoinValue: def j = (JoinValue) e; return new JoinValue(j.table, substitute(j.key, columns), j.column)
             case SpatialRelate: def sr = (SpatialRelate) e; return new SpatialRelate(sr.op, substitute(sr.x, columns), substitute(sr.y, columns), sr.shape)
@@ -30,6 +37,31 @@ class Rewrites {
                 return c instanceof Col ? new VectorSimilarity(vs.metric, c, vs.query) : vs   // only a renamed column substitutes
         }
         throw new UnsupportedOperationException("can't rewrite $e")
+    }
+
+    /**
+     * e rebuilt bottom-up: each node is first offered to {@code f}; a non-null answer replaces it
+     * (its children aren't visited), null keeps it and its children are rewritten.
+     */
+    static Expr transform(Expr e, java.util.function.Function<Expr, Expr> f) {
+        def r = f.apply(e)
+        if (r != null) return r
+        switch (e) {
+            case Cast: def c = (Cast) e; return new Cast(transform(c.operand, f), c.type)
+            case Arith: def a = (Arith) e; return new Arith(a.op, transform(a.left, f), transform(a.right, f))
+            case Cmp: def c = (Cmp) e; return new Cmp(c.op, transform(c.left, f), transform(c.right, f), c.totalOrder)
+            case Logic: def g = (Logic) e; return new Logic(g.op, transform(g.left, f), transform(g.right, f))
+            case Not: return new Not(transform(((Not) e).operand, f))
+            case IsNull: def n = (IsNull) e; return new IsNull(transform(n.operand, f), n.negated)
+            case Call: def c = (Call) e; return new Call(c.function, c.args.collect { transform(it, f) }, c.type, c.model)
+            case Case:
+                def c = (Case) e
+                return new Case(c.conditions.collect { transform(it, f) }, c.values.collect { transform(it, f) },
+                        c.otherwise == null ? null : transform(c.otherwise, f))
+            case JoinMatch: def m = (JoinMatch) e; return new JoinMatch(m.table, transform(m.key, f))
+            case JoinValue: def j = (JoinValue) e; return new JoinValue(j.table, transform(j.key, f), j.column)
+        }
+        e   // leaves, and nodes whose children are columns only
     }
 
     /** the conjuncts of an AND tree */
@@ -48,7 +80,7 @@ class Rewrites {
             case JoinMatch: case JoinValue: return true
             case SpatialRelate: return hasJoin(((SpatialRelate) e).x) || hasJoin(((SpatialRelate) e).y)
             case VectorSimilarity: return false
-            case Col: case Lit: case PredLit: return false
+            case Col: case Lit: case PredLit: case StrPred: return false
             case Cast: return hasJoin(((Cast) e).operand)
             case Arith: return hasJoin(((Arith) e).left) || hasJoin(((Arith) e).right)
             case Cmp: return hasJoin(((Cmp) e).left) || hasJoin(((Cmp) e).right)

@@ -95,10 +95,10 @@ class XolveFlightSqlTest {
         assert info.size() == 2
         assert info.toString().contains('Xolve')
         try {
-            client.execute("SELECT COUNT(*) FROM sales WHERE category = 'books'")
-            assert false, 'a VARCHAR filter should be refused'
+            client.execute("SELECT COUNT(*) FROM sales WHERE UPPER(category) = 'BOOKS'")
+            assert false, 'a function of a string should be refused'
         } catch (FlightRuntimeException e) {
-            assert e.message.contains("Xolve can't run this") && e.message.contains('VARCHAR')
+            assert e.message.contains("Xolve can't run this") && e.message.contains('UPPER')
         }
     }
 

@@ -65,6 +65,7 @@ class ParquetTable extends FileTable {
                 boolean plain64 = f.logicalTypeAnnotation == null || f.logicalTypeAnnotation instanceof LogicalTypeAnnotation.IntLogicalTypeAnnotation
                 return plain64 ? SqlTypeName.BIGINT : null
             case PrimitiveType.PrimitiveTypeName.INT32:
+                if (f.logicalTypeAnnotation instanceof LogicalTypeAnnotation.DateLogicalTypeAnnotation) return SqlTypeName.DATE
                 boolean plain = f.logicalTypeAnnotation == null || f.logicalTypeAnnotation instanceof LogicalTypeAnnotation.IntLogicalTypeAnnotation
                 return plain ? SqlTypeName.INTEGER : null
             case PrimitiveType.PrimitiveTypeName.BINARY:

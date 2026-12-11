@@ -53,8 +53,9 @@ class SqlDemo {
             WHERE EXISTS (SELECT 1 FROM regions r WHERE r.region = s.region AND r.weight > 1)
             GROUP BY t.quarter
             ORDER BY t.quarter''',
-        'refused: strings in a predicate': '''
-            SELECT COUNT(*) FROM sales WHERE category = 'books\'''',
+        'strings in a predicate: tested on the host once per distinct string, combined in the kernel': '''
+            SELECT region, COUNT(*) AS n, SUM(price * qty) AS revenue FROM sales
+            WHERE category IN ('books', 'toys') AND review IS NULL AND price > 20 GROUP BY region''',
         'refused: integer arithmetic': '''
             SELECT id * 2 AS twice FROM sales WHERE region = 3''',
     ]

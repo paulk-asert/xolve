@@ -692,7 +692,7 @@ GROUP BY is split the way distributed engines split it. Calcite's `RelBuilder` r
 aggregate into partials (an AVG becomes a SUM and a COUNT), `RelToSqlConverter` renders them back
 to SQL for the workers, `Combine.perKey` merges the partials (SUMs add, MINs and MAXs compare,
 NULLs are skipped), and a last step finishes the AVGs. It is all or nothing: a query Xolve can't
-run (a string predicate, say) is refused while the pipeline is built, with the reason.
+run (a function of a string, say) is refused while the pipeline is built, with the reason.
 
 **`XolveTableProvider`: Beam SQL over Xolve tables.** Beam SQL plans the query itself. Its
 push-down rule offers each table the filters (as Calcite `RexNode`s) and the columns it needs; the
@@ -716,6 +716,7 @@ string key, and rows out.
 | GROUP BY region: SUM, COUNT, AVG | 27,955 ms | 16,712 ms (filters pushed) | **111 ms** | 64 ms |
 | a filter and a computed column | 28,894 ms | **137 ms** | 133 ms | 112 ms |
 | a string filter plus GROUP BY | 31,481 ms | 13,199 ms (`tax > 0` pushed, `<>` stays in Beam) | refused | |
+| the same, since §5zm | 29,257 ms | 8,324 ms (both pushed) | **205 ms** | 395 ms |
 
 The answers agree everywhere (within 3e-6 for sums, which are accumulated in different orders).
 With `backend=gpu` the fused stages run on Metal inside Beam's workers, with the same answers.
@@ -730,7 +731,7 @@ backend, best of 2:
 |---|---|---|---|---|
 | GROUP BY region: SUM, COUNT, AVG | 17,233 ms | 3,481 ms | **593 ms** | 63 ms |
 | a filter and a computed column | 13,932 ms | **519 ms** | 517 ms | 111 ms |
-| a string filter plus GROUP BY | 13,626 ms | 2,310 ms | refused | |
+| a string filter plus GROUP BY | 13,626 ms | 2,310 ms | refused before §5zm; not re-measured here | |
 
 A one-row pipeline costs 492 ms on this runner (37 ms on the Direct runner): that is the floor
 for any Flink job here, so `XolveRead`'s GROUP BY is about 100 ms of work. Flink makes Beam's own
@@ -751,7 +752,7 @@ rows, CPU backend, best of 2:
 |---|---|---|---|---|
 | GROUP BY region: SUM, COUNT, AVG | 4,517 ms | 3,235 ms | **159 ms** | 50 ms |
 | a filter and a computed column | 3,590 ms | **78 ms** | 88 ms | 122 ms |
-| a string filter plus GROUP BY | 3,184 ms | 1,909 ms | refused | |
+| a string filter plus GROUP BY | 3,184 ms | 1,909 ms | refused before §5zm; not re-measured here | |
 
 A job costs 242 ms here. Beam's own execution is much faster on Spark than on Flink or the Direct
 runner (4.5 s, 17 s and 28 s for the GROUP BY), so the table path gains least on Spark: it still
@@ -2221,7 +2222,7 @@ need the string form.
 
 Tested (`ClosureExprTest`): EXAMPLES' first query and four more filters give the same expressions
 and rows both ways; captured locals and a script's binding variables bind by value at creation; a
-captured string, or a string binding variable under a column's name, is refused with its place; four kinds of bad body are compile errors in a chain and run-time errors outside one;
+captured string compared with a column is a string predicate (§5zm), and one used elsewhere, or a string binding variable under a column's name, is refused with its place; four kinds of bad body are compile errors in a chain and run-time errors outside one;
 `@CompileStatic` chains compile; other `filter` calls are unchanged.
 
 ## 5zc. Built: Apache Paimon tables (`xolve-paimon/`)
@@ -2826,15 +2827,16 @@ compile time only, for a named dialect. Xolve needed two changes for this:
 | revenue per category, `price > ?`, GROUP BY, ORDER BY | 198 ms | 46 ms | the same |
 | orders per region, `price < ?`, GROUP BY, HAVING `COUNT(*) > ?` | 79 ms | 60 ms | the same |
 | the five dearest orders in a region: `==`, ORDER BY, LIMIT `?` | 946 ms | 27 ms | the same |
-| orders per region, `category == ?` (a string predicate) | refused | 18 ms | |
+| orders per region, `category == ?` (a string predicate) | refused; 121 ms since §5zm | 18 ms | the same since §5zm |
 
 Doris is faster on every query, as expected:
 * It holds the rows in its own storage, while Xolve reads the Parquet files for every query.
 * Xolve sorts on the host: the top five reads all of the region's rows, about 500,000, and sorts
   them there.
-* The refusal is a documented limit (strings or dictionaries in kernels, item 5 of the roadmap).
+* The refusal was a documented limit (strings or dictionaries in kernels, item 5 of the roadmap).
   Its reason now says so ("Xolve's kernels compute and compare numbers; strings pass through"),
-  where before it named the placeholder literal.
+  where before it named the placeholder literal. Since §5zm the query runs on Xolve (121 ms), with
+  Doris's answer.
 
 What the demo shows is GINQ written once and translated twice: Xolve takes the ANSI form as a
 plain Calcite client would, and gives the same answers as Doris.
@@ -2895,6 +2897,88 @@ The Kafka and Avro side takes no Xolve code: it's configuration plus one convert
 Xolve works on the Parquet files the sink writes. A query sees what has been committed, up to one
 commit interval behind the topic.
 
+## 5zm. Built: string predicates and DATE columns
+
+Before this, a filter on a string column was the most common refusal. It appeared in the Beam
+tables (§5i), in the GINQ demo (§5zk), in Superset's filters (§5s) and in Ossie's metrics (item 24),
+and each refusal sent the whole query back to the engine.
+
+**Strings stay off the device.** Kernels read numbers only, so a string predicate is evaluated on
+the host and its answer handed to the kernel as a number:
+* **The IR node.** `StrPred` is a string column against constants: `=`, `<>`, `<`, `<=`, `>`, `>=`,
+  `IN`, `LIKE`, `IS NULL` and `IS NOT NULL`.
+* **The host step.** At build time the planner gives each predicate a hidden INT column (`#str0`,
+  `#str1`...), and a `StringPredicateOperator` fills it on the host with 1, 0 or NULL. The kernel
+  sees `#str0 == 1`.
+* **What follows from that:**
+  * a string predicate combines with the rest of the filter or a CASE in one kernel: AND, OR, NOT
+    and three-valued logic, on the CPU or the GPU;
+  * the hidden columns are the planner's own and never reach the output.
+* **Once per distinct string.** Where the scan gives scan-wide string codes (`StringCodes`: each
+  Parquet dictionary page mapped once), the predicate is tested once per distinct string, and each
+  row looks up its code's answer. Elsewhere (ORC, another engine's batches, rows after a join)
+  strings are tested row by row, on the bytes, without decoding.
+* **The order of strings.** Comparisons use UTF-8 bytes, unsigned, which is code point order:
+  Spark's order and the order of Parquet's statistics. `LIKE` takes `%` and `_`, and a backslash
+  escapes (SQL's `ESCAPE` is translated to it).
+* **Pruning.** Row groups are pruned by string min and max: `=`, `IN`, `<>`, the ranges, and
+  `LIKE` by its literal prefix. Over seven files, one per category, `category = 'music'` reads one
+  file and `LIKE 'ga%'` reads two.
+
+**Where the predicates come from:**
+* **The DSL:** `category == 'books'`, `category in ['books', 'toys']`, `category.startsWith('ga')`
+  (also `endsWith`, `contains`, `like('g_r%')`), `review == null`. A closure's captured `String`
+  locals work too. A string anywhere else (in arithmetic, say) is refused, with its place.
+* **SQL, through Calcite:** string comparisons with literals, `IN` (Calcite's SEARCH, expanded into
+  ORs and merged back into one IN), `LIKE` with or without `ESCAPE`, and `IS [NOT] NULL`. A CHAR
+  literal's trailing spaces are dropped (SQL's PAD SPACE). Still refused, with the reason: two
+  string columns compared with each other, and functions of strings (`UPPER`...).
+* **The other front ends** reach Xolve through this SQL path, so they gain it unchanged: Flight
+  SQL, Superset, GINQ's SQL backend, Beam and Wayang, and the Kyuubi JDBC engine. GINQ's
+  `category == 'garden'` (§5zk), refused before, now runs in 121 ms and gives Doris's counts.
+* **Not yet Spark.** `SparkTranslator` builds its own kernel inputs from Spark's columns, so it
+  needs its own host step for strings. It's a contained follow-up (roadmap item 5).
+
+**DATE** is a 32-bit day count since 1970-01-01, the layout of Parquet's DATE and of Arrow's
+`DateDayVector`:
+* **On the device** it's an INT column (`DeviceColumn.isDate32`), so comparisons and `BETWEEN`
+  need no new kernels, and the INT pruning applies.
+* **Out of the query** it keeps its type: a pass-through column, a GROUP BY key and a result row
+  are dates, and results give `java.time.LocalDate`.
+* **Literals:** SQL's `DATE '2026-02-01'`, the DSL's `date('2026-02-01')`, and a closure's
+  `LocalDate` locals.
+* **Not yet:** date arithmetic, `EXTRACT`, and TIMESTAMP (64-bit, so it waits for int64 on the
+  device).
+
+**Tested:**
+* `StringsAndDatesTest`: 19 DSL filters against plain Groovy over the same seeded rows, with
+  string, NULL and numeric mixes; grouping and CASE; pruning; code point order; DATE filters,
+  keys and results.
+* `XolveSqlTest`: 13 new SQL queries (strings, IN, LIKE and NOT LIKE, NULLs, CASE, HAVING on a
+  string key, DATE ranges and keys) against Calcite's own execution.
+* `OrcSqlTest`: a string filter over ORC (row by row), against Calcite.
+* Every module's tests pass: 237 tests in 43 modules. The tests that pinned the old refusals now
+  pin what is still refused.
+
+**Measured** (4M rows, M-series Mac, indicative):
+* **Two predicates by code.** `category IN ('books', 'toys') AND review IS NULL AND price > 20`
+  with a GROUP BY: the two string predicates take about 52 ms of host time (8M lookups by code,
+  none row by row), and the query 189 ms in all.
+* **Not yet fused with the aggregate.** A string-filtered GROUP BY runs as a filter kernel then
+  the hash aggregate, so it doesn't yet fuse into one kernel with the aggregate (§5d).
+* **Beam, Direct runner, best of 2:**
+
+| a string filter plus GROUP BY | before | now |
+|---|---|---|
+| Beam SQL alone | 31,481 ms | 29,257 ms |
+| Beam SQL + Xolve table | 13,199 ms (`<>` stayed in Beam) | 8,324 ms (`<>` pushed into Xolve) |
+| `XolveRead` | refused | **205 ms** |
+| Xolve SQL directly | | 395 ms |
+
+The answers agree with Beam's own (within 2e-6). Xolve SQL directly is slower than `XolveRead`
+here: its GROUP BY on a string key hashes every row on one thread, while `XolveRead` runs a
+partial aggregate per file in parallel.
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -2934,7 +3018,7 @@ commit interval behind the topic.
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zl; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zm; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -2946,8 +3030,13 @@ builds on.
 3. **Drivers per split:** whole pipelines in parallel, Velox-style, rather than parallel decoding
    under one pipeline (§5f).
 4. **A Vector API CPU backend** for the generated kernels (jitNN's CPU backend is the model).
-5. **Types:** int64 and double on the device (with the fp64 check), dates, decimals on the CPU,
-   and strings or dictionaries in kernels (including a string column's validity, §5h).
+5. **Types:** string predicates and DATE columns are built (§5zm). Next:
+   * string predicates in Spark's translator, which builds its own kernel inputs;
+   * string-filtered GROUP BYs fused with the aggregate (§5d), with the codes' answers on the device;
+   * functions of strings (`UPPER`, `SUBSTRING`, `LENGTH`) and string-to-string comparisons;
+   * date arithmetic and `EXTRACT`, then TIMESTAMP with int64 on the device, which Superset's time
+     grains (item 23) need;
+   * int64 and double on the device (with the fp64 check), and decimals on the CPU.
 6. **Drift-aware placement** is built (§4): drift-sensitive functions stay off the GPU unless drift
    is allowed, except in a model's expressions. Still to do: a way to mark a model that arrives as
    SQL (a hint or a registered function, so the Beam demo needn't allow all drift), and `EXPLAIN`
@@ -3108,9 +3197,8 @@ builds on.
     alone" and "with Xolve" in the Spark tables (§5e, §5zg), to show where a fused JVM/GPU kernel
     beats a native CPU engine and where it doesn't.
 37. **GINQ's SQL backend** (§5zk runs GEP-26's translated SQL on Xolve and Doris): Spark through
-    Kyuubi as a third engine; GINQ's mixed mode, when GEP-26 has it, with Xolve as the database side;
-    and string equality against a bound value in the kernels (item 5), which GINQ's `==` on a string
-    column needs.
+    Kyuubi as a third engine; and GINQ's mixed mode, when GEP-26 has it, with Xolve as the database
+    side. (GINQ's `==` on a string column runs since §5zm.)
 38. **Apache Kafka, read by Xolve** (§5zl reaches Kafka through Iceberg): a bounded read of a topic,
     as for Fluss (§5zi). It would list each partition's offsets when the query starts, read up to
     them, and convert Avro records to Arrow columns through Arrow Java's Avro adapter. Its value is

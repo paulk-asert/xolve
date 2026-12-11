@@ -224,6 +224,12 @@ roadmap item 11 has what Xolve would need.
 * *§5zl: Groovy's `Path.text`* comes from the `groovy-nio` module, which a module that only has
   `groovy` lacks: there it's a MissingPropertyException at run time. `path.toFile().text` works anywhere.
 
+* *[§5zm](DESIGN.md#5zm-built-string-predicates-and-date-columns): Arrow's `DateDayVector.getObject`*
+  returns an `Integer` (the day count), not a date, so each place that reads rows (Xolve's results,
+  XolveSql's rows) turns it into a `LocalDate` itself. Calcite's DATE literal gives the same day count
+  from `getValueAs(Integer)`, and its own engine keeps DATE values as `Integer`s inside, so a table
+  Calcite scans hands it the count, not a date.
+
 ## Upstream asks
 
 Changes in other projects that would make Xolve's integrations simpler or faster.

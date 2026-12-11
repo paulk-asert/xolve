@@ -26,7 +26,7 @@ class BeamDemo {
         'GROUP BY: revenue by region': 'SELECT region, SUM(price * qty * (1 + tax)) AS revenue, COUNT(*) AS n, AVG(price) AS avg_price ' +
                 'FROM sales WHERE price > 20 AND qty IS NOT NULL GROUP BY region',
         'rows out: a filter and a computed column': 'SELECT id, category, price * qty AS revenue FROM sales WHERE qty > 18 AND price > 199',
-        'a string filter Xolve leaves to Beam': "SELECT category, COUNT(*) AS n, SUM(price) AS s FROM sales WHERE category <> 'toys' AND tax > 0 GROUP BY category",
+        'a string filter plus GROUP BY': "SELECT category, COUNT(*) AS n, SUM(price) AS s FROM sales WHERE category <> 'toys' AND tax > 0 GROUP BY category",
     ]
 
     static void main(String[] argv) {
@@ -52,7 +52,7 @@ class BeamDemo {
         }.min { it.ms }
         printf 'a one-row pipeline on this runner: %,.0f ms (the fixed cost of a job)%n', empty.ms
 
-        QUERIES.each { String name, String sql ->
+        QUERIES.findAll { String name, String sql -> !opts.only || name.contains((String) opts.only) }.each { String name, String sql ->
             println "\n=== $name"
             println "  $sql"
             def best = { Closure<Map> c -> (1..runs).collect { c() }.min { it.ms } }

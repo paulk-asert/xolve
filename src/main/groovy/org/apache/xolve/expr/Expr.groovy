@@ -237,3 +237,35 @@ class JoinValue extends Expr {
     void collectColumns(Set<String> into) { key.collectColumns(into) }
     String toString() { "${table.name}.$column[$key]" }
 }
+
+/**
+ * A string column against constant strings: {@code ==}, {@code !=}, {@code <}, {@code <=}, {@code >},
+ * {@code >=} (one value; strings ordered by their UTF-8 bytes, unsigned, as Spark and Parquet's
+ * statistics order them), {@code in} (the values), {@code like} (one SQL pattern: % and _),
+ * {@code isnull} and {@code isnotnull}. A NULL value gives NULL, except for the null tests.
+ * <p>
+ * Kernels don't read strings: the planner evaluates each of these on the host, once per distinct
+ * string where the scan gives codes (StringPredicateOperator), into a hidden INT column of 1, 0
+ * and NULL, and the kernel compares that column with 1. So a string predicate combines with the
+ * rest of a filter or a CASE as any other predicate does, in the same kernel.
+ */
+@CompileStatic
+@TupleConstructor
+@EqualsAndHashCode
+class StrPred extends Expr {
+    String column
+    String op
+    List<String> values
+    boolean isPredicate() { true }
+    void collectColumns(Set<String> into) { into << column }
+    String toString() {
+        def quoted = values.collect { "'" + it.replace("'", "''") + "'" }
+        switch (op) {
+            case 'in': return "($column IN (${quoted.join(', ')}))"
+            case 'like': return "($column LIKE ${quoted[0]})"
+            case 'isnull': return "($column IS NULL)"
+            case 'isnotnull': return "($column IS NOT NULL)"
+            default: return "($column $op ${quoted[0]})"
+        }
+    }
+}

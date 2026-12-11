@@ -33,8 +33,9 @@ class ParquetPruning {
     /** a column's statistics in one row group, in the kernels' types */
     @CompileStatic
     private static class ColumnStats {
-        String type          // 'int', 'float', 'double'
+        String type          // 'int', 'float', 'double', 'string'
         Number min, max      // null if the chunk has no non-null value
+        byte[] smin, smax    // a string column's, as UTF-8 bytes (null if no non-null value)
         long nulls = -1      // -1: unknown
         long rows
     }
@@ -56,12 +57,26 @@ class ParquetPruning {
             case PrimitiveTypeName.INT32: type = 'int'; break
             case PrimitiveTypeName.FLOAT: type = 'float'; break
             case PrimitiveTypeName.DOUBLE: type = 'double'; break
+            case PrimitiveTypeName.BINARY:
+                // strings: parquet-java orders their statistics by unsigned bytes, and drops those an older
+                // writer ordered differently
+                if (!(c.primitiveType.logicalTypeAnnotation instanceof org.apache.parquet.schema.LogicalTypeAnnotation.StringLogicalTypeAnnotation)) return null
+                type = 'string'; break
             default: return null
         }
         Statistics s = c.statistics
         if (s == null || s.empty) return null
         def cs = new ColumnStats(type: type, rows: rows)
         if (s.numNullsSet) cs.nulls = s.numNulls
+        if (type == 'string') {
+            if (s.hasNonNullValue()) {
+                cs.smin = ((org.apache.parquet.io.api.Binary) s.genericGetMin()).bytes
+                cs.smax = ((org.apache.parquet.io.api.Binary) s.genericGetMax()).bytes
+            } else if (cs.nulls != rows) {
+                return null
+            }
+            return cs
+        }
         if (s.hasNonNullValue()) {
             cs.min = (Number) s.genericGetMin()
             cs.max = (Number) s.genericGetMax()
@@ -95,11 +110,61 @@ class ParquetPruning {
                 return n.negated ? new Maybe(someValue, someNull) : new Maybe(someNull, someValue)
             case Cmp:
                 return compare((Cmp) e, stats)
+            case StrPred:
+                return strings((StrPred) e, stats)
             case SpatialRelate:
                 return spatial((SpatialRelate) e, stats)
         }
         Maybe.EITHER
     }
+
+    /**
+     * A string predicate against a column's min and max (unsigned bytes, the matcher's order): TRUE
+     * needs a value in range, FALSE a value other than the one tested. LIKE is judged by its literal
+     * prefix: a value with that prefix lies between the prefix and the prefix followed by 0xFF bytes.
+     */
+    private static Maybe strings(StrPred p, Map<String, ColumnStats> stats) {
+        def s = stats[p.column]
+        if (s == null || s.type != 'string') return Maybe.EITHER
+        if (p.op in ['isnull', 'isnotnull']) {
+            if (s.nulls < 0) return Maybe.EITHER
+            boolean someNull = s.nulls > 0, someValue = s.nulls < s.rows
+            return p.op == 'isnotnull' ? new Maybe(someValue, someNull) : new Maybe(someNull, someValue)
+        }
+        if (s.smin == null) return s.nulls == s.rows ? Maybe.NEITHER : Maybe.EITHER   // every row NULL: the predicate is NULL
+        byte[] lo = s.smin, hi = s.smax
+        boolean single = Arrays.equals(lo, hi)
+        switch (p.op) {
+            case '==':
+            case 'in':
+                boolean may = p.values.any { String v -> inRange(bytes(v), lo, hi) }
+                boolean mayNot = !(single && p.values.any { Arrays.equals(bytes(it), lo) })
+                return new Maybe(may, mayNot)
+            case '!=':
+                byte[] v = bytes(p.values[0])
+                return new Maybe(!(single && Arrays.equals(v, lo)), inRange(v, lo, hi))
+            case '<': byte[] v = bytes(p.values[0]); return new Maybe(StringMatcher.compare(lo, v) < 0, StringMatcher.compare(hi, v) >= 0)
+            case '<=': byte[] v = bytes(p.values[0]); return new Maybe(StringMatcher.compare(lo, v) <= 0, StringMatcher.compare(hi, v) > 0)
+            case '>': byte[] v = bytes(p.values[0]); return new Maybe(StringMatcher.compare(hi, v) > 0, StringMatcher.compare(lo, v) <= 0)
+            case '>=': byte[] v = bytes(p.values[0]); return new Maybe(StringMatcher.compare(hi, v) >= 0, StringMatcher.compare(lo, v) < 0)
+            case 'like':
+                byte[] prefix = bytes(StringMatcher.likePrefix(p.values[0]))
+                if (prefix.length == 0) return Maybe.EITHER
+                // values starting with the prefix sort from the prefix up to (not past) the prefix's successor
+                boolean below = StringMatcher.compare(hi, prefix) < 0
+                boolean above = StringMatcher.compare(truncate(lo, prefix.length), prefix) > 0
+                return new Maybe(!(below || above), true)
+        }
+        Maybe.EITHER
+    }
+
+    private static byte[] bytes(String s) { s.getBytes(java.nio.charset.StandardCharsets.UTF_8) }
+
+    private static boolean inRange(byte[] v, byte[] lo, byte[] hi) {
+        StringMatcher.compare(lo, v) <= 0 && StringMatcher.compare(v, hi) <= 0
+    }
+
+    private static byte[] truncate(byte[] b, int n) { b.length <= n ? b : Arrays.copyOf(b, n) }
 
     /**
      * A point against a shape (§5y): TRUE needs the point in or on the shape, so not if the box the x

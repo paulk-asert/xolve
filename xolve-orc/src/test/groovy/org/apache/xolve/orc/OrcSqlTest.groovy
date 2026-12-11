@@ -109,13 +109,16 @@ class OrcSqlTest {
     }
 
     @Test
-    void refusalsAreTheSame() {
+    void stringFiltersAndRefusalsAreTheSame() {
         def sql = new XolveSql().table('sales', new OrcTable(salesOrc))
+        // a string filter: ORC's strings, tested row by row (no codes), against Calcite over the same file
+        String books = "SELECT region, COUNT(*) AS n FROM sales WHERE category IN ('books', 'toys') AND review IS NULL GROUP BY region"
+        compare('string filter over ORC', sorted(calcite('sales', new OrcTable(salesOrc), books)), sorted(sql.execute(books, new CpuBackend()).rows))
         try {
-            sql.execute("SELECT COUNT(*) FROM sales WHERE category = 'books'", new CpuBackend())
-            assert false, 'a VARCHAR filter should be refused'
+            sql.execute("SELECT COUNT(*) FROM sales WHERE UPPER(category) = 'BOOKS'", new CpuBackend())
+            assert false, 'a function of a string should be refused'
         } catch (org.apache.xolve.sql.RexToXolve.Refused expected) {
-            assert expected.message.contains('VARCHAR')
+            assert expected.message.contains('UPPER')
         }
     }
 }

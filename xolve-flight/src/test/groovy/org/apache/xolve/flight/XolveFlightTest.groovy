@@ -80,10 +80,10 @@ class XolveFlightTest {
     @Test
     void refusalsExplainAndTables() {
         try {
-            fetch("SELECT COUNT(*) FROM sales WHERE category = 'books'")
+            fetch("SELECT COUNT(*) FROM sales WHERE UPPER(category) = 'BOOKS'")
             assert false, 'not refused'
         } catch (FlightRuntimeException e) {
-            assert e.message.contains("Xolve can't run this") && e.message.contains('VARCHAR')
+            assert e.message.contains("Xolve can't run this") && e.message.contains('UPPER')
         }
         def explain = client.doAction(new Action('explain', 'SELECT region, COUNT(*) FROM sales GROUP BY region'.getBytes(StandardCharsets.UTF_8)))
         String text = new String(explain.next().body, StandardCharsets.UTF_8)

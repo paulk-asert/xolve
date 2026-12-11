@@ -39,7 +39,9 @@ class Result {
             Map<String, Object> row = [:]
             vs.each { FieldVector v ->
                 def o = v.getObject(r)
-                row[v.name] = o instanceof org.apache.arrow.vector.util.Text ? o.toString() : o
+                if (o instanceof org.apache.arrow.vector.util.Text) o = o.toString()
+                else if (o != null && v instanceof org.apache.arrow.vector.DateDayVector) o = java.time.LocalDate.ofEpochDay(((Integer) o).longValue())
+                row[v.name] = o
             }
             out << row
         }

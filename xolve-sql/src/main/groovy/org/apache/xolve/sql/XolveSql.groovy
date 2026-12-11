@@ -631,6 +631,7 @@ class XolveSql {
 
     private static Object value(FieldVector v, int r) {
         def o = v.getObject(r)
+        if (o != null && v instanceof org.apache.arrow.vector.DateDayVector) return java.time.LocalDate.ofEpochDay(((Integer) o).longValue())
         o instanceof Text ? o.toString() : o
     }
 

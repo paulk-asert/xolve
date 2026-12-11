@@ -73,6 +73,21 @@ class XolveSqlTest {
         'SELECT COUNT(*) AS n FROM sales WHERE region IN (SELECT region FROM regions WHERE weight > 1)',
         'SELECT COUNT(*) AS n, SUM(price) AS p FROM sales s WHERE EXISTS (SELECT 1 FROM targets t WHERE t.region = s.region AND t.goal > 200)',
         'SELECT COUNT(*) AS n FROM sales s WHERE NOT EXISTS (SELECT 1 FROM regions r WHERE r.region = s.region)',
+        // strings: compared with constants, IN, LIKE, NULLs, in a CASE, after a GROUP BY (the host's), with numbers
+        "SELECT id, category FROM sales WHERE category = 'books' AND price > 150",
+        "SELECT region, COUNT(*) AS n, SUM(price) AS p FROM sales WHERE category IN ('books', 'garden', 'toys') GROUP BY region",
+        "SELECT id FROM sales WHERE category LIKE 'g%' AND qty IS NOT NULL AND id < 5000",
+        "SELECT id FROM sales WHERE category NOT LIKE '%o%' AND id < 5000",
+        "SELECT id, review FROM sales WHERE review IS NOT NULL AND review <> 'Broke after a week'",
+        "SELECT COUNT(*) AS n FROM sales WHERE review IS NULL OR category = 'music'",
+        "SELECT id FROM sales WHERE category > 'kitchen' AND id < 3000",
+        "SELECT id, CASE WHEN category = 'toys' THEN price ELSE 0 END AS t FROM sales WHERE id < 2000",
+        "SELECT category, COUNT(*) AS n FROM sales GROUP BY category HAVING category <> 'music'",
+        "SELECT COUNT(*) AS n FROM sales WHERE 'garden' = category OR (category = 'books' AND price < 10)",
+        // dates: a day count to the kernels, a date out
+        "SELECT id, sold_on FROM orders WHERE sold_on >= DATE '2026-02-01' AND sold_on < DATE '2026-03-01'",
+        "SELECT sold_on, SUM(amount) AS s, COUNT(*) AS n FROM orders WHERE sold_on BETWEEN DATE '2026-01-10' AND DATE '2026-01-20' GROUP BY sold_on",
+        'SELECT COUNT(*) AS n FROM orders WHERE sold_on IS NULL',
     ]
 
     @BeforeAll
@@ -95,13 +110,16 @@ class XolveSqlTest {
         for (double x = -1; x <= 11; x += 0.25) for (double y = -1; y <= 11; y += 0.25) places << [id: pid++, x: (Object) x, y: (Object) y]
         2000.times { places << [id: pid++, x: (Object) (rnd.nextDouble() * 12 - 1), y: (Object) (rnd.nextDouble() * 12 - 1)] }
         write(dir.resolve('places.parquet'), 'message places { required int32 id; required double x; required double y; }', places)
+        def start = java.time.LocalDate.of(2026, 1, 1)
+        write(dir.resolve('orders.parquet'), 'message orders { required int32 id; optional int32 sold_on (DATE); required float amount; }',
+                (0..<2000).collect { int i -> [id: i, sold_on: i % 13 == 0 ? null : (Object) (int) start.plusDays(i % 75).toEpochDay(), amount: (Object) (float) (i % 40)] })
         xolve = tables(new XolveSql())
     }
 
     static XolveSql tables(XolveSql sql) {
         sql.table('sales', dir.resolve('sales')).table('regions', dir.resolve('regions.parquet')).table('targets', dir.resolve('targets.parquet'))
                 .table('promos', dir.resolve('promos.parquet')).table('cats', dir.resolve('cats.parquet')).table('ids64', dir.resolve('ids64.parquet'))
-                .table('places', dir.resolve('places.parquet'))
+                .table('places', dir.resolve('places.parquet')).table('orders', dir.resolve('orders.parquet'))
     }
 
     static void write(Path path, String schema, List<Map<String, Object>> rows) {
@@ -132,7 +150,7 @@ class XolveSqlTest {
         props.setProperty('fun', 'standard,spatial')
         DriverManager.getConnection('jdbc:calcite:', props).withCloseable { conn ->
             def calcite = conn.unwrap(CalciteConnection)
-            ['sales', 'regions', 'targets', 'promos', 'cats', 'ids64', 'places'].each { calcite.rootSchema.add(it, xolve.tables[it]) }
+            ['sales', 'regions', 'targets', 'promos', 'cats', 'ids64', 'places', 'orders'].each { calcite.rootSchema.add(it, xolve.tables[it]) }
             QUERIES.each { String sql ->
                 List<List<Object>> expected = []
                 calcite.createStatement().withCloseable { st ->
@@ -162,6 +180,8 @@ class XolveSqlTest {
                     double x = ((Number) e).doubleValue(), y = ((Number) a).doubleValue()
                     if (Double.isNaN(x) || Double.isInfinite(x)) assert Double.compare(x, y) == 0, where
                     else assert Math.abs(x - y) <= 1e-5 * Math.max(1d, Math.abs(x)), where
+                } else if (e instanceof java.sql.Date) {
+                    assert a == ((java.sql.Date) e).toLocalDate(), where
                 } else if (e instanceof Number) {
                     assert a instanceof Number && ((Number) a).longValue() == ((Number) e).longValue(), where
                 } else {
@@ -211,9 +231,10 @@ class XolveSqlTest {
 
     @Test
     void refusalsSayWhy() {
-        ['SELECT COUNT(*) FROM sales WHERE category = \'books\'': 'VARCHAR',
+        // strings beyond a column against constants: two string columns, a function of a string
+        ['SELECT COUNT(*) FROM sales WHERE category = review': 'string comparison',
+         "SELECT COUNT(*) FROM sales WHERE UPPER(category) = 'BOOKS'": 'UPPER',
          'SELECT id * 2 FROM sales': 'integer arithmetic',
-         'SELECT id FROM sales WHERE review IS NOT NULL': 'string column',
          'SELECT a.id FROM sales a FULL JOIN regions b ON a.region = b.region': 'FULL join',
          'SELECT a.id FROM sales a JOIN regions b ON a.price = b.weight': 'integer and string keys',
          'SELECT a.id FROM sales a JOIN regions b ON a.price > b.weight': 'without an equality',

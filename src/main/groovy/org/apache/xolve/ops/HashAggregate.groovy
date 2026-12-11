@@ -437,6 +437,7 @@ class HashAggregate implements Operator {
                 def kv = keyList[i]
                 if (kv == null) v.setNull(row)
                 else if (v instanceof IntVector) ((IntVector) v).setSafe(row, (int) kv)
+                else if (v instanceof org.apache.arrow.vector.DateDayVector) ((org.apache.arrow.vector.DateDayVector) v).setSafe(row, ((Number) kv).intValue())
                 // a key computed by a projection comes as FLOAT (kernels widen computed INTs), or BIGINT or DOUBLE
                 else if (v instanceof Float4Vector) ((Float4Vector) v).setSafe(row, ((Number) kv).floatValue())
                 else if (v instanceof Float8Vector) ((Float8Vector) v).setSafe(row, ((Number) kv).doubleValue())

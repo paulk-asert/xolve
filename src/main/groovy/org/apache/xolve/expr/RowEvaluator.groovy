@@ -36,6 +36,7 @@ class RowEvaluator {
     static Object eval(Expr e, Row row) {
         switch (e) {
             case Col: return row.get(((Col) e).name)
+            case StrPred: return new StringMatcher((StrPred) e).testValue(row.get(((StrPred) e).column))
             case Lit: return lit((Lit) e)
             case PredLit: return ((PredLit) e).value
             case Cast:

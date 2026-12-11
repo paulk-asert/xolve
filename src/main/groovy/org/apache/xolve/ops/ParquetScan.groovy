@@ -201,7 +201,10 @@ class ParquetScan implements Scan, FilterableScan {
         switch (t.asPrimitiveType().primitiveTypeName) {
             case PrimitiveType.PrimitiveTypeName.FLOAT: return DeviceColumn.float4(name, nullable)
             case PrimitiveType.PrimitiveTypeName.DOUBLE: return DeviceColumn.float8(name, nullable)
-            case PrimitiveType.PrimitiveTypeName.INT32: return DeviceColumn.int32(name, nullable)
+            case PrimitiveType.PrimitiveTypeName.INT32:
+                // a DATE is a day count: an INT to the kernels, a date to whoever reads the rows
+                if (t.logicalTypeAnnotation instanceof LogicalTypeAnnotation.DateLogicalTypeAnnotation) return DeviceColumn.date32(name, nullable)
+                return DeviceColumn.int32(name, nullable)
             case PrimitiveType.PrimitiveTypeName.INT64:   // BIGINT: read on the host (kernels don't compute in int64 yet)
                 return new Field(name, new FieldType(nullable, new ArrowType.Int(64, true), null), null)
             case PrimitiveType.PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY:

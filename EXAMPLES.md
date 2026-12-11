@@ -73,6 +73,30 @@ Query.parquet('build/sales')
 
 [DESIGN.md §5zb](DESIGN.md#5zb-built-expressions-as-groovy-closures-xolve-groovy)
 
+### Strings and dates
+
+```groovy
+Query.parquet('build/sales')
+     .filter("category in ['books', 'toys'] && review == null && price > 20")
+     .aggregate(['region'], sum('price'), count())
+     .execute()
+
+Query.parquet('orders.parquet')
+     .filter("sold_on >= date('2026-02-01') && sold_on < date('2026-03-01')")   // a DATE column
+     .aggregate(['sold_on'], sum('amount'))                                     // keys come back as LocalDate
+     .execute()
+```
+
+* **Strings:** `==`, `!=`, `<` and the other comparisons, `in [...]`, `startsWith`, `endsWith`,
+  `contains`, `like('g_r%')` and `== null`. SQL has the same: `=`, `IN`, `LIKE`, `IS NULL`.
+* **How they run:** the host tests each predicate once per distinct string, using the scan's
+  dictionary codes, and hands the answer to the kernel as a number. So it combines with the
+  numeric parts in one kernel, on the CPU or the GPU, and row groups are pruned by string min and
+  max.
+* **Dates:** a DATE is a day count, an INT on the device. It comes out as a date.
+
+[§5zm](DESIGN.md#5zm-built-string-predicates-and-date-columns)
+
 ### Joins, fused too
 
 ```groovy
@@ -113,7 +137,7 @@ typed as Calcite types it. Equi-joins on integer and string keys, one column or 
 LEFT, RIGHT, `IN`, `EXISTS`, one-to-many)
 run as Xolve's fused broadcast hash joins: `FROM sales s JOIN regions r ON s.region = r.region ...
 GROUP BY s.region` is a single fused kernel on the CPU or the GPU. What Xolve can't run exactly
-(other joins, string expressions, integer arithmetic) is **refused with the reason**, never
+(other joins, functions of strings, integer arithmetic) is **refused with the reason**, never
 approximated. Calcite's own row-at-a-time engine
 runs every test query too, and the answers agree.
 [§5h](DESIGN.md#5h-built-sql-through-apache-calcite-xolve-sql)
@@ -721,8 +745,8 @@ the same answer from both
   Calcite, and MySQL's (`LIMIT ?`, `<=>`) from jOOQ for Doris.
 * The demo also runs a GROUP BY with HAVING, and a top five with ORDER BY and LIMIT. Xolve and Doris
   give the same answers to all three.
-* A fourth query filters on a string (`s.category == 'garden'`). Xolve refuses it, with the reason
-  (its kernels compare numbers), and Doris answers it.
+* A fourth query filters on a string (`s.category == 'garden'`). Xolve used to refuse it; since
+  string predicates (§5zm) it runs in 121 ms, with the same answer as Doris.
 * Doris is faster on these: it has the 4M rows loaded in its own storage, while Xolve reads the
   Parquet files for every query.
 
