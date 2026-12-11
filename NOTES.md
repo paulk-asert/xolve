@@ -192,11 +192,25 @@ roadmap item 11 has what Xolve would need.
   the engine's log then found nothing, because Kyuubi numbers each new engine's log upwards and the
   demo read `.log.0`. And the `pkill` that should have stopped the engine matched nothing: the
   pattern expected the app name after the engine's class name, but spark-submit puts it before.
+* *[§5zi](DESIGN.md#5zi-built-apache-fluss-log-tables-xolve-fluss): a slow first number, a silent
+  failure and a stall.* The first demo run had Xolve at 2,173 ms against 624 ms for a row loop: the
+  writer had sent 100,000 batches of about 9 rows, and each became a Xolve batch. Gathering them
+  into 64K-row batches was the fix in the reader, which a low-latency stream needs anyway. Then the
+  demo exited with status 1 and printed nothing: the in-process cluster swallows `System.err`, where
+  an uncaught exception goes, so the demo now prints failures to stdout. The exception was the
+  reader's own: a bucket's end was detected only from Fluss's reported progress in a poll that
+  also carried that bucket's records, which a poll doesn't always do; the reader now also counts
+  what its batches cover. That left a stall in Fluss itself (§5zi), seen with its own row scanner
+  too, with large writer batches.
 
 ## Upstream asks
 
 Changes in other projects that would make Xolve's integrations simpler or faster.
 
+* *[§5zi](DESIGN.md#5zi-built-apache-fluss-log-tables-xolve-fluss), Fluss.* `pollRecordBatch` (Arrow
+  record batches from the log scanner) on the public `LogScanner` API, and with projection, so a
+  reader asks only for the columns a query uses. And the read stall seen with large writer batches,
+  once reproduced against a real cluster.
 * *[§3](DESIGN.md#3-key-design-decisions), TornadoVM.* A TornadoVM wrap that takes a header-less
   segment (data offset) would let any Arrow buffer, for example one from Spark's
   `ArrowColumnVector`, be used without `DeviceColumn.copyOf`.

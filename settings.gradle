@@ -30,6 +30,9 @@ if (new File(System.getProperty('user.home'), '.m2/repository/ai/beestream/jitnn
 // Xolve under Spark SQL (a ColumnarRule extension, Gluten-style)
 include 'xolve-spark'
 
+// Apache Fluss log tables, read as Fluss's own Arrow batches
+include 'xolve-fluss'
+
 // the demo query as an Apache Airflow Dag, through Airflow 3.4's Java SDK
 include 'xolve-airflow'
 

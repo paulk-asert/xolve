@@ -1,0 +1,57 @@
+plugins {
+    id 'groovy'
+}
+
+// Apache Fluss log tables read by Xolve: Fluss's log scanner hands over its Arrow record batches
+// (plain Arrow classes, Xolve's own), and Xolve runs the query on them
+def flussVersion = '1.0.0'
+
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+dependencies {
+    implementation rootProject
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    implementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    // Fluss compiles against Arrow 15 and leaves Arrow to its user ("provided"): Xolve's is used
+    implementation "org.apache.fluss:fluss-client:$flussVersion"
+    runtimeOnly "org.apache.arrow:arrow-memory-netty:$arrowVersion"
+
+    // an in-process Fluss cluster (ZooKeeper, a coordinator and tablet servers) for the tests and demo
+    testImplementation "org.apache.fluss:fluss-server:$flussVersion"
+    testImplementation "org.apache.fluss:fluss-server:$flussVersion:tests"
+    testImplementation "org.apache.fluss:fluss-test-utils:$flussVersion"
+    // the cluster's ZooKeeper is Curator's TestingServer: test dependencies of Fluss's own build, at its
+    // versions, that don't come transitively
+    testImplementation('org.apache.curator:curator-test:5.4.0') { exclude group: 'org.apache.zookeeper' }
+    testImplementation('org.apache.zookeeper:zookeeper:3.8.3') {
+        exclude group: 'ch.qos.logback'
+        exclude group: 'io.netty'
+    }
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    testRuntimeOnly 'org.slf4j:slf4j-simple:2.0.17'          // Fluss's warnings and errors, on stderr
+}
+
+def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--add-opens=java.base/java.lang=ALL-UNNAMED',
+                '--add-opens=java.base/java.util=ALL-UNNAMED', '--add-opens=java.base/sun.nio.ch=ALL-UNNAMED',
+                '--enable-native-access=ALL-UNNAMED', '--enable-preview',
+                '-Dorg.slf4j.simpleLogger.defaultLogLevel=warn']
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+}
+
+// a Fluss log table, Xolve over its Arrow batches against Fluss's own row scanner
+tasks.register('flussDemo', JavaExec) {
+    group = 'application'
+    description = 'A query over a Fluss log table with Xolve, against reading it row by row'
+    mainClass = 'org.apache.xolve.fluss.FlussDemo'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs(jvmFlags + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([]))
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}

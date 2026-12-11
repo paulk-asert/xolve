@@ -49,7 +49,8 @@ expressions and lands in the one fused kernel; one it can't goes back to its eng
     labelled 12 of 12 test reviews in 5.5 s ([§5za](DESIGN.md#5za-built-semantic-filters-a-models-yesno-per-row)).
 - **Spatial, with JTS's answers:** OGC predicates under Wayang and Sedona, and row groups skipped by
   bounding box, 3 of 16 read in the test ([§5y](DESIGN.md#5y-built-spatial-predicates-the-subset-wayang-and-sedona-share)).
-- **Your data, where it lives:** Parquet, ORC, Iceberg, Paimon and object stores through OpenDAL. Row-group
+- **Your data, where it lives:** Parquet, ORC, Iceberg, Paimon, Fluss log tables (read as Fluss's own Arrow
+  batches, [§5zi](DESIGN.md#5zi-built-apache-fluss-log-tables-xolve-fluss)) and object stores through OpenDAL. Row-group
   pruning read 1 of 12 groups, 9 ms against 24 ms ([§5w](DESIGN.md#5w-built-parquet-row-group-pruning)), and four parallel writers
   wrote 4M rows in 313 ms ([§5v](DESIGN.md#5v-built-writing-query-results-parquet-and-orc)).
 - **Quick to start:** JDK 25's AOT cache and Xolve's on-disk kernel cache take a process that starts,
@@ -136,6 +137,7 @@ are in its header comment).
 | `xolve-datafusion/` | Apache DataFusion Java as a peer engine: DataFusion's SQL over Xolve tables (scans or whole Xolve queries), with filter pushdown and parallel partitions (by row group), see DESIGN.md §5n |
 | `xolve-iceberg/` | Apache Iceberg 1.12 tables: Iceberg plans and prunes the files, Xolve scans them; SQL over Iceberg tables, see DESIGN.md §5m |
 | `xolve-paimon/` | Apache Paimon 2.1 tables: Paimon plans and prunes the splits, Xolve scans those that need no merge; SQL over Paimon tables, see DESIGN.md §5zc |
+| `xolve-fluss/` | Apache Fluss 1.0 log tables, read as Fluss's own Arrow batches (a bounded snapshot), tested on Fluss's in-process cluster, see DESIGN.md §5zi |
 | `xolve-pinot/` | Apache Pinot as the serving layer: Xolve scores and aggregates, writing hourly rows with KLL and CPC sketches Pinot merges at query time, see DESIGN.md §5zf |
 | `xolve-gluten/` | Xolve as an Apache Gluten 1.8 backend (Spark 4.2): a plain Gluten `Backend`, no Substrait or JNI; Gluten's release downloaded and verified by the build, see DESIGN.md §5k |
 | `xolve-flight/` | Xolve as an Arrow Flight service (SQL in, Arrow out); a Python client, an Apache Hamilton dataflow and a pyarrow check in `python/`, see DESIGN.md §5j |
@@ -232,12 +234,13 @@ Apache DataFusion Java as a peer engine:
 ./gradlew startupLib                   # jars for a JDK 25 AOT cache; with -Dxolve.kernelCache=dir, a one-query process ~63% faster (DESIGN.md §5zd)
 ```
 
-Storage: Apache Iceberg, Apache Paimon, object stores through Apache OpenDAL (Apache ORC: `./gradlew :xolve-orc:test`):
+Storage: Apache Iceberg, Apache Paimon, Apache Fluss, object stores through Apache OpenDAL (Apache ORC: `./gradlew :xolve-orc:test`):
 
 ```
 ./gradlew :xolve-opendal:test -Dxolve.s3.endpoint=http://127.0.0.1:9000   # Xolve over S3 (a local S3 server in Docker, see DESIGN.md §5p)
 ./gradlew :xolve-iceberg:icebergDemo -Pargs="rows=2000000"   # SQL over an Iceberg table, pruned, against Iceberg's own reader
 ./gradlew :xolve-paimon:paimonDemo -Pargs="rows=2000000"     # the same over a Paimon table, against Paimon's own reader
+./gradlew :xolve-fluss:flussDemo                              # a Fluss log table (in-process cluster): Xolve over its Arrow batches, against its row scanner
 ./gradlew :xolve-pinot:pinotDemo        # Xolve scores, Pinot serves (a Pinot QuickStart on localhost, see DESIGN.md §5zf)
 ```
 

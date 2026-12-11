@@ -93,6 +93,8 @@ earlier batches, and NaN and -0.0 ordering in DataFusion pushdown.
 - **Iceberg:** Xolve executes over Iceberg tables, with partition pruning and time travel.
 - **Paimon:** the same over Paimon tables: append tables, and primary-key tables once compacted
   or through their read-optimized view.
+- **Fluss:** log tables read as Fluss's own Arrow batches, with no row decoded between Fluss and
+  Xolve's kernels.
 - **Pinot:** Xolve does the heavy work behind Pinot's user- and agent-facing analytics: it scores
   transactions with a fraud model and writes hourly rows with DataSketches sketches, which Pinot
   merges at query time in milliseconds, with answers that match Xolve's own.

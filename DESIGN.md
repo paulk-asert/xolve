@@ -2589,6 +2589,66 @@ Kyuubi 1.13.0 also ships a Data Agent engine: a LangChain4j ReAct agent that sen
 through Kyuubi, configured with an OpenAI-compatible endpoint. jitLLM in process, behind such an
 endpoint or a provider, would keep that loop inside the JVM (roadmap item 34).
 
+## 5zi. Built: Apache Fluss log tables (xolve-fluss)
+
+Apache Fluss is Flink's streaming storage. A log table's records sit in its tablet servers as Arrow
+record batches (the ARROW log format, the default), and Fluss 1.0's log scanner can hand them over
+as batches of plain Arrow vectors: `LogScannerImpl.pollRecordBatch`, marked internal and kept off the
+public API for now, decodes each batch with plain Arrow's `MessageSerializer` (Fluss leaves Arrow
+to its user as a "provided" dependency, so these are Xolve's own Arrow classes, not a shaded
+copy). So no row is decoded between Fluss and Xolve's kernels:
+
+```groovy
+def sales = new XolveFluss(connection, TablePath.of('shop', 'sales'))
+sales.query().filter('price > 20 && qty != null').aggregate(['region'], count(), sum('price')).execute()
+```
+
+**How.** A query reads a bounded snapshot. `FlussScan` lists each bucket's earliest and latest
+offsets when the query starts, subscribes every non-empty bucket from the beginning, and polls
+until each is read up to its latest offset, trimming the batch that crosses it. Records appended
+while it runs are left for the next query. Fluss's batches can be small (below), so their rows are
+gathered into Xolve batches of up to 64K rows: numeric values a buffer range at a time into
+Xolve's device columns (a copy, since TornadoVM needs its header slack, §3), strings and null bits
+value by value. Columns of types Xolve doesn't take yet (anything but INT, FLOAT, DOUBLE and STRING)
+are left out, and named. Refused, with the reason:
+* primary-key tables: their log is a changelog (CDC), and their state lives in RocksDB, not Arrow;
+* a log format other than ARROW;
+* partitioned tables (not yet).
+
+Fluss's Arrow batch scan has no projection: it reads every column.
+
+**Checked.** `XolveFlussTest` (5 tests) runs Fluss's own in-process cluster (ZooKeeper, a
+coordinator and a tablet server, from `fluss-server`'s test jar), so no Docker is needed. 50,000
+rows with NULLs and strings come back value for value as Fluss's row scanner returns them, in one
+Xolve batch and in 1,000-row batches (Fluss's batches split across them). A GROUP BY agrees with the
+row scanner. A scan reads the snapshot at its start (rows appended after it are not read; the next
+query reads them). Primary-key and INDEXED-format tables are refused, and an empty table has no rows.
+
+**Results.** `./gradlew :xolve-fluss:flussDemo`: 1M rows appended to a 4-bucket log table, then a
+GROUP BY (count, two sums, a filter) two ways, Xolve over Fluss's Arrow batches and a JVM loop over
+Fluss's row scanner, which is what a JVM consumer of Fluss writes today. Apple M-series, Xolve's CPU
+backend, best of 5, the same answers both ways:
+
+| how the table was written | Fluss batches | Xolve | row loop |
+|---|---|---|---|
+| Fluss's writer, defaults (5 runs of the demo) | 101,873, about 9 rows each | 713–747 ms | **575–615 ms** |
+| dynamic batch sizing off (completed runs only, see below) | 145–371, 1,400–2,700 rows each | **124–149 ms** | 263–288 ms |
+
+The batch size decides it. Fluss's writer sizes batches dynamically, starting small and growing with
+throughput, and against an in-process cluster it sent about 9 rows a batch. Xolve then spends most
+of its time polling (567 ms of about 720 for 100,000 fetched batches), and the row loop wins.
+Gathering them into 16 Xolve batches already took Xolve from 2,173 ms to about 720 ms. With
+`client.writer.dynamic-batch-size.enabled=false`, batches held thousands of rows and Xolve took
+about half the row loop's time.
+
+**An open issue.** With dynamic batch sizing off, most runs stalled: some buckets stopped being
+served at around offset 215,000–270,000 of about 280,000, and no records came for 30 s. Fluss's own
+row scanner stalled the same way, with no Xolve code involved. Raising
+`client.scanner.log.fetch.max-bytes-for-bucket` to 4 MB didn't help, and 512 KB writer batches
+stalled more often. With Fluss's default writer, 5 runs of 5 completed. So the demo uses the defaults,
+and the stall is to be reproduced against a real Fluss cluster, outside the test harness, and taken
+to the Fluss community.
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -2628,7 +2688,7 @@ endpoint or a provider, would keep that loop inside the JVM (roadmap item 34).
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zh; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zi; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -2776,16 +2836,28 @@ builds on.
     natural hook for Xolve to run stages.
 
 **Data, continued**
-33. **Apache Fluss (incubating)**, Flink's streaming storage. Fluss keeps log tables in Arrow's
-    columnar format by default and prunes columns on read, so its record batches could reach Xolve
-    with no conversion; few sources fit as well. It tiers data into Paimon, which Xolve already
-    reads (§5zc), so the natural shape is: first, bounded snapshot reads of log tables; then Fluss's
-    union read in one query, the lake's snapshot through Xolve's Paimon reader and the fresh tail
-    as Arrow batches from Fluss. Primary-key tables keep their state in RocksDB, not Arrow, so they
-    come later.
+33. **Apache Fluss** (§5zi reads log tables as Fluss's own Arrow batches, a bounded snapshot).
+    Next: the read stall with large writer batches, reproduced against a real cluster and taken
+    upstream; projection for the Arrow batch scan, and `pollRecordBatch` on the public API (upstream
+    asks); partitioned tables; then Fluss's union read in one query, the lake's snapshot through
+    Xolve's Paimon reader (§5zc) and the fresh tail as Arrow batches from Fluss; continuous queries
+    over the tail; primary-key tables (state in RocksDB, not Arrow) later.
 
 **Platform, continued**
 34. **Apache Kyuubi** (§5zh runs Spark with Xolve behind it): device scheduling for a shared engine
     (many sessions, one GPU); a Kyuubi JDBC-engine dialect over Arrow Flight SQL, making
     `XolveFlightSqlServer` (§5s) a Kyuubi engine for light queries without Spark; jitLLM for the
     Data Agent engine's model; and the demo on a cluster.
+35. **Apache Celeborn**, a remote shuffle service: Spark's and Flink's shuffle data go to Celeborn
+    workers rather than local disks. Data in motion, not storage, and Xolve's fusion stops at the
+    shuffle anyway (the partial aggregate of §5zg is the last thing Xolve does before it). First, a
+    demo like `kyuubiDemo` with Celeborn's shuffle manager, by configuration alone: Xolve's partial
+    aggregate hands Spark ordinary rows, so it should work today. Then the real connection: Xolve's
+    columnar shuffle (item 15) writing Arrow batches to Celeborn, as Gluten's and Auron's columnar
+    shuffles do, which would remove §5f's row boundary at the shuffle.
+36. **Apache Auron (incubating)** (Kuaishou's Blaze) is a Spark extension like Gluten and Comet,
+    with DataFusion behind JNI and its own columnar shuffle: it fills the slot `XolveSparkExtensions`
+    does, with one backend, so Xolve can't plug into it as it does into Gluten, and two rules would
+    claim the same operators. Its place is as a baseline: Auron and Comet as columns beside "Spark
+    alone" and "with Xolve" in the Spark tables (§5e, §5zg), to show where a fused JVM/GPU kernel
+    beats a native CPU engine and where it doesn't.

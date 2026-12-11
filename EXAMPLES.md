@@ -408,6 +408,21 @@ Paimon plans and prunes the splits; Xolve scans their files. `./gradlew :xolve-p
 their read-optimized view; a split that needs a merge on read, or has deletion vectors, is refused
 with the reason. [§5zc](DESIGN.md#5zc-built-apache-paimon-tables-xolve-paimon)
 
+### Apache Fluss
+
+```groovy
+def sales = new XolveFluss(connection, TablePath.of('shop', 'sales'))
+sales.query().filter('price > 20 && qty != null').aggregate(['region'], count(), sum('price')).execute()
+```
+
+A log table's records stay Arrow from Fluss's tablet server to Xolve's kernels: Fluss's log
+scanner hands over its Arrow record batches, and Xolve reads a bounded snapshot (each bucket up to
+its latest offset when the query starts). How fast depends on the writer's batches: with batches
+of thousands of rows, a GROUP BY over 1M rows took about half the time of a JVM loop over Fluss's
+row scanner; with Fluss's default writer against an in-process cluster (about 9 rows a batch),
+the loop was faster. Primary-key tables are refused with the reason.
+[§5zi](DESIGN.md#5zi-built-apache-fluss-log-tables-xolve-fluss)
+
 ### Apache ORC
 
 ```groovy
