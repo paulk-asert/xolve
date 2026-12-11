@@ -2832,7 +2832,7 @@ Doris is faster on every query, as expected:
 * It holds the rows in its own storage, while Xolve reads the Parquet files for every query.
 * Xolve sorts on the host: the top five reads all of the region's rows, about 500,000, and sorts
   them there.
-* The refusal is a documented limit (strings or dictionaries in kernels, item 1 of the roadmap).
+* The refusal is a documented limit (strings or dictionaries in kernels, item 5 of the roadmap).
   Its reason now says so ("Xolve's kernels compute and compare numbers; strings pass through"),
   where before it named the placeholder literal.
 
@@ -3109,7 +3109,7 @@ builds on.
     beats a native CPU engine and where it doesn't.
 37. **GINQ's SQL backend** (§5zk runs GEP-26's translated SQL on Xolve and Doris): Spark through
     Kyuubi as a third engine; GINQ's mixed mode, when GEP-26 has it, with Xolve as the database side;
-    and string equality against a bound value in the kernels (item 1), which GINQ's `==` on a string
+    and string equality against a bound value in the kernels (item 5), which GINQ's `==` on a string
     column needs.
 38. **Apache Kafka, read by Xolve** (§5zl reaches Kafka through Iceberg): a bounded read of a topic,
     as for Fluss (§5zi). It would list each partition's offsets when the query starts, read up to
