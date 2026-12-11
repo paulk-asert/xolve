@@ -156,31 +156,142 @@ spark.sql.extensions=org.apache.xolve.spark.XolveSparkExtensions
 spark.xolve.backend=gpu
 ```
 
-A `ColumnarRule` hands Spark's Project/Filter (and the Parquet scan under them) to Xolve when Xolve
-can match Spark's semantics: ANSI division, NaN ordering, NULLs. Otherwise Spark keeps its plan.
-`./gradlew :xolve-spark:sparkDemo -Pargs="rows=10000000 runs=5"`: all 12 queries give rows identical
-to Spark alone. A heavy FLOAT polynomial runs on the Metal GPU. For a single Project/Filter,
-Spark's whole-stage code generation is hard to beat (220 ms against Xolve's 300 ms, 10M rows),
-because the boundary back to Spark's rows costs as much as Xolve's work.
-Under a GROUP BY that boundary goes: Spark's partial aggregate is done inside Xolve's node
-(`XolvePartialAggExec`), so one row per group crosses into Spark. Its sums are Spark's to the bit,
-and the two aggregate queries run 2.1× and 1.6× faster than Spark alone (132 ms against 282 ms on
-the GPU, 119 ms against 186 ms on the CPU). As the scan, a string key's groups come from Parquet's
-dictionary ids, so finding a row's group is an array lookup.
-The same queries run on an Intel GPU (OpenCL, fp64) with rows identical to Spark's. There, a
-double query using SIN or ASIN stays with Spark unless `spark.xolve.allowDrift=true`, because the
-device's results differ in their last bits.
-Behind Apache Kyuubi the extension needs only configuration: `kyuubiDemo` starts a Kyuubi server
-on localhost, and over Kyuubi's JDBC the same GROUP BYs give Spark's rows, faster with Xolve.
-Xolve is a Kyuubi engine of its own too: `xolve-kyuubi`'s dialect lets Kyuubi's JDBC engine reach
-Xolve's Flight SQL service (`kyuubi.engine.jdbc.type=xolve`), and `kyuubiJdbcDemo` runs it beside
-Apache Doris behind one Kyuubi server, the same answer from both.
-With Apache Celeborn as Spark's shuffle (`celebornDemo`, configuration only) they give the same rows
-too, though there Xolve doesn't gain yet (an open question, §5zj).
-Spark's broadcast hash joins are handed over too (`XolveJoinExec`). That covers inner, outer, semi
-and anti joins, with INT, BIGINT, string and composite keys, and with AQE on or off, and the rows
-are identical to Spark's.
-[§5e, §5f](DESIGN.md#5e-built-xolve-under-spark-sql-xolve-spark), [§5zg](DESIGN.md#5zg-built-sparks-partial-aggregate-inside-xolves-node), [§5zh](DESIGN.md#5zh-built-apache-kyuubi-in-front-of-spark-with-xolve)
+That's all Spark needs. A `ColumnarRule` offers each Project, Filter, partial aggregate and broadcast
+join to Xolve, and Xolve takes the ones whose semantics it can match exactly: ANSI division, NaN
+ordering, NULLs, Spark's own aggregate buffers. Here is one of `sparkDemo`'s queries, a FLOAT
+polynomial summed per category, as Spark SQL:
+
+```sql
+SELECT category, SUM(score) AS total, COUNT(*) AS n
+FROM (SELECT category,
+             price * qty * 0.01 - tax * (price + 1) * (qty - tax) + ...   -- 12 terms in all
+               AS score
+      FROM sales WHERE qty * price > 100 OR qty IS NULL)
+GROUP BY category
+```
+
+`./gradlew :xolve-spark:sparkDemo -Pargs="rows=10000000 runs=3 only=summed"` runs it with Spark alone,
+then with Xolve, and compares the rows (abridged):
+
+```text
+=== aggregate: float polynomial summed per category (GPU)
+  [as the scan]
+    decision : offload to gpu: filter (((qty * price) > 100.0) OR (qty IS NULL)), compute [...] (cost/row 98)
+                 ...and Xolve scans the 2 Parquet file(s) itself: no staging
+               partial aggregate in Xolve: keys [0] [SUM_DOUBLE(1), COUNT()]
+    results  : identical (5 rows)
+  rows     : [books,-8.805052238578835E8,1845462]
+             [games,-8.785099951066465E8,1847882]
+             [garden,-8.80756675448843E8,1847792]
+             [kitchen,-8.782365089017906E8,1845170]
+             [music,-8.806743489911909E8,1848806]
+  time     : Spark alone 296 ms; Xolve over Spark's scan 256 ms; Xolve as the scan 210 ms (best of 3)
+```
+
+The filter and the 12-term polynomial run as one kernel on the Metal GPU, and Spark's partial
+aggregate runs inside Xolve's node, so only one row per category crosses back into Spark. The sums
+are Spark's to the last bit. On its best runs this query takes 132 ms as the scan against Spark's
+282 ms (2.1×), helped by a string key's groups coming straight from Parquet's dictionary ids.
+
+When Xolve can't match Spark exactly, it says so and leaves the operator to Spark. This is the
+double haversine query on a GPU, where SIN and ASIN can differ from `java.lang.Math` in the last bits
+(the run on the Intel GPU, wrapped):
+
+```text
+=== double haversine, ANSI off: the GPU declines (its trig functions may drift)
+    decision : keep Spark's operator: the expression uses ASIN, whose device result may differ from
+               java.lang.Math in its last bits (spark.xolve.allowDrift=true accepts that;
+               spark.xolve.backend=cpu is exact)
+    results  : identical (10,000,000 rows)
+```
+
+All 12 of the demo's queries give rows identical to Spark alone's, on the Mac's Metal GPU and on an
+Intel GPU (OpenCL, fp64). Spark's broadcast hash joins are handed over too (`XolveJoinExec`: inner,
+outer, semi and anti, INT, BIGINT, string and composite keys, AQE on or off). For a lone
+Project/Filter, Spark's whole-stage code generation is hard to beat, because turning Xolve's columns
+back into Spark's rows costs as much as Xolve's work: the gains come where that boundary goes.
+[§5e, §5f](DESIGN.md#5e-built-xolve-under-spark-sql-xolve-spark), [§5zg](DESIGN.md#5zg-built-sparks-partial-aggregate-inside-xolves-node)
+
+#### Behind Apache Kyuubi
+
+Kyuubi is a multi-tenant gateway: BI tools connect over JDBC, and Kyuubi starts and shares Spark
+engines for them. Its Spark engine loads Xolve from configuration alone. `./gradlew :xolve-spark:kyuubiDemo`
+starts a Kyuubi server on localhost and runs the same query over Kyuubi's JDBC, with
+`SET spark.xolve.enabled=false` and then `true` in one session:
+
+```text
+=== aggregate: float polynomial summed per category (GPU)
+  decision : offload to gpu: filter (((qty * price) > 100.0) OR (qty IS NULL)), compute [...] (cost/row 98)
+             ...and Xolve scans the 2 Parquet file(s) itself: no staging
+             partial aggregate in Xolve: keys [0] [SUM_DOUBLE(1), COUNT()]
+  results  : identical (5 rows)
+  time     : Spark alone 452 ms; with Xolve 266 ms (best of 3, over Kyuubi's JDBC)
+```
+
+#### Xolve and Apache Doris, behind one Kyuubi
+
+Xolve's own SQL is a Kyuubi engine too, with no Spark at all: `xolve-kyuubi` adds a dialect for
+Kyuubi's JDBC engine that reaches Xolve's Arrow Flight SQL service. A session picks its engine with a
+few settings; Doris goes through Kyuubi's own dialect and the MySQL protocol:
+
+```groovy
+def props = new Properties()
+props.setProperty('user', 'me')
+['kyuubi.engine.type': 'JDBC', 'kyuubi.engine.jdbc.type': 'xolve',          // or 'doris'
+ 'kyuubi.engine.jdbc.driver.class': 'org.apache.arrow.driver.jdbc.ArrowFlightJdbcDriver',
+ 'kyuubi.engine.jdbc.connection.url': 'jdbc:arrow-flight-sql://localhost:32011',
+ 'kyuubi.engine.jdbc.connection.properties': 'useEncryption=false'].each { k, v -> props.setProperty("hiveconf:$k", v) }
+DriverManager.getConnection('jdbc:kyuubi://localhost:10009/', props).createStatement().executeQuery('''
+    SELECT region, COUNT(*) AS n, SUM(price) AS s, SUM(price * qty) AS r
+    FROM sales WHERE qty IS NOT NULL GROUP BY region''')
+```
+
+`./gradlew :xolve-kyuubi:kyuubiJdbcDemo` runs one Kyuubi server in front of both engines. Xolve writes
+1M sales rows to Parquet, its Flight SQL service serves the file, Doris (in Docker) stream-loads the
+same file, and the query runs on each (abridged):
+
+```text
+=== Kyuubi's JDBC engine, kyuubi.engine.jdbc.type=xolve
+  region        n         sum(price)    sum(price * qty)
+       0    112499        11362557.61        119357568.13
+       1    112499        11363045.11        119311551.25
+     ...
+  answer   : 8 regions, as expected (counts exact, FLOAT sums within 1e-5)
+  time     : 45 ms through Kyuubi (best of 3)
+Doris loaded 1,000,000 rows from the Parquet file in 0.6 s
+=== Kyuubi's JDBC engine, kyuubi.engine.jdbc.type=doris
+  region        n         sum(price)    sum(price * qty)
+       0    112499        11362563.33        119357566.64
+       1    112499        11363046.55        119311553.99
+     ...
+  answer   : 8 regions, as expected (counts exact, FLOAT sums within 1e-5)
+  time     : 34 ms through Kyuubi (best of 3)
+```
+
+The counts agree exactly. The sums differ in their seventh digit: they are sums of FLOAT columns,
+which each engine adds in its own order and width, and both are within float precision of the
+exact sums. To make this work, Xolve's SQL learned `SELECT 1`, which Kyuubi's engine runs at
+startup, as JDBC pools and BI tools do.
+
+On a GPU machine, a shared engine's sessions share one device: at most `xolve.gpu.slots` batches run
+on it at a time, and a batch that finds it busy runs on the CPU instead. Four sessions at once took
+307 ms that way, against 868 ms waiting for a single slot (`./gradlew deviceShareDemo`).
+[§5zh](DESIGN.md#5zh-built-apache-kyuubi-in-front-of-spark-with-xolve)
+
+#### With Apache Celeborn as the shuffle
+
+```properties
+spark.shuffle.manager=org.apache.spark.shuffle.celeborn.SparkShuffleManager
+spark.celeborn.master.endpoints=localhost:9097
+```
+
+Celeborn is a remote shuffle service: shuffle data goes to Celeborn workers rather than executors'
+disks. `./gradlew :xolve-spark:celebornDemo` starts a Celeborn master and worker on localhost and runs
+the aggregate queries with Spark's shuffle and then Celeborn's, each with Xolve off and on. The rows
+are identical all four ways, with no change to Xolve (on Spark 4.3, Celeborn's shuffle manager needs
+a one-class shim until Celeborn supports it). Under Celeborn, though, Xolve doesn't gain yet: an
+open question, being measured.
+[§5zj](DESIGN.md#5zj-built-apache-celeborn-as-sparks-shuffle-under-xolve)
 
 ### Apache Gluten
 

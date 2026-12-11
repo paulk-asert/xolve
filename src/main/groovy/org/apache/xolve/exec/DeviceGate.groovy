@@ -9,15 +9,15 @@ import java.util.concurrent.atomic.AtomicLong
  * Shares the device among the queries of one JVM: a Kyuubi engine, a Spark executor or a Flight SQL
  * service runs many sessions' queries at once, and they have one GPU between them. At most
  * {@code slots} batches run on the device at a time ({@code -Dxolve.gpu.slots}, default 2). When all
- * are taken, a batch either waits for one ({@code -Dxolve.gpu.whenBusy=wait}, the default) or runs on
- * the CPU backend instead ({@code cpu}): the CPU runs the same generated kernel, and with strict
- * floating point (the default) its results are the device's, so a query may mix the two batch by
- * batch. The counters say how contended the device was.
+ * are taken, a batch runs on the CPU backend instead ({@code -Dxolve.gpu.whenBusy=cpu}, the default),
+ * or waits for one ({@code wait}): the CPU runs the same generated kernel, and with strict floating
+ * point (the default) its results are the device's, so a query may mix the two batch by batch, and
+ * the device and the cores work at once. The counters say how contended the device was.
  */
 @CompileStatic
 class DeviceGate {
     static final DeviceGate SHARED = new DeviceGate(Integer.getInteger('xolve.gpu.slots', 2),
-            System.getProperty('xolve.gpu.whenBusy', 'wait') == 'cpu')
+            System.getProperty('xolve.gpu.whenBusy', 'cpu') != 'wait')
 
     final int slots
     final boolean cpuWhenBusy

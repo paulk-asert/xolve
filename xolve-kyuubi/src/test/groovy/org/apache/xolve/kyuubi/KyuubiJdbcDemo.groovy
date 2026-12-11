@@ -104,6 +104,8 @@ class KyuubiJdbcDemo {
                 if (!close(r[2], e[1])) wrong << "region ${r[0]}: sum(price) ${r[2]} vs ${e[1]}"
                 if (!close(r[3], e[2])) wrong << "region ${r[0]}: sum(price * qty) ${r[3]} vs ${e[2]}"
             }
+            println '  region        n         sum(price)    sum(price * qty)'
+            answer.each { List<Object> r -> printf('  %6d %9d %18.2f %19.2f%n', r[0] as int, r[1] as long, r[2] as double, r[3] as double) }
             println "  answer   : ${answer.size()} regions, ${wrong ? "DIFFERENT: ${wrong.take(3)}" : 'as expected (counts exact, FLOAT sums within 1e-5)'}"
             printf('  time     : %.0f ms through Kyuubi (best of %d)%n', best / 1e6, runs)
             wrong ? 1 : 0

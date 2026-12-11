@@ -2630,8 +2630,8 @@ What it took:
 **A shared engine, a shared device.** At Kyuubi's USER and GROUP share levels many sessions run in one
 engine JVM, and on a GPU machine they share one device; so does a Spark executor's tasks, or a Flight
 SQL service's clients. `DeviceGate` (core) now shares it: at most `xolve.gpu.slots` batches (default 2)
-run on the device at a time, and when all are taken a batch waits (`xolve.gpu.whenBusy=wait`, the
-default) or runs on the CPU backend (`cpu`). The CPU runs the same generated kernel, and with strict
+run on the device at a time, and when all are taken a batch runs on the CPU backend
+(`xolve.gpu.whenBusy=cpu`, the default) or waits (`wait`). The CPU runs the same generated kernel, and with strict
 floating point its results are the device's, so a query can mix the two batch by batch; a kernel's
 `ranOn` says `cpu (device busy)` when it did. `./gradlew deviceShareDemo` runs a heavy float GROUP BY
 from 4 sessions at once, 3 times each, over 4M rows, Apple M-series (Metal), every answer the CPU's:
@@ -2643,8 +2643,8 @@ from 4 sessions at once, 3 times each, over 4M rows, Apple M-series (Metal), eve
 | 2 slots, wait | 579 ms | 744 | 731 (743 ms) | 0 |
 | 1 slot, the CPU when busy | **307 ms** | 146 | 0 | 598 |
 
-On this Mac the CPU when busy is fastest, the device and the cores working at once; waiting is the
-default because a large discrete GPU can be worth waiting for. `DeviceGateTest` checks the gate
+The CPU when busy is fastest here, the device and the cores working at once, so it is the default;
+`wait` is there for a large discrete GPU that is worth waiting for. `DeviceGateTest` checks the gate
 without a GPU: never more batches on the device than slots, and the busy ones on the CPU when asked.
 
 **Not done yet** (roadmap item 34): jitLLM for the Data Agent engine, because jitLLM's OpenAI-compatible

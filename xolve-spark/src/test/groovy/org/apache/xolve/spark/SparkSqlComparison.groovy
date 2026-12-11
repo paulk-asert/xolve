@@ -89,6 +89,7 @@ class SparkSqlComparison {
                 } else println '    xolve    : did not run'
                 println "    results  : ${compare(plain, xolve)}"
             }
+            if (plain.size() <= 10) println "  rows     : ${plain.join('\n             ')}"     // a GROUP BY's answer, as Spark gives it
             printf '  time     : Spark alone %,d ms; Xolve over Spark\'s scan %,d ms; Xolve as the scan %,d ms (best of %d)%n',
                     plainMs, times["over Spark's scan"], times['as the scan'], runs
         }
