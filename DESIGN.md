@@ -10,7 +10,7 @@ art, alternatives not taken, options tried and removed, upstream asks) is in [NO
 
 * Xolve overview: one execution engine brick under many stacks. Solid
 shapes are built: Spark (§5e, §5f; through Gluten, §5k; behind Kyuubi, §5zh; with Celeborn's shuffle, §5zj), Flink (§5b), Beam (§5i), Wayang (§5g), Python through
-Arrow Flight with Apache Hamilton (§5j), SQL through Calcite (§5h), the
+Arrow Flight with Apache Hamilton (§5j), SQL through Calcite (§5h; behind Kyuubi's JDBC engine, §5zh), the
 Groovy DSL (§2), Airflow (§6), Parquet, and, under every Xolve brick, Arrow columns shared with
 TornadoVM, generated kernels for the GPU or the CPU (§3), the C Data export through FFM (§5l),
 Iceberg tables (§5m), Paimon tables (§5zc), Fluss log tables (§5zi), Apache Pinot serving Xolve's results (§5zf), DataSketches
@@ -2589,6 +2589,68 @@ Kyuubi 1.13.0 also ships a Data Agent engine: a LangChain4j ReAct agent that sen
 through Kyuubi, configured with an OpenAI-compatible endpoint. jitLLM in process, behind such an
 endpoint or a provider, would keep that loop inside the JVM (roadmap item 34).
 
+**Xolve as a Kyuubi engine of its own, beside Apache Doris.** Kyuubi's JDBC engine fronts databases
+through dialects it finds with ServiceLoader (Doris, MySQL, PostgreSQL, ClickHouse...). `xolve-kyuubi`
+adds one for Xolve: `XolveDialect` and `XolveConnectionProvider` (Java, for the JDBC engine's Scala
+2.12), reaching Xolve's Arrow Flight SQL service (§5s) through Arrow's Flight SQL JDBC driver, so
+Xolve's own SQL runs behind Kyuubi with no Spark at all. A session picks it with
+`kyuubi.engine.type=JDBC` and `kyuubi.engine.jdbc.type=xolve`.
+
+`./gradlew :xolve-kyuubi:kyuubiJdbcDemo` runs one Kyuubi server in front of two JDBC engines, Xolve and
+Doris (`apache/doris:all-in-one-4.1.5` in Docker, its ports on localhost only). Xolve writes 1M sales
+rows to Parquet, keeping the expected sums as it goes; Xolve's Flight SQL service serves the file,
+and Doris stream-loads the same file (in 0.5 s). The same GROUP BY then runs on both through Kyuubi's
+JDBC:
+
+| 1M rows, Apple M-series, best of 3, through Kyuubi | answer | time |
+|---|---|---|
+| Kyuubi's JDBC engine, `xolve` (Arrow Flight SQL to Xolve) | as expected | 48 ms |
+| Kyuubi's JDBC engine, `doris` (MySQL protocol to Doris) | as expected | 36 ms |
+
+Counts are exact on both; the sums, of FLOAT columns, agree with the expected (double) sums to float
+precision (1e-5 relative). A single small query, so the times are mostly the path through Kyuubi.
+
+What it took:
+* **`SELECT 1`.** Kyuubi's JDBC engine runs an initialization query when it starts, `SELECT 1` by
+  default, the health check JDBC pools and BI tools send too. Xolve's SQL front end refused it (a
+  SELECT without FROM is Calcite's `LogicalValues`), and the engine then stopped itself, quietly: it
+  finished the session already open, so the first query worked and the second was rejected. Xolve's
+  SQL now runs constant rows (`SELECT 1`, `VALUES (...)`: INTEGER, floating-point, DECIMAL as DOUBLE
+  and character literals).
+* **`kyuubi.engine.jdbc.driver.class` must be set**, even though the connection provider names its
+  driver.
+* **Settings as connection properties.** Arrow's driver needs `useEncryption=false`, and a JDBC URL
+  with `?` and `=` inside a Kyuubi JDBC URL is ambiguous, so the demo passes every session setting as
+  a `hiveconf:` connection property, and the driver's options through
+  `kyuubi.engine.jdbc.connection.properties`.
+* **An engine per subdomain.** At the USER share level the two JDBC engines would be one; each session
+  names its own `kyuubi.engine.share.level.subdomain` (with the run's time, so an engine of an earlier
+  run, still stopping, is never reused).
+
+**A shared engine, a shared device.** At Kyuubi's USER and GROUP share levels many sessions run in one
+engine JVM, and on a GPU machine they share one device; so does a Spark executor's tasks, or a Flight
+SQL service's clients. `DeviceGate` (core) now shares it: at most `xolve.gpu.slots` batches (default 2)
+run on the device at a time, and when all are taken a batch waits (`xolve.gpu.whenBusy=wait`, the
+default) or runs on the CPU backend (`cpu`). The CPU runs the same generated kernel, and with strict
+floating point its results are the device's, so a query can mix the two batch by batch; a kernel's
+`ranOn` says `cpu (device busy)` when it did. `./gradlew deviceShareDemo` runs a heavy float GROUP BY
+from 4 sessions at once, 3 times each, over 4M rows, Apple M-series (Metal), every answer the CPU's:
+
+| setting | 12 queries | device batches | waited | to the CPU |
+|---|---|---|---|---|
+| the CPU only | 391 ms | – | – | – |
+| 1 slot, wait | 868 ms | 744 | 740 (2,056 ms) | 0 |
+| 2 slots, wait | 579 ms | 744 | 731 (743 ms) | 0 |
+| 1 slot, the CPU when busy | **307 ms** | 146 | 0 | 598 |
+
+On this Mac the CPU when busy is fastest, the device and the cores working at once; waiting is the
+default because a large discrete GPU can be worth waiting for. `DeviceGateTest` checks the gate
+without a GPU: never more batches on the device than slots, and the busy ones on the CPU when asked.
+
+**Not done yet** (roadmap item 34): jitLLM for the Data Agent engine, because jitLLM's OpenAI-compatible
+server (`OpenAIServer`, `/v1/chat/completions`) doesn't return tool calls, which the agent's ReAct
+loop needs (jitLLM's own API has them, `ChatContent.ToolCall`); and the demos on a cluster.
+
 ## 5zi. Built: Apache Fluss log tables (xolve-fluss)
 
 Apache Fluss is Flink's streaming storage. A log table's records sit in its tablet servers as Arrow
@@ -2896,10 +2958,11 @@ builds on.
     over the tail; primary-key tables (state in RocksDB, not Arrow) later.
 
 **Platform, continued**
-34. **Apache Kyuubi** (§5zh runs Spark with Xolve behind it): device scheduling for a shared engine
-    (many sessions, one GPU); a Kyuubi JDBC-engine dialect over Arrow Flight SQL, making
-    `XolveFlightSqlServer` (§5s) a Kyuubi engine for light queries without Spark; jitLLM for the
-    Data Agent engine's model; and the demo on a cluster.
+34. **Apache Kyuubi** (§5zh: Spark with Xolve behind it; Xolve as a Kyuubi JDBC engine beside Doris;
+    a shared device among a shared engine's sessions). Next: jitLLM for the Data Agent engine's model,
+    once jitLLM's OpenAI-compatible server returns tool calls (or through an adapter over its
+    tool-calling API); the demos on a cluster; the device shared across JVMs too (executors on one
+    host), and priorities rather than first come, first served.
 35. **Apache Celeborn** (§5zj runs Spark's shuffle through Celeborn under Xolve, by configuration):
     why Xolve's partial aggregate loses its gain under Celeborn's shuffle writer (§5zj's open
     question); Spark 4.3's `BlockingShuffleManager` in Celeborn itself (upstream), so the demo's

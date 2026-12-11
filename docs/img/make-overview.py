@@ -35,7 +35,7 @@ columns = [
     ('Apache Beam', ('#b45309', '#f59e0b', '#7c3a06'), ['BEAM SQL', 'BEAM PLANNER', 'XOLVE TABLE / READ', None, 'FLINK · SPARK · DIRECT'], False,
      None, None),
     ('Apache Wayang', ('#7c3aed', '#a78bfa', '#5b21b6'), ['WAYANG PLAN', 'COST OPTIMIZER', 'EXECUTION STAGE', None, 'JAVA STREAMS'], False, None, None),
-    ('Xolve SQL', ('#2563eb', '#60a5fa', '#1d4ed8'), ['SQL', 'APACHE CALCITE', 'XOLVE QUERY', None, 'JVM'], False, None, None),
+    ('Xolve SQL', ('#2563eb', '#60a5fa', '#1d4ed8'), ['SQL · KYUUBI JDBC', 'APACHE CALCITE', 'XOLVE QUERY', None, 'JVM'], False, None, None),
     ('Apache Groovy', ('#4d7c0f', '#84cc16', '#365a0b'), ['GROOVY DSL', 'SIMPLIFIER', 'FUSED PIPELINE', None, 'JVM'], False, None,
      'GROOVY DATAFLOW DAG'),
     ('Python', ('#475569', '#94a3b8', '#334155'), ['APACHE HAMILTON', 'PYARROW', 'ARROW FLIGHT', None, 'FLIGHT SERVICE'], False, None, None),

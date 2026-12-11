@@ -33,6 +33,9 @@ include 'xolve-spark'
 // Apache Fluss log tables, read as Fluss's own Arrow batches
 include 'xolve-fluss'
 
+// Xolve as an Apache Kyuubi JDBC engine (through its Arrow Flight SQL service)
+include 'xolve-kyuubi'
+
 // the demo query as an Apache Airflow Dag, through Airflow 3.4's Java SDK
 include 'xolve-airflow'
 

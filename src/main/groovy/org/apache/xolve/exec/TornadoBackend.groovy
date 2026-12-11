@@ -36,6 +36,8 @@ class TornadoBackend implements Backend {
      * {@code -Dxolve.allowDrift=true}.
      */
     boolean allowDrift = Boolean.getBoolean('xolve.allowDrift')
+    /** how this backend's batches share the device with the rest of the JVM's queries (DeviceGate) */
+    DeviceGate gate = DeviceGate.SHARED
 
     String getName() { 'tornado' }
 
@@ -97,11 +99,13 @@ class TornadoBackend implements Backend {
         def plan = kernelClass.getMethod('plan', String, int, boolean, Object[]).invoke(null, name, workItems, strictFloatingPoint, args)
         new BoundKernel() {
             boolean onCpu = false
+            boolean busy = false                  // the last batch ran on the CPU because the device was busy
 
             void run() {
                 if (!onCpu) {
                     try {
-                        plan.invokeMethod('execute', null)
+                        // the device is shared by every query in this JVM: a slot, or the CPU (DeviceGate)
+                        busy = !gate.run({ plan.invokeMethod('execute', null) } as Runnable, { cpu.run() } as Runnable)
                         return
                     } catch (Throwable t) {
                         def cause = t
@@ -113,7 +117,7 @@ class TornadoBackend implements Backend {
                 cpu.run()
             }
 
-            String getRanOn() { onCpu ? 'cpu (fallback)' : 'tornado' }
+            String getRanOn() { onCpu ? 'cpu (fallback)' : busy ? 'cpu (device busy)' : 'tornado' }
 
             void close() {
                 try { plan.invokeMethod('close', null) } catch (Throwable ignored) {}

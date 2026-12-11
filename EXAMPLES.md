@@ -172,6 +172,9 @@ double query using SIN or ASIN stays with Spark unless `spark.xolve.allowDrift=t
 device's results differ in their last bits.
 Behind Apache Kyuubi the extension needs only configuration: `kyuubiDemo` starts a Kyuubi server
 on localhost, and over Kyuubi's JDBC the same GROUP BYs give Spark's rows, faster with Xolve.
+Xolve is a Kyuubi engine of its own too: `xolve-kyuubi`'s dialect lets Kyuubi's JDBC engine reach
+Xolve's Flight SQL service (`kyuubi.engine.jdbc.type=xolve`), and `kyuubiJdbcDemo` runs it beside
+Apache Doris behind one Kyuubi server, the same answer from both.
 With Apache Celeborn as Spark's shuffle (`celebornDemo`, configuration only) they give the same rows
 too, though there Xolve doesn't gain yet (an open question, §5zj).
 Spark's broadcast hash joins are handed over too (`XolveJoinExec`). That covers inner, outer, semi

@@ -108,7 +108,7 @@
 <polygon points="936,364 952,354.4 1130,354.4 1114,364" fill="#60a5fa"/>
 <polygon points="1114,364 1130,354.4 1130,406.4 1114,416" fill="#1d4ed8"/>
 <rect x="936" y="364" width="178" height="52" fill="#2563eb"/>
-<text x="1025.0" y="395.04" text-anchor="middle" font-size="14" font-weight="700" fill="#ffffff" letter-spacing="0.5">SQL</text>
+<text x="1025.0" y="394.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="#ffffff" letter-spacing="0.5">SQL · KYUUBI JDBC</text>
 <polygon points="936,434 952,424.4 1130,424.4 1114,434" fill="#60a5fa"/>
 <polygon points="1114,434 1130,424.4 1130,476.4 1114,486" fill="#1d4ed8"/>
 <rect x="936" y="434" width="178" height="52" fill="#2563eb"/>

@@ -19,6 +19,7 @@ import org.apache.calcite.rel.core.JoinRelType
 import org.apache.calcite.rel.core.Project
 import org.apache.calcite.rel.core.Sort
 import org.apache.calcite.rel.core.TableScan
+import org.apache.calcite.rel.core.Values
 import org.apache.calcite.rel.rules.CoreRules
 import org.apache.calcite.rel.type.RelDataType
 import org.apache.calcite.rex.RexLiteral
@@ -263,6 +264,8 @@ class XolveSql {
                 return new Frame(fields: fields, host: true)
             case Join:
                 return join((Join) rel, plan)
+            case Values:
+                return values((Values) rel, plan)
             case Sort:
                 def s = (Sort) rel
                 def frame = translate(s.input, plan)
@@ -272,6 +275,61 @@ class XolveSql {
                 return new Frame(fields: frame.fields, host: true)
         }
         throw new RexToXolve.Refused("${rel.relTypeName}: not supported by Xolve's SQL front end yet")
+    }
+
+    /**
+     * Constant rows, as in {@code SELECT 1}, the health check JDBC pools, BI tools and gateways such as
+     * Kyuubi send: INTEGER, floating-point and DECIMAL (as DOUBLE) and character literals.
+     */
+    private Frame values(Values v, Plan plan) {
+        List<org.apache.arrow.vector.types.pojo.Field> fields = v.rowType.fieldList.collect { org.apache.calcite.rel.type.RelDataTypeField f ->
+            org.apache.arrow.vector.types.pojo.ArrowType t
+            switch (f.type.sqlTypeName) {
+                case SqlTypeName.INTEGER: case SqlTypeName.SMALLINT: case SqlTypeName.TINYINT:
+                    t = new org.apache.arrow.vector.types.pojo.ArrowType.Int(32, true); break
+                case SqlTypeName.DOUBLE: case SqlTypeName.FLOAT: case SqlTypeName.REAL: case SqlTypeName.DECIMAL:
+                    t = new org.apache.arrow.vector.types.pojo.ArrowType.FloatingPoint(org.apache.arrow.vector.types.FloatingPointPrecision.DOUBLE); break
+                case SqlTypeName.CHAR: case SqlTypeName.VARCHAR:
+                    t = org.apache.arrow.vector.types.pojo.ArrowType.Utf8.INSTANCE; break
+                default:
+                    throw new RexToXolve.Refused("a constant of type ${f.type.sqlTypeName}")
+            }
+            new org.apache.arrow.vector.types.pojo.Field(f.name, new org.apache.arrow.vector.types.pojo.FieldType(true, t, null), null)
+        }
+        List<Map<String, Object>> rows = v.tuples.collect { List<RexLiteral> tuple ->
+            Map<String, Object> row = new LinkedHashMap<String, Object>()
+            tuple.eachWithIndex { RexLiteral lit, int i ->
+                def type = fields[i].type
+                row[fields[i].name] = lit.isNull() ? null
+                        : type instanceof org.apache.arrow.vector.types.pojo.ArrowType.Utf8 ? lit.getValueAs(String)
+                        : type instanceof org.apache.arrow.vector.types.pojo.ArrowType.Int ? lit.getValueAs(Integer)
+                        : lit.getValueAs(Double)
+            }
+            (Map<String, Object>) row
+        } as List<Map<String, Object>>
+        plan.query = Query.from(new ConstantRows(fields, rows))
+        plan.describe << "values: ${rows.size()} row(s)".toString()
+        new Frame(fields: v.rowType.fieldNames, host: false)
+    }
+
+    /** constant rows as a source, with an allocator of its own, closed with it */
+    @CompileStatic
+    static class ConstantRows extends org.apache.xolve.ops.ValuesScan {
+        private final BufferAllocator own
+
+        ConstantRows(List<org.apache.arrow.vector.types.pojo.Field> fields, List<Map<String, Object>> rows) {
+            this(fields, rows, new RootAllocator())
+        }
+
+        private ConstantRows(List<org.apache.arrow.vector.types.pojo.Field> fields, List<Map<String, Object>> rows, BufferAllocator a) {
+            super(fields, rows.iterator(), a, Math.max(8, (rows.size() + 7) & ~7))
+            own = a
+        }
+
+        void close() {
+            super.close()
+            own.close()
+        }
     }
 
     /**

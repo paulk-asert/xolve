@@ -67,8 +67,8 @@ expressions and lands in the one fused kernel; one it can't goes back to its eng
 - **Plays with the tools around it:** Arrow Flight SQL with a Superset dashboard
   ([§5s](DESIGN.md#5s-built-arrow-flight-sql-and-an-apache-superset-dashboard-over-xolve)); Apache Pinot serving Xolve's
   fraud scores to user- and agent-facing queries in milliseconds ([§5zf](DESIGN.md#5zf-built-apache-pinot-as-the-serving-layer-xolve-pinot));
-  Spark behind Apache Kyuubi, with Xolve's extension from configuration alone
-  ([§5zh](DESIGN.md#5zh-built-apache-kyuubi-in-front-of-spark-with-xolve)), and Apache Celeborn as Spark's shuffle under it
+  Spark behind Apache Kyuubi, with Xolve's extension from configuration alone, and Xolve as a Kyuubi
+  JDBC engine beside Apache Doris ([§5zh](DESIGN.md#5zh-built-apache-kyuubi-in-front-of-spark-with-xolve)), and Apache Celeborn as Spark's shuffle under it
   ([§5zj](DESIGN.md#5zj-built-apache-celeborn-as-sparks-shuffle-under-xolve)); Jupyter, Airflow and DolphinScheduler.
 
 A query, written both ways (filter, computed column and GROUP BY, fused into one kernel):
@@ -138,6 +138,7 @@ are in its header comment).
 | `xolve-datafusion/` | Apache DataFusion Java as a peer engine: DataFusion's SQL over Xolve tables (scans or whole Xolve queries), with filter pushdown and parallel partitions (by row group), see DESIGN.md §5n |
 | `xolve-iceberg/` | Apache Iceberg 1.12 tables: Iceberg plans and prunes the files, Xolve scans them; SQL over Iceberg tables, see DESIGN.md §5m |
 | `xolve-paimon/` | Apache Paimon 2.1 tables: Paimon plans and prunes the splits, Xolve scans those that need no merge; SQL over Paimon tables, see DESIGN.md §5zc |
+| `xolve-kyuubi/` | Xolve as an Apache Kyuubi JDBC engine (a dialect over its Arrow Flight SQL service), demonstrated beside Apache Doris behind one Kyuubi server, see DESIGN.md §5zh |
 | `xolve-fluss/` | Apache Fluss 1.0 log tables, read as Fluss's own Arrow batches (a bounded snapshot), tested on Fluss's in-process cluster, see DESIGN.md §5zi |
 | `xolve-pinot/` | Apache Pinot as the serving layer: Xolve scores and aggregates, writing hourly rows with KLL and CPC sketches Pinot merges at query time, see DESIGN.md §5zf |
 | `xolve-gluten/` | Xolve as an Apache Gluten 1.8 backend (Spark 4.2): a plain Gluten `Backend`, no Substrait or JNI; Gluten's release downloaded and verified by the build, see DESIGN.md §5k |
@@ -204,6 +205,8 @@ Spark SQL through the extension, and through Apache Gluten:
 ./gradlew :xolve-spark:sparkDemo -Pargs="rows=10000000 only=polynomial batch=1048576"   # one query, bigger batches
 ./gradlew :xolve-spark:kyuubiDemo   # Spark through Apache Kyuubi (downloads Kyuubi and Spark, ~0.85 GB, once; macOS/Linux)
 ./gradlew :xolve-spark:celebornDemo # Spark's shuffle through Apache Celeborn (downloads Celeborn, ~0.43 GB, once; macOS/Linux)
+./gradlew :xolve-kyuubi:kyuubiJdbcDemo # Kyuubi's JDBC engine in front of Xolve (Flight SQL) and Apache Doris (Docker)
+./gradlew deviceShareDemo           # several sessions' queries sharing one GPU (xolve.gpu.slots, xolve.gpu.whenBusy)
 ```
 
 Analytics and AI: the fraud-scoring network in the query, in every engine (DESIGN.md §5o):

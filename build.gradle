@@ -148,6 +148,17 @@ tasks.register('runGpu', JavaExec) {
     args(['gpu'] + runArgs)
 }
 
+// many sessions' queries sharing one GPU in one JVM, under DeviceGate's settings (DESIGN.md section 5zh)
+tasks.register('deviceShareDemo', JavaExec) {
+    group = 'application'
+    description = "Several queries at once sharing the device through TornadoVM ($tornadoDriver), as a shared engine's sessions do"
+    mainClass = 'org.apache.xolve.DeviceShareDemo'
+    classpath = sourceSets.test.runtimeClasspath + configurations.compileClasspath + configurations.tornadoRuntime
+    javaLauncher = java21
+    jvmArgs(arrowOpens + jvmExtra)
+    args runArgs
+}
+
 // the randomized kernel-vs-reference checks from the unit tests, on the device
 tasks.register('testGpu', JavaExec) {
     group = 'verification'

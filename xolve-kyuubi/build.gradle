@@ -1,0 +1,104 @@
+plugins {
+    id 'java'
+    id 'groovy'
+}
+
+// Xolve as an Apache Kyuubi JDBC engine: a dialect and a connection provider (Java, for Kyuubi's Scala
+// 2.12 JDBC engine), so Kyuubi reaches Xolve's Arrow Flight SQL service through Arrow's Flight SQL JDBC
+// driver; and a demo with one Kyuubi server in front of two JDBC engines, Xolve and Apache Doris
+// (DESIGN.md section 5zh)
+def kyuubiVersion = '1.13.0'
+
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+configurations {
+    flightJdbc      // Arrow's Flight SQL JDBC driver, for the engine's class path
+    mysqlJdbc       // MySQL's driver, which Kyuubi's Doris dialect uses
+}
+
+dependencies {
+    // supplied by Kyuubi's JDBC engine at runtime
+    compileOnly "org.apache.kyuubi:kyuubi-jdbc-engine_2.12:$kyuubiVersion"
+    compileOnly 'org.scala-lang:scala-library:2.12.19'
+
+    flightJdbc "org.apache.arrow:flight-sql-jdbc-driver:$arrowVersion"
+    mysqlJdbc 'com.mysql:mysql-connector-j:8.4.0'
+
+    testImplementation rootProject
+    testImplementation project(':xolve-flight')
+    testImplementation "org.apache.groovy:groovy:$groovyVersion"
+    testImplementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    testImplementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    testImplementation "org.apache.kyuubi:kyuubi-hive-jdbc-shaded:$kyuubiVersion"
+    testRuntimeOnly 'com.mysql:mysql-connector-j:8.4.0'
+}
+
+def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--add-opens=java.base/java.lang=ALL-UNNAMED',
+                '--enable-native-access=ALL-UNNAMED', '--enable-preview']
+def java21 = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+
+def kyuubiHome = rootProject.layout.buildDirectory.dir("kyuubi-dist/apache-kyuubi-$kyuubiVersion-bin")
+def work = layout.buildDirectory.dir('kyuubi-jdbc-demo')
+def kyuubiEnv = {
+    File w = work.get().asFile
+    [KYUUBI_CONF_DIR: new File(w, 'conf').path, KYUUBI_LOG_DIR: new File(w, 'logs').path,
+     KYUUBI_PID_DIR: new File(w, 'pid').path, KYUUBI_WORK_DIR_ROOT: new File(w, 'work').path,
+     JAVA_HOME: java21.get().metadata.installationPath.asFile.path]
+}
+
+tasks.register('kyuubiJdbcStop') {
+    description = 'Stops the demo Kyuubi server and the JDBC engines it started'
+    doLast {
+        if (!kyuubiHome.get().asFile.isDirectory()) return
+        providers.exec { commandLine new File(kyuubiHome.get().asFile, 'bin/kyuubi').path, 'stop'; environment kyuubiEnv(); ignoreExitValue = true }.result.get()
+        // the engines are separate JVMs running the JDBC engine jar of this Kyuubi
+        String engines = new File(kyuubiHome.get().asFile, 'externals/engines/jdbc').path
+        String pattern = "${engines}.*JdbcSQLEngine"
+        providers.exec { commandLine 'pkill', '-f', pattern; ignoreExitValue = true }.result.get()
+        for (int i = 0; i < 10; i++) {                // they can sit in a shutdown hook: stopped outright after a grace period
+            if (providers.exec { commandLine 'pgrep', '-f', pattern; ignoreExitValue = true }.result.get().exitValue != 0) return
+            Thread.sleep(1000)
+        }
+        providers.exec { commandLine 'pkill', '-9', '-f', pattern; ignoreExitValue = true }.result.get()
+    }
+}
+
+// one Kyuubi server in front of two JDBC engines, Xolve (its Flight SQL service, started by the demo)
+// and Apache Doris (in Docker, -Pargs="doris=false" to leave it out); needs bash (macOS, Linux)
+tasks.register('kyuubiJdbcDemo', JavaExec) {
+    group = 'application'
+    description = "Apache Kyuubi $kyuubiVersion's JDBC engine in front of Xolve and Apache Doris"
+    dependsOn ':xolve-spark:kyuubiDist', 'jar', 'testClasses'
+    finalizedBy 'kyuubiJdbcStop'
+    mainClass = 'org.apache.xolve.kyuubi.KyuubiJdbcDemo'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = java21
+    jvmArgs jvmFlags
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+    doFirst {
+        File w = work.get().asFile
+        File conf = new File(w, 'conf')
+        conf.mkdirs()
+        File zk = new File(w, 'zookeeper')
+        zk.deleteDir()                            // no engine registrations left from an earlier run
+        String classpath = ([tasks.named('jar').get().archiveFile.get().asFile] + configurations.flightJdbc.files + configurations.mysqlJdbc.files)
+                .collect { it.absolutePath }.join(':')
+        new File(conf, 'kyuubi-defaults.conf').text = """\\
+            # written by kyuubiJdbcDemo: everything on localhost
+            kyuubi.frontend.protocols=THRIFT_BINARY
+            kyuubi.frontend.bind.host=localhost
+            kyuubi.frontend.thrift.binary.bind.port=10009
+            kyuubi.zookeeper.embedded.client.port.address=localhost
+            kyuubi.zookeeper.embedded.directory=${zk.absolutePath}
+            kyuubi.metrics.enabled=false
+            kyuubi.session.engine.idle.timeout=PT5M
+            kyuubi.engine.jdbc.extra.classpath=$classpath
+            kyuubi.engine.jdbc.java.options=--add-opens=java.base/java.nio=ALL-UNNAMED
+            """.stripIndent()
+        providers.exec { commandLine new File(kyuubiHome.get().asFile, 'bin/kyuubi').path, 'start'; environment kyuubiEnv() }
+                .result.get().assertNormalExitValue()
+        systemProperty 'xolve.kyuubi.work', new File(w, 'work').path
+    }
+}

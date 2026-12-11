@@ -182,6 +182,14 @@ class XolveSqlTest {
     }
 
     @Test
+    void constantRowsWithoutATable() {
+        def sql = new XolveSql()                                 // no tables: the health check JDBC pools send
+        assert sql.execute('SELECT 1', new CpuBackend()).rows == [[1]]
+        def rows = sql.execute("SELECT * FROM (VALUES (1, 2.5, 'a'), (2, 3.5, 'b')) AS t(n, x, s)", new CpuBackend()).rows
+        assert rows == [[1, 2.5d, 'a'], [2, 3.5d, 'b']]
+    }
+
+    @Test
     void refusalsSayWhy() {
         ['SELECT COUNT(*) FROM sales WHERE category = \'books\'': 'VARCHAR',
          'SELECT id * 2 FROM sales': 'integer arithmetic',

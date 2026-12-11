@@ -192,6 +192,13 @@ roadmap item 11 has what Xolve would need.
   the engine's log then found nothing, because Kyuubi numbers each new engine's log upwards and the
   demo read `.log.0`. And the `pkill` that should have stopped the engine matched nothing: the
   pattern expected the app name after the engine's class name, but spark-submit puts it before.
+* *[§5zh](DESIGN.md#5zh-built-apache-kyuubi-in-front-of-spark-with-xolve): an engine that stopped
+  itself.* Xolve behind Kyuubi's JDBC engine answered its first query and rejected the second
+  ("query rejected"). It looked like a stale engine from the run before, so each run got fresh
+  subdomains and a fresh embedded ZooKeeper; it still happened. The engine's log said why: the
+  engine runs `SELECT 1` when it starts, Xolve's SQL refused a SELECT without FROM, and the engine
+  stopped itself, finishing only the session already open. The fix was in Xolve (constant rows),
+  since every JDBC pool sends that query too.
 * *[§5zi](DESIGN.md#5zi-built-apache-fluss-log-tables-xolve-fluss): a slow first number, a silent
   failure and a stall.* The first demo run had Xolve at 2,173 ms against 624 ms for a row loop: the
   writer had sent 100,000 batches of about 9 rows, and each became a Xolve batch. Gathering them
@@ -207,6 +214,9 @@ roadmap item 11 has what Xolve would need.
 
 Changes in other projects that would make Xolve's integrations simpler or faster.
 
+* *[§5zh](DESIGN.md#5zh-built-apache-kyuubi-in-front-of-spark-with-xolve), jitLLM.* Tool calls from its
+  OpenAI-compatible server (`tools` in, `tool_calls` out), which its own API already has
+  (`ChatContent.ToolCall`): agents such as Kyuubi's Data Agent engine need them.
 * *[§5zj](DESIGN.md#5zj-built-apache-celeborn-as-sparks-shuffle-under-xolve), Celeborn.* Its Spark
   shuffle manager declared as a `BlockingShuffleManager`, which Spark 4.3 requires (it has the one
   method the interface adds), so Spark 4.3 can use it without a shim.
