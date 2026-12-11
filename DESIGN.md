@@ -2649,6 +2649,56 @@ stalled more often. With Fluss's default writer, 5 runs of 5 completed. So the d
 and the stall is to be reproduced against a real Fluss cluster, outside the test harness, and taken
 to the Fluss community.
 
+## 5zj. Built: Apache Celeborn as Spark's shuffle, under Xolve
+
+Apache Celeborn is a remote shuffle service: Spark's (and Flink's) shuffle data go to Celeborn
+workers rather than each executor's local disks. It is data in motion between stages, and Xolve's
+fusion stops at the shuffle: the partial aggregate of §5zg is the last thing Xolve does before it,
+and it hands Spark ordinary rows. So Celeborn should carry them with configuration alone, and it
+does. Nothing of Xolve's changes:
+
+```properties
+spark.shuffle.manager=<Celeborn's shuffle manager>
+spark.serializer=org.apache.spark.serializer.KryoSerializer
+spark.celeborn.master.endpoints=localhost:9097
+spark.celeborn.client.spark.shuffle.writer=hash
+spark.shuffle.service.enabled=false
+spark.sql.adaptive.localShuffleReader.enabled=false
+```
+
+`./gradlew :xolve-spark:celebornDemo` downloads Celeborn 0.7.0 (its binary release, checked against
+its SHA-512 file), starts a master and a worker on localhost, and runs §5zg's aggregate queries in
+a Spark session with Spark's own shuffle and then in one with Celeborn's, each with Xolve off and on.
+It stops the worker and master at the end.
+
+**A shim for Spark 4.3.** Spark 4.3 splits shuffle managers into blocking ones (materialized
+shuffles, the classic kind) and pipelined ones, and requires `spark.shuffle.manager` to be a
+`BlockingShuffleManager`. Celeborn 0.7's manager was written against Spark 4.0's `ShuffleManager`,
+which had the one method the new interface adds (`shuffleBlockResolver`), so Spark refuses it. The
+demo's `CelebornShuffleManager` extends Celeborn's manager and declares the interface, changing
+nothing else; it is for the demo only, until Celeborn supports Spark 4.3 itself.
+
+| 10M rows, `local[2]`, Apple M-series, best of 3 | Spark alone | with Xolve |
+|---|---|---|
+| float polynomial per category, Spark's shuffle | 262–311 ms | **147–216 ms** |
+| float polynomial per category, Celeborn's shuffle | 317–345 ms | 364–379 ms |
+| double haversine per region, Spark's shuffle | 198–208 ms | **115–134 ms** |
+| double haversine per region, Celeborn's shuffle | 256–317 ms | 330–345 ms |
+
+(The ranges are over three runs of the demo.) In every case the rows were identical all four ways,
+and Celeborn's worker held the shuffle data (8,424 bytes: both partial aggregates leave a few rows
+per task to shuffle).
+
+**An open question.** With Celeborn's shuffle, Xolve lost its gain: it was 28–74 ms slower than
+Spark alone, run after run. It isn't the order of the sessions (Celeborn's first gave the same),
+nor the Kryo serializer Celeborn's settings bring (Kryo with Spark's shuffle left Xolve fast). It is
+in the map stage, where Xolve's partial aggregate feeds Celeborn's writer: with Xolve's partial
+aggregate off (`spark.xolve.partialAgg=false`), Celeborn added about the same 50–80 ms to every
+combination, and with it on, Xolve's map tasks took over 100 ms longer under Celeborn than under
+Spark's shuffle, for 8 output rows. The cause is still to be found (`stages=true` prints each last
+run's stage times). The data at stake is small here, since a partial aggregate shrinks the shuffle;
+what Celeborn is for, large shuffles, comes with Xolve's columnar shuffle (roadmap items 15, 35).
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -2688,7 +2738,7 @@ to the Fluss community.
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zi; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zj; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -2848,13 +2898,12 @@ builds on.
     (many sessions, one GPU); a Kyuubi JDBC-engine dialect over Arrow Flight SQL, making
     `XolveFlightSqlServer` (§5s) a Kyuubi engine for light queries without Spark; jitLLM for the
     Data Agent engine's model; and the demo on a cluster.
-35. **Apache Celeborn**, a remote shuffle service: Spark's and Flink's shuffle data go to Celeborn
-    workers rather than local disks. Data in motion, not storage, and Xolve's fusion stops at the
-    shuffle anyway (the partial aggregate of §5zg is the last thing Xolve does before it). First, a
-    demo like `kyuubiDemo` with Celeborn's shuffle manager, by configuration alone: Xolve's partial
-    aggregate hands Spark ordinary rows, so it should work today. Then the real connection: Xolve's
-    columnar shuffle (item 15) writing Arrow batches to Celeborn, as Gluten's and Auron's columnar
-    shuffles do, which would remove §5f's row boundary at the shuffle.
+35. **Apache Celeborn** (§5zj runs Spark's shuffle through Celeborn under Xolve, by configuration):
+    why Xolve's partial aggregate loses its gain under Celeborn's shuffle writer (§5zj's open
+    question); Spark 4.3's `BlockingShuffleManager` in Celeborn itself (upstream), so the demo's
+    shim can go; then the real connection, Xolve's columnar shuffle (item 15) writing Arrow batches
+    to Celeborn, as Gluten's and Auron's columnar shuffles do, which would remove §5f's row
+    boundary at the shuffle.
 36. **Apache Auron (incubating)** (Kuaishou's Blaze) is a Spark extension like Gluten and Comet,
     with DataFusion behind JNI and its own columnar shuffle: it fills the slot `XolveSparkExtensions`
     does, with one backend, so Xolve can't plug into it as it does into Gluten, and two rules would

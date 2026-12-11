@@ -207,6 +207,9 @@ roadmap item 11 has what Xolve would need.
 
 Changes in other projects that would make Xolve's integrations simpler or faster.
 
+* *[§5zj](DESIGN.md#5zj-built-apache-celeborn-as-sparks-shuffle-under-xolve), Celeborn.* Its Spark
+  shuffle manager declared as a `BlockingShuffleManager`, which Spark 4.3 requires (it has the one
+  method the interface adds), so Spark 4.3 can use it without a shim.
 * *[§5zi](DESIGN.md#5zi-built-apache-fluss-log-tables-xolve-fluss), Fluss.* `pollRecordBatch` (Arrow
   record batches from the log scanner) on the public `LogScanner` API, and with projection, so a
   reader asks only for the columns a query uses. And the read stall seen with large writer batches,

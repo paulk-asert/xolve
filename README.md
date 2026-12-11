@@ -68,7 +68,8 @@ expressions and lands in the one fused kernel; one it can't goes back to its eng
   ([§5s](DESIGN.md#5s-built-arrow-flight-sql-and-an-apache-superset-dashboard-over-xolve)); Apache Pinot serving Xolve's
   fraud scores to user- and agent-facing queries in milliseconds ([§5zf](DESIGN.md#5zf-built-apache-pinot-as-the-serving-layer-xolve-pinot));
   Spark behind Apache Kyuubi, with Xolve's extension from configuration alone
-  ([§5zh](DESIGN.md#5zh-built-apache-kyuubi-in-front-of-spark-with-xolve)); Jupyter, Airflow and DolphinScheduler.
+  ([§5zh](DESIGN.md#5zh-built-apache-kyuubi-in-front-of-spark-with-xolve)), and Apache Celeborn as Spark's shuffle under it
+  ([§5zj](DESIGN.md#5zj-built-apache-celeborn-as-sparks-shuffle-under-xolve)); Jupyter, Airflow and DolphinScheduler.
 
 A query, written both ways (filter, computed column and GROUP BY, fused into one kernel):
 
@@ -148,7 +149,7 @@ are in its header comment).
 | `xolve-langchain4j/` | Xolve as a LangChain4j `EmbeddingStore`, and LangChain4j's chat and decision models behind semantic filters, see DESIGN.md §5z, §5za |
 | `xolve-groovy/` | Xolve expressions as Groovy closures, `filter { price > 20 && qty != null }`: a global AST transform keeps their source, see DESIGN.md §5zb |
 | `xolve-airflow/` | the demo query as an Airflow 3.4 Dag (Java SDK, declared in Groovy), see its README |
-| `xolve-spark/` | Xolve under Spark SQL: a `ColumnarRule` extension (Scala glue, Groovy translator and runtime) with partial aggregates inside Xolve's node, and the same behind Apache Kyuubi, see DESIGN.md §5e, §5zg, §5zh |
+| `xolve-spark/` | Xolve under Spark SQL: a `ColumnarRule` extension (Scala glue, Groovy translator and runtime) with partial aggregates inside Xolve's node, the same behind Apache Kyuubi and with Apache Celeborn's shuffle, see DESIGN.md §5e, §5zg, §5zh, §5zj |
 | `xolve-jitnn/` | jitNN models inside queries: zero-copy tensors over Arrow columns, k-means demo (needs jitNN installed locally and JDK 25, see DESIGN.md §5c) |
 
 ## Running
@@ -202,6 +203,7 @@ Spark SQL through the extension, and through Apache Gluten:
 ./gradlew :xolve-spark:sparkDemo -Pargs="rows=10000000 runs=5"  # 12 queries: Spark alone, Xolve over Spark's scan, Xolve as the scan
 ./gradlew :xolve-spark:sparkDemo -Pargs="rows=10000000 only=polynomial batch=1048576"   # one query, bigger batches
 ./gradlew :xolve-spark:kyuubiDemo   # Spark through Apache Kyuubi (downloads Kyuubi and Spark, ~0.85 GB, once; macOS/Linux)
+./gradlew :xolve-spark:celebornDemo # Spark's shuffle through Apache Celeborn (downloads Celeborn, ~0.43 GB, once; macOS/Linux)
 ```
 
 Analytics and AI: the fraud-scoring network in the query, in every engine (DESIGN.md §5o):

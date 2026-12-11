@@ -57,17 +57,7 @@ class SparkSqlComparison {
                 .config('spark.sql.shuffle.partitions', '2')
                 .getOrCreate()
         spark.sparkContext().setLogLevel('ERROR')
-        Path dir = Path.of("build/spark-sales-$rows").toAbsolutePath()
-        if (!Files.exists(dir.resolve('_SUCCESS'))) {
-            spark.conf().set('spark.xolve.enabled', 'false')
-            spark.range(rows).selectExpr('CAST(id AS INT) id', 'CAST(id % 8 AS INT) region',
-                    'CAST(1 + FLOOR(RAND(1) * 20000) / 100 AS FLOAT) price',
-                    'IF(RAND(2) < 0.1, NULL, CAST(1 + FLOOR(RAND(3) * 20) AS FLOAT)) qty',
-                    'CAST(FLOOR(RAND(4) * 4) * 0.05 AS FLOAT) tax',
-                    '50 + RAND(5) * 5 lat', '-5 + RAND(6) * 6 lon',
-                    "ELEMENT_AT(ARRAY('books', 'games', 'garden', 'kitchen', 'music'), CAST(1 + FLOOR(RAND(7) * 5) AS INT)) category")
-                    .write().mode('overwrite').parquet(dir.toString())
-        }
+        Path dir = salesData(spark, rows)
         spark.read().parquet(dir.toString()).createOrReplaceTempView('sales')
 
         QUERIES.findAll { String name, List q -> !opts.only || name.contains((String) opts.only) }.each { String name, List q ->
@@ -103,6 +93,22 @@ class SparkSqlComparison {
                     plainMs, times["over Spark's scan"], times['as the scan'], runs
         }
         spark.stop()
+    }
+
+    /** the demo's sales data: written once per size to build/spark-sales-N, with Xolve off */
+    static Path salesData(SparkSession spark, int rows) {
+        Path dir = Path.of("build/spark-sales-$rows").toAbsolutePath()
+        if (!Files.exists(dir.resolve('_SUCCESS'))) {
+            spark.conf().set('spark.xolve.enabled', 'false')
+            spark.range(rows).selectExpr('CAST(id AS INT) id', 'CAST(id % 8 AS INT) region',
+                    'CAST(1 + FLOOR(RAND(1) * 20000) / 100 AS FLOAT) price',
+                    'IF(RAND(2) < 0.1, NULL, CAST(1 + FLOOR(RAND(3) * 20) AS FLOAT)) qty',
+                    'CAST(FLOOR(RAND(4) * 4) * 0.05 AS FLOAT) tax',
+                    '50 + RAND(5) * 5 lat', '-5 + RAND(6) * 6 lon',
+                    "ELEMENT_AT(ARRAY('books', 'games', 'garden', 'kitchen', 'music'), CAST(1 + FLOOR(RAND(7) * 5) AS INT)) category")
+                    .write().mode('overwrite').parquet(dir.toString())
+        }
+        dir
     }
 
     /**

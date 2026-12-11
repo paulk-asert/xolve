@@ -71,6 +71,7 @@ def extra = providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse
 tasks.named('test') {
     useJUnitPlatform()
     jvmArgs jvmFlags
+    exclude '**/CelebornShuffleManager*'      // celebornDemo's only: Celeborn's client isn't on the tests' class path
 }
 
 // Spark SQL with and without the Xolve extension, compared row by row; -Pcpu leaves TornadoVM out
@@ -98,27 +99,28 @@ dependencies {
     testImplementation "org.apache.kyuubi:kyuubi-hive-jdbc-shaded:$kyuubiVersion"
 }
 
+/** a binary release into root, once: downloaded, checked against its .sha512 file, and unpacked */
+def fetchRelease = { String url, File root ->
+    root.mkdirs()
+    File tgz = new File(root, url.tokenize('/').last())
+    if (!tgz.exists()) {
+        logger.lifecycle("downloading $url")
+        new URL(url).withInputStream { i -> tgz.withOutputStream { it << i } }
+    }
+    String expected = new URL("${url}.sha512").text.tokenize()[0].toLowerCase()
+    def md = java.security.MessageDigest.getInstance('SHA-512')
+    tgz.eachByte(1 << 20) { byte[] b, int n -> md.update(b, 0, n) }
+    if (md.digest().encodeHex().toString() != expected) { tgz.delete(); throw new GradleException("checksum mismatch for $tgz.name") }
+    providers.exec { commandLine 'tar', 'xzf', tgz.absolutePath, '-C', root.absolutePath }.result.get().assertNormalExitValue()
+}
+
 tasks.register('kyuubiDist') {
     description = "Downloads Apache Kyuubi $kyuubiVersion and Spark $sparkVersion (binary releases, about 0.85 GB)"
-    def releases = ["https://dlcdn.apache.org/kyuubi/kyuubi-$kyuubiVersion/apache-kyuubi-$kyuubiVersion-bin.tgz",
-                    "https://dlcdn.apache.org/spark/spark-$sparkVersion/spark-$sparkVersion-bin-hadoop3.tgz"]
     outputs.upToDateWhen { kyuubiHome.get().asFile.isDirectory() && sparkHome.get().asFile.isDirectory() }
     doLast {
-        File root = kyuubiRoot.get().asFile
-        root.mkdirs()
-        releases.each { String url ->
-            File tgz = new File(root, url.tokenize('/').last())
-            if (!tgz.exists()) {
-                logger.lifecycle("downloading $url")
-                new URL(url).withInputStream { i -> tgz.withOutputStream { it << i } }
-            }
-            String expected = new URL("${url}.sha512").text.tokenize()[0].toLowerCase()
-            def md = java.security.MessageDigest.getInstance('SHA-512')
-            tgz.eachByte(1 << 20) { byte[] b, int n -> md.update(b, 0, n) }
-            String actual = md.digest().encodeHex().toString()
-            if (actual != expected) { tgz.delete(); throw new GradleException("checksum mismatch for $tgz.name") }
-            def tar = providers.exec { commandLine 'tar', 'xzf', tgz.absolutePath, '-C', root.absolutePath }
-            tar.result.get().assertNormalExitValue()
+        ["https://dlcdn.apache.org/kyuubi/kyuubi-$kyuubiVersion/apache-kyuubi-$kyuubiVersion-bin.tgz",
+         "https://dlcdn.apache.org/spark/spark-$sparkVersion/spark-$sparkVersion-bin-hadoop3.tgz"].each { String url ->
+            fetchRelease(url, kyuubiRoot.get().asFile)
         }
     }
 }
@@ -205,5 +207,87 @@ tasks.register('kyuubiDemo', JavaExec) {
         start.result.get().assertNormalExitValue()
         systemProperty 'xolve.kyuubi.logs', new File(work, 'logs').path
         systemProperty 'xolve.kyuubi.work', new File(work, 'work').path
+    }
+}
+
+// Apache Celeborn as Spark's shuffle, under Xolve (DESIGN.md §5zj). celebornDist downloads Celeborn's
+// binary release (about 0.43 GB) once; celebornDemo starts a master and a worker on localhost and
+// runs the aggregate queries with Spark's own shuffle and then Celeborn's, each with and without
+// Xolve: configuration only. Needs bash (macOS, Linux); -Pcpu leaves TornadoVM out.
+def celebornVersion = '0.7.0'
+def celebornRoot = rootProject.layout.buildDirectory.dir('celeborn-dist')
+def celebornHome = celebornRoot.map { it.dir("apache-celeborn-$celebornVersion-bin") }
+
+tasks.register('celebornDist') {
+    description = "Downloads Apache Celeborn $celebornVersion (binary release, about 0.43 GB)"
+    outputs.upToDateWhen { celebornHome.get().asFile.isDirectory() }
+    doLast { fetchRelease("https://dlcdn.apache.org/celeborn/celeborn-$celebornVersion/apache-celeborn-$celebornVersion-bin.tgz", celebornRoot.get().asFile) }
+}
+
+configurations { celebornClient }
+dependencies {
+    celebornClient "org.apache.celeborn:celeborn-client-spark-4-shaded_2.13:$celebornVersion"
+    testCompileOnly "org.apache.celeborn:celeborn-client-spark-4-shaded_2.13:$celebornVersion"   // CelebornShuffleManager
+}
+
+def celebornWork = layout.buildDirectory.dir('celeborn-demo')
+def celebornEnv = {
+    File work = celebornWork.get().asFile
+    [CELEBORN_CONF_DIR: new File(work, 'conf').path, CELEBORN_LOG_DIR: new File(work, 'logs').path,
+     CELEBORN_PID_DIR: new File(work, 'pid').path, CELEBORN_LOCAL_HOSTNAME: 'localhost',
+     CELEBORN_MASTER_MEMORY: '512m', CELEBORN_WORKER_MEMORY: '1g', CELEBORN_WORKER_OFFHEAP_MEMORY: '1g',
+     JAVA_HOME: java21.get().metadata.installationPath.asFile.path]
+}
+def celebornScript = { String name ->
+    providers.exec {
+        commandLine new File(celebornHome.get().asFile, "sbin/$name").path
+        environment celebornEnv()
+    }.result.get().assertNormalExitValue()
+}
+
+tasks.register('celebornStop') {
+    description = 'Stops the demo Celeborn worker and master'
+    doLast {
+        if (!celebornHome.get().asFile.isDirectory()) return
+        ['stop-worker.sh', 'stop-master.sh'].each { String script ->
+            providers.exec { commandLine new File(celebornHome.get().asFile, "sbin/$script").path; environment celebornEnv(); ignoreExitValue = true }.result.get()
+        }
+    }
+}
+
+tasks.register('celebornDemo', JavaExec) {
+    group = 'application'
+    description = "Spark SQL with Apache Celeborn $celebornVersion as its shuffle, with and without Xolve"
+    dependsOn 'celebornDist', 'testClasses'
+    finalizedBy 'celebornStop'
+    mainClass = 'org.apache.xolve.spark.CelebornDemo'
+    classpath = sourceSets.test.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime) +
+            configurations.celebornClient
+    javaLauncher = java21
+    jvmArgs(jvmFlags + extra)
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+    doFirst {
+        File work = celebornWork.get().asFile
+        File storage = new File(work, 'worker')
+        storage.deleteDir()
+        storage.mkdirs()
+        File conf = new File(work, 'conf')
+        conf.mkdirs()
+        new File(conf, 'celeborn-defaults.conf').text = """\
+            # written by celebornDemo: one master and one worker, everything on localhost
+            celeborn.master.host=localhost
+            celeborn.master.port=9097
+            celeborn.master.endpoints=localhost:9097
+            celeborn.master.ha.enabled=false
+            celeborn.master.http.host=localhost
+            celeborn.worker.http.host=localhost
+            celeborn.network.bind.wildcardAddress=false
+            celeborn.metrics.enabled=false
+            celeborn.worker.storage.dirs=${storage.absolutePath}
+            """.stripIndent()
+        celebornScript('start-master.sh')
+        celebornScript('start-worker.sh')
+        systemProperty 'xolve.celeborn.storage', storage.absolutePath
+        systemProperty 'xolve.celeborn.logs', new File(work, 'logs').path
     }
 }
