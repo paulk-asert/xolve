@@ -322,6 +322,7 @@ class XolveFlightSqlServer extends BasicFlightSqlProducer implements AutoCloseab
                 case 'host': host = kv[1]; break
                 case 'port': port = kv[1] as int; break
                 case 'backend': backend = kv[1]; break
+                case 'cache': org.apache.xolve.io.TableCache.enable(kv[1]); break   // decoded chunks kept between queries (dashboards)
                 default: tables[kv[0]] = kv[1]
             }
         }

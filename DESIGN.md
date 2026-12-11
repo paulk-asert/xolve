@@ -3187,6 +3187,70 @@ in-process channel in place of shuffle files on one executor), is on master for 
 Feather's other lesson is Xolve's own Arrow table cache, so that repeated queries over the same
 tables (agents, dashboards) skip decoding Parquet.
 
+## 5zq. Built: a table cache for repeated queries
+
+Agents (through the MCP server, §5zn) and dashboards (Superset, §5s) ask question after question of
+the same tables, and each query reads and decodes the same Parquet pages again. This is the idea
+behind Spark 4.3's Arrow cache (§5zp), applied to Xolve's own scan.
+
+**What it keeps.**
+* **The unit:** `TableCache` holds decoded column chunks, one column of one row group of one file.
+* **The key:** the file's path, size and last-modified time, plus the row group and the column. A
+  rewritten file misses, and LRU eviction removes its old chunks in time.
+* **Footers** are kept too, since a query reads them several times (the schema, pruning, key ranges).
+* **Opt-in, with a budget:** `TableCache.enable('2g')`, `-Dxolve.cache=2g`, or `cache=2g` on the MCP
+  and Flight SQL servers. The least recently used chunks go first.
+
+**How the scan uses it.**
+* **Whole row groups only.** `ParquetScan` serves a row group from the cache only when every column
+  the query reads is there; then the file isn't opened at all.
+* **Otherwise it decodes as usual,** captures what it decoded as it goes, and keeps the row group
+  when it's complete. A later query with the same columns is then served from memory.
+* **Copies, not aliases.** Cached values are copied into the scan's own batch buffers, which the
+  kernels and GPU transfers already use, so nothing downstream changes. A batch can span row
+  groups, so the buffers can't simply point into the cache.
+* **Strings** keep their bytes, offsets and validity. A per-chunk dictionary is built the first time
+  a query wants the column's codes, so string predicates (§5zm) and GROUP BYs still work by code.
+* **Pruning** is unchanged: row groups are still ruled out by statistics before the cache is asked.
+
+**Tested.** `TableCacheTest` checks that queries give the same rows without the cache, cold and
+warm. It covers:
+* INT, FLOAT and nullable FLOAT, DATE, BIGINT, strings with NULLs, and a float-vector column;
+* batches that cross row groups;
+* string predicates and GROUP BYs by code;
+* column sets that only partly overlap (the row group is read from the file, and the cache fills in);
+* pruning;
+* a rewritten file;
+* a 300 KB budget that keeps evicting.
+
+**Measured** (`./gradlew cacheBench`; 4M rows, 4 files, CPU backend, best of 5):
+
+| query | no cache | cold (decode and keep) | warm |
+|---|---|---|---|
+| GROUP BY region, fused | 50 ms | 92 ms | 29 ms (1.7×) |
+| a string filter, GROUP BY category | 166 ms | 228 ms | 120 ms (1.4×) |
+| rows out: a filter and a projection | 76 ms | 232 ms | 39 ms (1.9×) |
+
+The cache then held 146 MB for 24 chunks (12M decoded values served 60M times).
+
+**What it means:**
+* **The query decides the gain.** It's largest where the scan is most of the query. The string
+  GROUP BY gains least, because its time goes to hashing string keys, not to the scan.
+* **Cold costs extra.** The first query pays for capturing: the values are copied once more, and
+  strings are copied in spans.
+* **Two bugs on the way,** both now covered by the tests:
+  * Arrow fills in a NULL string's offsets only when a later row is set, so a capture must take its
+    byte span from the first to the last non-NULL row;
+  * setting cached strings one row at a time cost about as much as decoding them, so strings are
+    now copied in bulk: the bytes in one copy, the offsets shifted.
+
+**Not yet:**
+* chunks kept off-heap or on the device, so repeated GPU queries skip the transfer too (roadmap
+  item 2's plan caching);
+* serving a row group when only some of its columns are cached (only the missing columns read);
+* sharing the cache between processes;
+* the cache's own memory in the per-query budget (§5x): it has its own budget, on the heap.
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -3226,7 +3290,7 @@ tables (agents, dashboards) skip decoding Parquet.
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zp; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zq; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -3300,8 +3364,8 @@ builds on.
     * a TornadoVM header-less wrap (upstream) for Arrow inputs Xolve didn't allocate.
    * from Spark 4.3's small-data work (§5zp): a fixed cost per query in the offload decision, so small
      cached queries stay with Spark; the whole aggregate in Xolve when Spark plans a single task;
-     strings in Spark's Arrow cache tested by code, if it keeps dictionaries; and Xolve's own Arrow
-     table cache, so repeated queries (agents, dashboards) skip decoding Parquet.
+     strings in Spark's Arrow cache tested by code, if it keeps dictionaries. (Xolve's own table cache,
+     for repeated queries, is built: §5zq.)
 14. **Flink:** a columnar output from the accelerator operator, and CASE in the fork's IR (§5b).
 15. **Gluten:** a Xolve batch type with columnar aggregate and shuffle operators, so plans stay
     columnar through Gluten (§5k).

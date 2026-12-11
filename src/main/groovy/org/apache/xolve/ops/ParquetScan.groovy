@@ -78,6 +78,21 @@ class ParquetScan implements Scan, FilterableScan {
      */
     Set<String> codedColumns = [] as Set
 
+    /** decoded column chunks kept between queries (TableCache), or null; settable before the first batch */
+    org.apache.xolve.io.TableCache cache = org.apache.xolve.io.TableCache.shared()
+    /** the row group being served from the cache, by column; null when it is decoded */
+    private Map<String, org.apache.xolve.io.TableCache.Chunk> current
+    /** the row group being decoded, captured for the cache: column -> [data, validity] or a StringBuilder2 */
+    private Map<String, Object> capture
+    private String captureKey
+    private int captureGroup
+    private long groupRows
+    private int fromCache, groupsRead
+    private String currentKey
+    private int groupCount
+    private boolean inFile
+    private long[] groupRowCounts
+
     private DeviceBatch batch
     // read by the I/O thread only (or by next() when not prefetching)
     private int fileIndex = -1
@@ -99,6 +114,11 @@ class ParquetScan implements Scan, FilterableScan {
         PageReadStore pages
         BlockMetaData block
         String createdBy
+        /** served from the cache instead: the chunks by column */
+        Map<String, org.apache.xolve.io.TableCache.Chunk> cached
+        long rows
+        String fileKey
+        int index
     }
 
     ParquetScan(List<Path> files, List<String> columns, BufferAllocator allocator, int batchSize = 64 * 1024,
@@ -108,7 +128,7 @@ class ParquetScan implements Scan, FilterableScan {
         this.rowGroups = rowGroups
         this.batchSize = batchSize
         this.allocator = allocator
-        def schema = readSchema(files[0])
+        def schema = footer(files[0]).fileMetaData.schema
         this.columns = columns ?: schema.fields*.name
         this.projection = new MessageType(schema.name, this.columns.collect { schema.getType(it) })
         this.columns.each { String c ->
@@ -127,7 +147,7 @@ class ParquetScan implements Scan, FilterableScan {
     int[] intRange(String column) {
         int lo = Integer.MAX_VALUE, hi = Integer.MIN_VALUE
         for (Path f : files) {
-            def footer = open(f).withCloseable { it.footer }
+            def footer = footer(f)
             List<Integer> selected = selectedGroups(f)
             for (int bi = 0; bi < footer.blocks.size(); bi++) {
                 if (selected != null && !selected.contains(bi)) continue
@@ -157,7 +177,7 @@ class ParquetScan implements Scan, FilterableScan {
         Map<Path, List<Integer>> keep = [:]
         int total = 0, left = 0
         for (Path f : files) {
-            def blocks = open(f).withCloseable { it.footer.blocks }
+            def blocks = footer(f).blocks
             List<Integer> asked = rowGroups == null ? null : rowGroups[f]
             List<Integer> groups = []
             for (int i = 0; i < blocks.size(); i++) {
@@ -182,6 +202,17 @@ class ParquetScan implements Scan, FilterableScan {
         java.nio.file.Files.isDirectory(path)
                 ? java.nio.file.Files.list(path).withCloseable { s -> s.filter { it.toString().endsWith('.parquet') }.sorted().toList() }
                 : [path]
+    }
+
+    /** a file's footer: from the cache when it has it (keyed by path, size and modified time) */
+    private org.apache.parquet.hadoop.metadata.ParquetMetadata footer(Path file) {
+        String key = cache != null ? org.apache.xolve.io.TableCache.fileKey(file) : null
+        def f = key != null ? (org.apache.parquet.hadoop.metadata.ParquetMetadata) cache.footer(key) : null
+        if (f == null) {
+            f = open(file).withCloseable { it.footer }
+            if (key != null) cache.footer(key, f)
+        }
+        f
     }
 
     private static MessageType readSchema(Path file) {
@@ -254,9 +285,10 @@ class ParquetScan implements Scan, FilterableScan {
             while (n < batchSize) {
                 if (rowsLeftInGroup == 0 && !advanceRowGroup()) break
                 int take = (int) Math.min(batchSize - n, rowsLeftInGroup)
-                decode(n, take)
+                decode(n, take, (int) (groupRows - rowsLeftInGroup))
                 n += take
                 rowsLeftInGroup -= take
+                if (rowsLeftInGroup == 0) publishCapture()
             }
             if (n == 0) return null
             batch.rowCount = n
@@ -283,6 +315,17 @@ class ParquetScan implements Scan, FilterableScan {
         if (g == null) return false
         decoders = [:]
         readers = [:]
+        groupsRead++
+        if (g.cached != null) {
+            current = g.cached
+            rowsLeftInGroup = groupRows = g.rows
+            fromCache++
+            cache.served(g.rows)
+            columns.each { decodedBy[it] = 'cache' }
+            stats.detail = "$fromCache of $groupsRead row group(s) from the cache" + (prefetch ? ', prefetch' : '') + (parallel ? ', parallel' : '') + pruned
+            return true
+        }
+        current = null
         ColumnReadStoreImpl store = null
         for (String c : columns) {
             def d = descriptors[c]
@@ -296,46 +339,122 @@ class ParquetScan implements Scan, FilterableScan {
                 decodedBy[c] = 'ColumnReader'
             }
         }
-        rowsLeftInGroup = g.pages.rowCount
+        rowsLeftInGroup = groupRows = g.pages.rowCount
+        if (cache != null && g.fileKey != null) startCapture(g)
         def counts = decodedBy.values().countBy { it }
-        stats.detail = counts.collect { k, v -> "$v col(s) by $k" }.join(', ') + (prefetch ? ', prefetch' : '') + (parallel ? ', parallel' : '') + pruned
+        stats.detail = counts.collect { k, v -> "$v col(s) by $k" }.join(', ') + (fromCache ? ", $fromCache of $groupsRead row group(s) from the cache" : '') +
+                (prefetch ? ', prefetch' : '') + (parallel ? ', parallel' : '') + pruned
         true
     }
 
-    /** the next row group of the next file, or null at the end */
+    /**
+     * the next row group of the next file, or null at the end: from the cache when every column the
+     * scan reads is there (the file then isn't opened), else read from the file
+     */
     private RowGroup fetch() {
         while (true) {
-            if (reader != null) {
+            if (inFile) {
                 List<Integer> selected = selectedGroups(files[fileIndex])
-                while (selected != null && groupIndex < reader.rowGroups.size() && !selected.contains(groupIndex)) groupIndex++
-                if (groupIndex < reader.rowGroups.size()) {
+                while (selected != null && groupIndex < groupCount && !selected.contains(groupIndex)) groupIndex++
+                if (groupIndex < groupCount) {
                     int i = groupIndex++
+                    if (cache != null && currentKey != null) {
+                        def hit = cache.row(currentKey, i, columns)
+                        if (hit != null) return new RowGroup(cached: hit, rows: groupRowCounts[i], fileKey: currentKey, index: i)
+                    }
+                    if (reader == null) {
+                        reader = open(files[fileIndex], codecs)
+                        reader.requestedSchema = projection
+                    }
                     return new RowGroup(pages: reader.readRowGroup(i), block: reader.rowGroups[i],
-                            createdBy: reader.footer.fileMetaData.createdBy)
+                            createdBy: reader.footer.fileMetaData.createdBy, rows: groupRowCounts[i], fileKey: currentKey, index: i)
                 }
                 // the decoders may still be reading this file's pages: they are in memory already
-                reader.close()
+                reader?.close()
                 reader = null
+                inFile = false
             }
             if (++fileIndex >= files.size()) return null
             List<Integer> wanted = selectedGroups(files[fileIndex])
             if (wanted != null && wanted.isEmpty()) continue   // every row group pruned: don't open it
-            reader = open(files[fileIndex], codecs)
-            reader.requestedSchema = projection
+            currentKey = cache != null ? org.apache.xolve.io.TableCache.fileKey(files[fileIndex]) : null
+            def blocks = footer(files[fileIndex]).blocks
+            groupCount = blocks.size()
+            groupRowCounts = blocks.collect { it.rowCount } as long[]
             groupIndex = 0
+            inFile = true
         }
     }
 
-    private void decode(int offset, int count) {
+    // ---- the cache: a decoded row group captured as it is decoded, published when it is complete
+
+    private void startCapture(RowGroup g) {
+        capture = null
+        if (g.rows > Integer.MAX_VALUE) return
+        int rows = (int) g.rows
+        Map<String, Object> c = [:]
+        for (String col : columns) {
+            if (batch.device(col) == null && batch.vector(col) instanceof VarCharVector) {
+                c[col] = new org.apache.xolve.io.TableCache.StringBuilder2(rows)
+            } else {
+                int w = org.apache.xolve.io.TableCache.FixedChunk.width(batch.vector(col))
+                if (w <= 0) return                      // a column the cache can't hold: none of the row group is kept
+                c[col] = [new byte[rows * w], new long[(rows + 63) >>> 6], w] as Object[]
+            }
+        }
+        capture = c
+        captureKey = g.fileKey
+        captureGroup = g.index
+        cache.decoded(rows)
+    }
+
+    private void captureColumn(String c, int offset, int count, int pos) {
+        def into = capture[c]
+        if (into instanceof org.apache.xolve.io.TableCache.StringBuilder2) {
+            ((org.apache.xolve.io.TableCache.StringBuilder2) into).append((VarCharVector) batch.vector(c), offset, count, pos)
+        } else {
+            Object[] parts = (Object[]) into
+            org.apache.xolve.io.TableCache.FixedChunk.capture(batch.vector(c), offset, count, (byte[]) parts[0], (long[]) parts[1], pos, (int) parts[2])
+        }
+    }
+
+    private void publishCapture() {
+        if (capture == null || current != null) return
+        int rows = (int) groupRows
+        capture.each { String c, Object into ->
+            def chunk = into instanceof org.apache.xolve.io.TableCache.StringBuilder2 ? ((org.apache.xolve.io.TableCache.StringBuilder2) into).build()
+                    : new org.apache.xolve.io.TableCache.FixedChunk(rows, (int) ((Object[]) into)[2], (byte[]) ((Object[]) into)[0], (long[]) ((Object[]) into)[1],
+                            anyNull((long[]) ((Object[]) into)[1], rows))
+            cache.put(captureKey, captureGroup, c, chunk)
+        }
+        capture = null
+    }
+
+    private static boolean anyNull(long[] valid, int rows) {
+        for (int r = 0; r < rows; r++) if ((valid[r >>> 6] & (1L << (r & 63))) == 0) return true
+        false
+    }
+
+    private void decode(int offset, int count, int pos) {
         if (parallel && columns.size() > 1 && count >= 4096) {
-            List<Callable<Object>> tasks = columns.collect { String c -> { -> decodeColumn(c, offset, count); null } as Callable<Object> }
+            List<Callable<Object>> tasks = columns.collect { String c -> { -> decodeColumn(c, offset, count, pos); null } as Callable<Object> }
             ForkJoinPool.commonPool().invokeAll(tasks).each { it.get() }
         } else {
-            for (String c : columns) decodeColumn(c, offset, count)
+            for (String c : columns) decodeColumn(c, offset, count, pos)
         }
     }
 
-    private void decodeColumn(String c, int offset, int count) {
+    /** rows [pos, pos + count) of the row group into the batch at {@code offset}: from the cache, or decoded (and captured) */
+    private void decodeColumn(String c, int offset, int count, int pos) {
+        if (current != null) {
+            current[c].copyTo(batch.vector(c), batch.device(c), pos, offset, count, batch.stringCodes[c])
+            return
+        }
+        decodePages(c, offset, count)
+        if (capture != null) captureColumn(c, offset, count, pos)
+    }
+
+    private void decodePages(String c, int offset, int count) {
         DeviceColumn dc = batch.device(c)
         ColumnChunkDecoder fast = decoders[c]
         if (fast != null) {

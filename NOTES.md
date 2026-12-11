@@ -245,6 +245,10 @@ roadmap item 11 has what Xolve would need.
   reads through Arrow's getters, which throw on a NULL ("Value at index is null"), where Spark's on-heap
   vectors return 0. Bulk reads such as `getFloats` hit that; copy the Arrow buffers instead.
 
+* *[§5zq](DESIGN.md#5zq-built-a-table-cache-for-repeated-queries): Arrow's `VarCharVector`* fills a NULL's offsets only when a
+  later row is set (or the value count is), so reading offsets straight from the buffer for a range that
+  ends in NULLs finds stale values. Take the byte span from the first to the last non-NULL row.
+
 ## Upstream asks
 
 Changes in other projects that would make Xolve's integrations simpler or faster.

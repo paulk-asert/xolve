@@ -30,7 +30,8 @@ import java.util.function.Consumer
  * approximated, and the server never writes.
  * <p>
  * Run over stdio, as an MCP client launches it: {@code xolve-mcp sales=/data/sales orders=/data/orders.parquet
- * [backend=auto|cpu|gpu] [maxRows=1000]}. stdout carries the protocol, so everything else goes to stderr.
+ * [backend=auto|cpu|gpu] [maxRows=1000] [cache=2g]}; {@code cache} keeps decoded column chunks between
+ * queries (TableCache), as an agent asks question after question of the same tables. stdout carries the protocol, so everything else goes to stderr.
  */
 class XolveMcpServer {
     final XolveSql sql
@@ -172,6 +173,7 @@ class XolveMcpServer {
             switch (kv[0]) {
                 case 'backend': backend = kv[1]; break
                 case 'maxRows': maxRows = kv[1] as int; break
+                case 'cache': org.apache.xolve.io.TableCache.enable(kv[1]); break   // decoded chunks kept between an agent's queries
                 default: tables[kv[0]] = kv[1]
             }
         }

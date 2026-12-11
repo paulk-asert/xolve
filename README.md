@@ -60,7 +60,8 @@ expressions and lands in the one fused kernel; one it can't goes back to its eng
 - **Your data, where it lives:** Parquet, ORC, Iceberg, Paimon, Fluss log tables (read as Fluss's own Arrow
   batches, [§5zi](DESIGN.md#5zi-built-apache-fluss-log-tables-xolve-fluss)) and object stores through OpenDAL. Row-group
   pruning read 1 of 12 groups, 9 ms against 24 ms ([§5w](DESIGN.md#5w-built-parquet-row-group-pruning)), and four parallel writers
-  wrote 4M rows in 313 ms ([§5v](DESIGN.md#5v-built-writing-query-results-parquet-and-orc)).
+  wrote 4M rows in 313 ms ([§5v](DESIGN.md#5v-built-writing-query-results-parquet-and-orc)). An opt-in table cache keeps decoded
+  column chunks for repeated queries (agents, dashboards): 1.4–1.9× faster warm ([§5zq](DESIGN.md#5zq-built-a-table-cache-for-repeated-queries)).
 - **Quick to start:** JDK 25's AOT cache and Xolve's on-disk kernel cache take a process that starts,
   runs one query over 1M rows and exits from about 1.27 s to 0.47 s, on the CPU or the GPU. The data
   path (Parquet into Arrow, host aggregation) also runs in a GraalVM native image at the JVM's speed,
@@ -219,6 +220,7 @@ Spark SQL through the extension, and through Apache Gluten:
 ./gradlew :xolve-spark:celebornDemo # Spark's shuffle through Apache Celeborn (downloads Celeborn, ~0.43 GB, once; macOS/Linux)
 ./gradlew :xolve-kyuubi:kyuubiJdbcDemo # Kyuubi's JDBC engine in front of Xolve (Flight SQL) and Apache Doris (Docker)
 ./gradlew deviceShareDemo           # several sessions' queries sharing one GPU (xolve.gpu.slots, xolve.gpu.whenBusy)
+./gradlew cacheBench                # repeated queries without the table cache, then with it cold and warm
 ./gradlew :xolve-groovy:ginqDemo    # GINQ over a Xolve result: Xolve aggregates, GINQ joins, orders and limits
 ./gradlew :xolve-ginq:ginqSqlDemo   # GINQ as SQL (Groovy 7 preview, GEP-26) on Xolve and Apache Doris (Docker)
 ```

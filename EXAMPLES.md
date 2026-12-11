@@ -629,6 +629,21 @@ with no Hadoop. Reads are ranged and footers cached: over the S3 protocol, 2 col
 2 requests and 175 KB of 393 KB.
 [§5p](DESIGN.md#5p-built-apache-opendal-for-object-stores-xolve-opendal)
 
+### Keeping hot tables in memory
+
+```groovy
+TableCache.enable('2g')       // or -Dxolve.cache=2g, or cache=2g on the MCP and Flight SQL servers
+```
+
+* **What it does:** repeated queries over the same files (an agent's, a dashboard's) skip reading
+  and decoding Parquet. Decoded column chunks are kept, keyed by each file's path, size and modified
+  time, and evicted least recently used first.
+* **What it gains** (`./gradlew cacheBench`, 4M rows, warm against no cache): a fused GROUP BY
+  50 → 29 ms, a filter and projection 76 → 39 ms, a string-filtered GROUP BY 166 → 120 ms. Answers
+  are the same, and pruning still prunes.
+
+[§5zq](DESIGN.md#5zq-built-a-table-cache-for-repeated-queries)
+
 ### Writing results
 
 ```groovy

@@ -123,6 +123,17 @@ tasks.register('scanBench', JavaExec) {
     args runArgs
 }
 
+// the table cache: repeated queries without it, cold and warm (TableCache)
+tasks.register('cacheBench', JavaExec) {
+    group = 'application'
+    description = 'Repeated queries without the table cache, then with it cold and warm'
+    mainClass = 'org.apache.xolve.CacheBench'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = java21
+    jvmArgs arrowOpens
+    args runArgs
+}
+
 // Query.write throughput: Parquet with each compression, against the scan alone
 tasks.register('writeBench', JavaExec) {
     group = 'application'
