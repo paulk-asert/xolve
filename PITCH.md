@@ -164,8 +164,6 @@ Xolve is the engine they call for the work in the middle.
 
 ## Where it stands
 
-Say this up front; ASF reviewers will find it anyway.
-
 - **It's a prototype:** single node. Kernels compute on numeric columns (and DATEs, as day counts).
   String predicates are tested on the host, once per distinct string, and combined in the kernel;
   functions of strings are refused. Joins are
@@ -197,4 +195,4 @@ and it pays least when it only scans.
    serving systems and agents.
 
 *Velox showed that engines shouldn't each rebuild execution; Xolve offers that for the ASF's JVM
-projects, in the language you already ship, under ASF governance.*
+projects, in the language you already ship.*
