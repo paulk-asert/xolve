@@ -18,7 +18,7 @@ sketches (§5ze), DataFusion Java as a peer engine (§5n), object stores through
 neural network compiled into the fused kernel, the same model under every engine (§5o), and jitNN
 models (§5c), vector search with a jitLLM judge (§5z, §5za). Dashed shapes are the roadmap (§7):
 embeddings computed in the query through jitLLM,
-Burr for AI agents and LLM apps, a semantic layer (Apache Ossie, incubating) between the
+Burr, Embabel and Spring AI Agent for AI agents and LLM apps, a semantic layer (Apache Ossie, incubating) between the
 applications and the engines, a Groovy dataflow DAG (the Hamilton question, §6), peer engines exchanging Arrow
 batches through the C Data interface (Velox).*
 
@@ -2739,7 +2739,9 @@ builds on.
     0.3.0.dev0) and the format is still moving, so: a first integration against the spec and its
     converters, and a conversation with the podling. Xolve SQL would also need aggregate filters
     (`COUNT(*) FILTER (WHERE ...)`), which Ossie's own example uses.
-25. **Apache Burr (incubating)** for AI agents and LLM apps calling Xolve queries and jitLLM steps.
+25. **Agents calling Xolve:** Apache Burr (incubating) for AI agents and LLM apps in Python, and
+    Embabel and Spring AI Agent (typed graph agents, both built on Spring AI) on the JVM, with Xolve
+    queries and jitLLM steps as their actions, tools and graph nodes.
 
 **Orchestration and platform**
 26. **A Groovy dataflow DAG** in process (the Hamilton question, §6).

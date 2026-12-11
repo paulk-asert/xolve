@@ -6,10 +6,10 @@
 <text x="553.2" y="58.0" text-anchor="middle" font-size="13.5" font-weight="700" fill="#334155">APACHE SUPERSET: dashboards over Arrow Flight SQL</text>
 <rect x="780.4" y="38" width="303.0" height="30" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.4"/>
 <text x="931.9" y="58.0" text-anchor="middle" font-size="13.5" font-weight="700" fill="#334155">NOTEBOOKS: Jupyter (groovy-jupyter)</text>
-<rect x="1097.4" y="38" width="314.0" height="30" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.4" stroke-dasharray="6 4"/>
-<text x="1254.4" y="58.0" text-anchor="middle" font-size="13.5" font-weight="600" fill="#334155">APACHE BURR: AI agents and LLM apps</text>
-<rect x="1425.4" y="38" width="201.6" height="30" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.4"/>
-<text x="1526.2" y="58.0" text-anchor="middle" font-size="13.5" font-weight="700" fill="#334155">APACHE PINOT: serving</text>
+<rect x="1097.4" y="38" width="344.4" height="30" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.4" stroke-dasharray="6 4"/>
+<text x="1269.6000000000001" y="58.0" text-anchor="middle" font-size="13.5" font-weight="600" fill="#334155">AGENTS: Burr · Embabel · Spring AI Agent</text>
+<rect x="1455.8000000000002" y="38" width="201.6" height="30" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.4"/>
+<text x="1556.6000000000001" y="58.0" text-anchor="middle" font-size="13.5" font-weight="700" fill="#334155">APACHE PINOT: serving</text>
 <rect x="40" y="88" width="1636" height="46" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.5"/>
 <text x="58" y="116.0" text-anchor="start" font-size="15" font-weight="800" fill="#92400e">SEMANTIC LAYER</text>
 <rect x="340" y="96" width="632.2" height="30" rx="6" fill="#ffffff" stroke="#d97706" stroke-width="1.4" stroke-dasharray="6 4"/>

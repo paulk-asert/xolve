@@ -539,6 +539,7 @@ The dashed items in the [overview diagram](docs/img/xolve-overview.svg), and [DE
 
 * **Apache Ossie (incubating):** a semantic layer, where a metric request compiles to one fused
   Xolve query.
-* **Apache Burr (incubating):** AI agents and LLM apps calling Xolve queries and jitLLM steps.
+* **Agents:** Apache Burr (incubating) in Python, and Embabel and Spring AI Agent on the JVM, for AI agents and LLM apps
+  calling Xolve queries and jitLLM steps.
 * **Velox as a peer engine** through the Arrow C Data Interface, and a Groovy dataflow DAG for
   in-process pipelines.
