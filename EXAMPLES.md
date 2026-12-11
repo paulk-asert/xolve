@@ -167,6 +167,9 @@ Under a GROUP BY that boundary goes: Spark's partial aggregate is done inside Xo
 and the two aggregate queries run 2.1× and 1.6× faster than Spark alone (132 ms against 282 ms on
 the GPU, 119 ms against 186 ms on the CPU). As the scan, a string key's groups come from Parquet's
 dictionary ids, so finding a row's group is an array lookup.
+The same queries run on an Intel GPU (OpenCL, fp64) with rows identical to Spark's. There, a
+double query using SIN or ASIN stays with Spark unless `spark.xolve.allowDrift=true`, because the
+device's results differ in their last bits.
 Spark's broadcast hash joins are handed over too (`XolveJoinExec`). That covers inner, outer, semi
 and anti joins, with INT, BIGINT, string and composite keys, and with AQE on or off, and the rows
 are identical to Spark's.

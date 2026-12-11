@@ -158,10 +158,15 @@ Query.parquet('build/sales')
     compiled into Xolve expressions (`Exprs.model`, which `FraudModel.expr()` calls) keeps its EXP,
     TANH, LN, SIN and COS on the GPU. Only Xolve's API knows an expression is a model's: the same
     network sent to an engine as SQL text (`FraudModel.byRegionSql`) is ordinary SQL, so the Beam
-    fraud demo opts in (`-Dxolve.allowDrift=true` in `beamFraudDemo`). Measured on an Intel GPU (OpenCL, fp64) before the rule: the double haversine query
-  ran on the GPU at about Spark's speed (395 ms against 416 ms, 10M rows), and its distances
-  differed from Spark's in the last bit or two (118.43563429303603 against 118.43563429303606). The
-  comparison now reports such rows as "within N ulp" when drift is allowed.
+    fraud demo opts in (`-Dxolve.allowDrift=true` in `beamFraudDemo`).
+  * **On an Intel GPU** (OpenCL, fp64, `sparkDemo`, 10M rows). By default the double haversine
+    query is refused, with the reason. With `spark.xolve.allowDrift=true` it runs on the GPU, and
+    3,654,342 of its 10M distances (36.5%) differ from Spark's, by up to 5 ulp (for example
+    118.43563429303603 against 118.43563429303606). It was no faster than Spark for it: all 10M
+    rows go back to Spark, and the kernels were a small part of the time. The timings come from one
+    run on a machine with light background load, and are indicative only. In that run the same
+    Spark plan took between 372 and 513 ms. Where little comes back (the fraud model, §5o; the
+    partial aggregates, §5zg), the GPU did better in the same session.
 * **A cast in `@CompileStatic` code can be a lock.** A cast from an interface to a class
   (`(IntVector) v` for a `FieldVector v`) compiles to an `invokedynamic` cast (Groovy 4, 5 and 6
   alike), not a `checkcast`. When several classes pass one such site, it looks up Groovy's
@@ -1167,6 +1172,12 @@ eight rows. Every path is checked to give the same per-region answers.
 | Xolve exports the inputs over Flight, numpy scores, pandas groups | 378–384 ms | 10M |
 | Xolve does it all through SQL (double, CPU), 8 rows over Flight | 731 ms | 5.5M |
 | Xolve scans, the model called per row in Java (a scoring UDF) | 1,636–1,745 ms | 2.4M |
+
+**On an Intel GPU** (Windows, OpenCL, fp64; `fraudDemo -PtornadoDriver=opencl`, 4M transactions):
+the model's TANH and EXP run on the device, because a model's expressions are allowed to drift
+(§4), and the per-region answers are the same from every path. In one run on a machine with light
+background load, the fused query took 153 ms on the GPU, against 870 ms on that machine's CPU and
+2,182 ms calling the model per row (best of 5). The timings are indicative only.
 
 **What it shows.** On the GPU, scoring and analytics in one fused query is 3.5× faster than
 vectorized numpy over the same files and 20× faster than calling the model per row in the JVM,
@@ -2502,6 +2513,12 @@ files as Spark does is roadmap item 13.
 (Best of 10.) For the first, the string key's codes took the aggregate from about 110 ms to about
 40 ms, summed over the two tasks.
 
+On an Intel GPU (Windows, OpenCL, fp64), both queries again gave rows identical to Spark alone's.
+There the polynomial's kernel ran on the GPU and the haversine on Xolve's CPU backend. In one run
+(best of 3) on a machine with light background load, Xolve was faster than Spark alone in both:
+300 ms as the scan against 424 ms, and 280 ms over Spark's scan against 391 ms. In that session
+the same Spark plan varied by about 140 ms from run to run, so these numbers are indicative only.
+
 Before this, the GPU query took 369 ms as the scan, against Spark alone's 279 ms (that run). Of that
 time, Xolve's scan took 128 ms and its kernels 88 ms (summed over the two tasks); building the
 filtered output took 101 ms, and then 9.2M rows went through Spark's partial aggregate. The partial
@@ -2619,7 +2636,8 @@ builds on.
     as item 9 has.
 13. **Spark:** the partial aggregate is done inside Xolve's node, on the host in double (§5zg).
     Still to do:
-    * the partial aggregate on the device where it has fp64 (an Intel GPU, then NVIDIA);
+    * the partial aggregate on the device where it has fp64 (an Intel GPU, then NVIDIA). On the
+      Intel GPU the host partial aggregate already gives Spark's rows over GPU kernels (§5zg);
     * Xolve's scan partitioned as Spark's is (large files split by row group, files ordered and
       packed by size), so even a final DOUBLE sum is Spark alone's to the bit;
     * a TornadoVM header-less wrap (upstream) for Arrow inputs Xolve didn't allocate.
