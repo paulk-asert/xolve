@@ -83,8 +83,12 @@ sourceSets {
         scala { srcDir '../xolve-spark/src/main/scala' }
     }
     test {
-        // the comparison helpers (SparkSqlComparison), not xolve-spark's own tests (the Sedona one needs Sedona)
-        groovy { srcDir '../xolve-spark/src/test/groovy'; exclude '**/SparkIntegrationTest.groovy'; exclude '**/SparkSedonaTest.groovy' }
+        // the comparison helpers (SparkSqlComparison), not xolve-spark's own tests (the Sedona one needs
+        // Sedona), nor the Celeborn demo (Celeborn's client, and Spark 4.3's BlockingShuffleManager)
+        groovy {
+            srcDir '../xolve-spark/src/test/groovy'
+            exclude '**/SparkIntegrationTest.groovy', '**/SparkSedonaTest.groovy', '**/CelebornDemo.groovy', '**/CelebornShuffleManager.groovy'
+        }
     }
 }
 
