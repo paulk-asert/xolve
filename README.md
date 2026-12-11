@@ -151,6 +151,7 @@ are in its header comment).
 | `xolve-spring-ai/` | Xolve as a Spring AI `VectorStore` (filtered similarity search over Parquet in one kernel, CPU or GPU) and Spring AI chat models behind semantic filters, see DESIGN.md §5z, §5za |
 | `xolve-langchain4j/` | Xolve as a LangChain4j `EmbeddingStore`, and LangChain4j's chat and decision models behind semantic filters, see DESIGN.md §5z, §5za |
 | `xolve-groovy/` | Xolve expressions as Groovy closures, `filter { price > 20 && qty != null }`: a global AST transform keeps their source, see DESIGN.md §5zb; and GINQ over a Xolve result, §5zk |
+| `xolve-kafka/` | Apache Kafka, through Iceberg: Avro records in a topic, Apache Iceberg's Kafka Connect sink writing a table, Xolve querying it, see DESIGN.md §5zl |
 | `xolve-ginq/` | GINQ's SQL backend (GEP-26, a Groovy 7 preview) over Xolve's Flight SQL service and Apache Doris; only built when the Groovy 7 snapshot is in `~/.m2`, see DESIGN.md §5zk |
 | `xolve-airflow/` | the demo query as an Airflow 3.4 Dag (Java SDK, declared in Groovy), see its README |
 | `xolve-spark/` | Xolve under Spark SQL: a `ColumnarRule` extension (Scala glue, Groovy translator and runtime) with partial aggregates inside Xolve's node, the same behind Apache Kyuubi and with Apache Celeborn's shuffle, see DESIGN.md §5e, §5zg, §5zh, §5zj |
@@ -251,6 +252,7 @@ Storage: Apache Iceberg, Apache Paimon, Apache Fluss, object stores through Apac
 ./gradlew :xolve-iceberg:icebergDemo -Pargs="rows=2000000"   # SQL over an Iceberg table, pruned, against Iceberg's own reader
 ./gradlew :xolve-paimon:paimonDemo -Pargs="rows=2000000"     # the same over a Paimon table, against Paimon's own reader
 ./gradlew :xolve-fluss:flussDemo                              # a Fluss log table (in-process cluster): Xolve over its Arrow batches, against its row scanner
+./gradlew :xolve-kafka:kafkaIcebergDemo                       # Avro records through Kafka and Iceberg's Kafka Connect sink (Docker), Xolve over the table
 ./gradlew :xolve-pinot:pinotDemo        # Xolve scores, Pinot serves (a Pinot QuickStart on localhost, see DESIGN.md §5zf)
 ```
 

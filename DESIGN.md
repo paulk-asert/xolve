@@ -2844,6 +2844,57 @@ the client, and Spark SQL reads MySQL's `<=>` and `LIMIT`, so jOOQ's MySQL diale
 Mixed mode (GINQ over a database result and a collection together) isn't in GEP-26's reference
 implementation yet.
 
+## 5zl. Built: Apache Kafka, through Iceberg
+
+Xolve is a batch engine. Kafka holds a stream, as records in a log, usually Avro. Xolve's gain
+comes from fused kernels over Arrow columns, so the question is where the records become columns.
+There are three places, best first:
+1. **Through the lake.** A Kafka Connect sink writes the topic to Iceberg, and Xolve queries the
+   table (built here).
+2. **Inside a stream engine.** Flink or Spark own the consumer, the offsets and the windows, and
+   Xolve runs inside their batches (§5b, §5e).
+3. **A bounded Kafka read in Xolve itself** (roadmap item 38).
+
+**The demo** (`xolve-kafka`, `KafkaIcebergDemo`, `./gradlew :xolve-kafka:kafkaIcebergDemo`).
+Everything is Apache:
+* **Kafka:** `apache/kafka-native` 4.4.0 in Docker, as one KRaft node with its port on localhost.
+* **Kafka Connect** 3.9.2 runs standalone, in a JVM of its own. 3.9.2 is the version Iceberg 1.12's
+  sink is built against, so the sink's classpath stays apart from Xolve's.
+* **The sink:** Apache Iceberg's own (`IcebergSinkConnector`, 1.12.0), with:
+  * a Hadoop catalog;
+  * an auto-created table, partitioned by region;
+  * a commit every 5 seconds, coordinated over a control topic.
+* **Avro:** the sales rows are produced as Avro binary records. They reach Connect through
+  `AvroBinaryConverter`, a small converter with the schema agreed up front (as a schema registry
+  would supply it), where Avro in Kafka usually means a registry's converter.
+* **Xolve:** after each wave it loads the table with `XolveIceberg` (§5m), unchanged, and checks two
+  queries against the rows as they were produced: a GROUP BY, and one region alone, which shows the
+  partition pruning.
+
+| 1M rows a wave, M-series Mac (indicative) | wave 1 | wave 2 |
+|---|---|---|
+| produced to Kafka (one thread, Avro encoding included) | 8.6 s | 8.1 s |
+| committed by the sink, from the first record | 20.1 s | 17.2 s |
+| data files and snapshots in the table | 32 files, 2 snapshots | 72 files, 5 snapshots |
+| Xolve's GROUP BY over the latest snapshot (best of 3) | 105 ms | 108 ms |
+| `region = 3`: files read | 4 of 32 | 9 of 72 |
+
+**What it shows.**
+* **Commits make files.** Each commit adds a file for each Kafka partition and region that a task
+  saw, so the table's layout depends on when commits fall.
+  * In an earlier run the first wave landed in 16 files and the query took 46 ms; here 32 files took
+    105 ms.
+  * Freshness costs file count, which is the usual trade-off of streaming into a table. Iceberg's
+    compaction (rewriting data files, which isn't run here) is the remedy.
+* **The answers match the produced rows, though the low digits vary between runs.** The revenue
+  sums agree within 1e-5. They differ between runs in about the seventh significant digit, because
+  SUM over a FLOAT column depends on the order of the rows, and the sink lays the rows out
+  differently each time.
+
+The Kafka and Avro side takes no Xolve code: it's configuration plus one converter for the demo.
+Xolve works on the Parquet files the sink writes. A query sees what has been committed, up to one
+commit interval behind the topic.
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -2883,7 +2934,7 @@ implementation yet.
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zk; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zl; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -3060,3 +3111,10 @@ builds on.
     Kyuubi as a third engine; GINQ's mixed mode, when GEP-26 has it, with Xolve as the database side;
     and string equality against a bound value in the kernels (item 1), which GINQ's `==` on a string
     column needs.
+38. **Apache Kafka, read by Xolve** (§5zl reaches Kafka through Iceberg): a bounded read of a topic,
+    as for Fluss (§5zi). It would list each partition's offsets when the query starts, read up to
+    them, and convert Avro records to Arrow columns through Arrow Java's Avro adapter. Its value is
+    the comparison it allows: the same query over the same rows from Kafka's Avro log and from
+    Fluss's Arrow log. In Kafka every record is decoded row by row, on one thread per partition,
+    before a kernel sees it; in Fluss no record is decoded at all. Avro container files as a storage
+    format fit the same way, as a reader like ORC's (§5q), but without column pruning or statistics.

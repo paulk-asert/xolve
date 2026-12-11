@@ -202,14 +202,14 @@
 <text x="417.1" y="870.0" text-anchor="middle" font-size="13.5" font-weight="700" fill="#44403c">APACHE PARQUET</text>
 <rect x="508.2" y="850" width="115.8" height="30" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
 <text x="566.1" y="870.0" text-anchor="middle" font-size="13.5" font-weight="700" fill="#44403c">APACHE ORC</text>
-<rect x="638.0" y="850" width="206.0" height="30" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
-<text x="741.0" y="870.0" text-anchor="middle" font-size="13.5" font-weight="700" fill="#44403c">APACHE ICEBERG tables</text>
-<rect x="858.0" y="850" width="196.4" height="30" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
-<text x="956.2" y="870.0" text-anchor="middle" font-size="13.5" font-weight="700" fill="#44403c">APACHE PAIMON tables</text>
-<rect x="1068.4" y="850" width="216.4" height="30" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
-<text x="1176.6000000000001" y="870.0" text-anchor="middle" font-size="13.5" font-weight="700" fill="#44403c">APACHE FLUSS log tables</text>
-<rect x="1298.8000000000002" y="850" width="298.4" height="30" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
-<text x="1448.0000000000002" y="870.0" text-anchor="middle" font-size="13.5" font-weight="700" fill="#44403c">APACHE OPENDAL: S3 · GCS · Azure</text>
+<rect x="638.0" y="850" width="224.4" height="30" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
+<text x="750.2" y="870.0" text-anchor="middle" font-size="13.5" font-weight="700" fill="#44403c">APACHE ICEBERG · KAFKA</text>
+<rect x="876.4" y="850" width="196.4" height="30" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
+<text x="974.6" y="870.0" text-anchor="middle" font-size="13.5" font-weight="700" fill="#44403c">APACHE PAIMON tables</text>
+<rect x="1086.8" y="850" width="216.4" height="30" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
+<text x="1195.0" y="870.0" text-anchor="middle" font-size="13.5" font-weight="700" fill="#44403c">APACHE FLUSS log tables</text>
+<rect x="1317.2" y="850" width="298.4" height="30" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
+<text x="1466.4" y="870.0" text-anchor="middle" font-size="13.5" font-weight="700" fill="#44403c">APACHE OPENDAL: S3 · GCS · Azure</text>
 <rect x="40" y="918" width="34" height="20" fill="#0f766e"/>
 <text x="84" y="933" text-anchor="start" font-size="14" font-weight="600" fill="#334155">built in this repo</text>
 <rect x="230" y="918" width="34" height="20" fill="#ffffff" stroke="#0f766e" stroke-width="1.6" stroke-dasharray="6 4"/>

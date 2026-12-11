@@ -217,6 +217,13 @@ roadmap item 11 has what Xolve would need.
 * *§5zk: Gradle and a server the demo starts.* A failed `JavaExec` skips its `doLast`, so a server
   started in `doFirst` and stopped in `doLast` is left running. The demo starts and stops it itself.
 
+* *[§5zl](DESIGN.md#5zl-built-apache-kafka-through-iceberg): Iceberg's Kafka Connect sink* is built against
+  Kafka 3.9 (Iceberg 1.12). Running Connect 3.9.2 in a JVM of its own keeps its classpath apart from
+  Xolve's. A Kafka 4 broker serves the 3.9 clients without trouble. The sink's control producer is
+  transactional, so a one-node broker needs a transaction state log with a replication factor of 1.
+* *§5zl: Groovy's `Path.text`* comes from the `groovy-nio` module, which a module that only has
+  `groovy` lacks: there it's a MissingPropertyException at run time. `path.toFile().text` works anywhere.
+
 ## Upstream asks
 
 Changes in other projects that would make Xolve's integrations simpler or faster.

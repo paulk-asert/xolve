@@ -1,0 +1,69 @@
+plugins {
+    id 'java'
+    id 'groovy'
+}
+
+// Kafka, through Iceberg (DESIGN.md section 5zl): Avro records in a Kafka topic, Apache Iceberg's Kafka Connect
+// sink committing them to an Iceberg table, Xolve querying the table. Kafka Connect runs in a JVM of its own,
+// on the versions Iceberg's sink is built against (Kafka 3.9); the broker is apache/kafka-native in Docker.
+def kafkaVersion = '3.9.2'
+def icebergVersion = '1.12.0'
+
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+configurations {
+    connect       // the Kafka Connect worker's classpath, with Iceberg's sink
+}
+
+dependencies {
+    // AvroBinaryConverter, loaded by the Connect worker
+    compileOnly "org.apache.kafka:connect-api:$kafkaVersion"
+    compileOnly 'org.apache.avro:avro:1.12.0'
+
+    testImplementation(rootProject) { exclude group: 'org.apache.hadoop' }
+    testImplementation(project(':xolve-sql')) { exclude group: 'org.apache.hadoop' }
+    testImplementation project(':xolve-iceberg')
+    testImplementation "org.apache.hadoop:hadoop-client-api:$hadoopVersion"
+    testRuntimeOnly "org.apache.hadoop:hadoop-client-runtime:$hadoopVersion"
+    testImplementation "org.apache.iceberg:iceberg-core:$icebergVersion"
+    testImplementation "org.apache.kafka:kafka-clients:$kafkaVersion"
+    testImplementation "org.apache.kafka:connect-api:$kafkaVersion"
+    testImplementation "org.apache.groovy:groovy:$groovyVersion"
+    testImplementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    testImplementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+
+    connect "org.apache.kafka:connect-runtime:$kafkaVersion"
+    connect "org.apache.iceberg:iceberg-kafka-connect:$icebergVersion"
+    connect "org.apache.iceberg:iceberg-parquet:$icebergVersion"
+    connect "org.apache.hadoop:hadoop-client-api:$hadoopVersion"
+    connect "org.apache.hadoop:hadoop-client-runtime:$hadoopVersion"
+}
+
+def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--add-opens=java.base/java.lang=ALL-UNNAMED',
+                '--enable-native-access=ALL-UNNAMED', '--enable-preview']
+def java21 = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+    exclude '**/KafkaIcebergDemo*'
+}
+
+tasks.register('kafkaIcebergDemo', JavaExec) {
+    group = 'application'
+    description = 'Avro records through Kafka and Iceberg\'s Kafka Connect sink into an Iceberg table, queried by Xolve'
+    mainClass = 'org.apache.xolve.kafka.KafkaIcebergDemo'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = java21
+    jvmArgs jvmFlags + ['-Dorg.slf4j.simpleLogger.defaultLogLevel=warn']   // the Kafka clients' settings, unprinted
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+    doFirst {
+        systemProperty 'xolve.connect.java', java21.get().executablePath.asFile.path
+        systemProperty 'xolve.connect.cp', (configurations.connect + sourceSets.main.output.classesDirs).asPath
+        systemProperty 'xolve.kafka.work', layout.buildDirectory.dir('kafka-demo').get().asFile.path
+    }
+}

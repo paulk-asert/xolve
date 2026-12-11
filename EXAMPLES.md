@@ -509,6 +509,46 @@ rows in 16 data files: **64 ms** against 1,025 ms for Iceberg's generic reader; 
 reads 4 of 16 files, **16 ms**. Time travel too. Row-level deletes are refused, with the reason,
 rather than read wrongly. [§5m](DESIGN.md#5m-built-apache-iceberg-tables-xolve-iceberg)
 
+### Apache Kafka, through Iceberg
+
+```properties
+# Kafka Connect, with Apache Iceberg's own sink: the topic's records become an Iceberg table
+connector.class=org.apache.iceberg.connect.IcebergSinkConnector
+topics=sales
+iceberg.tables=demo.sales
+iceberg.tables.auto-create-enabled=true
+iceberg.tables.default-partition-by=region
+iceberg.control.commit.interval-ms=5000
+```
+
+Xolve doesn't read Kafka. In the usual setup, Iceberg's Kafka Connect sink commits a topic to an
+Iceberg table, and Xolve queries the latest snapshot, as it does any Iceberg table.
+`./gradlew :xolve-kafka:kafkaIcebergDemo` produces sales rows as Avro records to Kafka
+(apache/kafka-native in Docker), in two waves of 1M. Kafka Connect runs Iceberg's sink, and after
+each wave Xolve queries the table:
+
+```
+wave 2: 1,000,000 Avro records produced to Kafka topic sales (4 partitions) in 8.1 s
+Iceberg's sink has committed them, 17.2 s after the first record: 2,000,000 rows in 72 data files, 5 snapshot(s) so far
+Xolve over the latest snapshot (108 ms, best of 3): scan .../warehouse/demo/sales (72 of 72 data file(s), pruned by ...)
+region          n         revenue
+     0     203814    236116557.64
+     1     203263    235390851.50
+     ...
+     7     203947    236471051.52
+the same as the rows produced (revenue within 1e-5)
+region 3 alone: scan .../warehouse/demo/sales (9 of 72 data file(s), pruned by ((ref(name="region") == 3 ...: n 203640, the same
+```
+
+* The answers match the rows as they were produced, and the region partitioning prunes files.
+* Every commit adds files, one per Kafka partition and region it saw. Querying more often and
+  committing more often means more, smaller files to read. Iceberg's compaction (rewriting data
+  files) is the usual remedy.
+* The Avro records reach Kafka Connect through a small converter with the schema agreed up front,
+  which keeps the pipeline Apache-only. Usually a schema registry's converter does this.
+
+[§5zl](DESIGN.md#5zl-built-apache-kafka-through-iceberg)
+
 ### Apache Paimon
 
 ```groovy

@@ -92,6 +92,8 @@ earlier batches, and NaN and -0.0 ordering in DataFusion pushdown.
   the shape's bounding box are skipped. Other geometry stays with Sedona, with the reason.
 - **Calcite:** a front end where Calcite does parsing and typing and Xolve executes.
 - **Iceberg:** Xolve executes over Iceberg tables, with partition pruning and time travel.
+- **Kafka, through Iceberg:** Iceberg's Kafka Connect sink commits a topic's Avro records to a table,
+  and Xolve queries each snapshot as it lands, with no Xolve code on the Kafka side.
 - **Paimon:** the same over Paimon tables: append tables, and primary-key tables once compacted
   or through their read-optimized view.
 - **Fluss:** log tables read as Fluss's own Arrow batches, with no row decoded between Fluss and
