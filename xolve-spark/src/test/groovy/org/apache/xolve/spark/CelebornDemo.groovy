@@ -13,8 +13,8 @@ import java.nio.file.Path
  * on: Xolve's partial aggregate hands Spark ordinary rows, so Celeborn carries them with no change on
  * either side. All four ways must give the same rows.
  * <p>
- * Usage: CelebornDemo [rows=N] [runs=N] [only=text] [first=celeborn] [stages=true] [spark.option=value ...]
- *   (which session runs first; each last run's stage times; settings for both sessions)
+ * Usage: CelebornDemo [rows=N] [runs=N] [only=text] [first=celeborn] [xolveFirst=true] [stages=true] [spark.option=value ...]
+ *   (which session runs first; Xolve on before off in each; each last run's stage times; settings for both sessions)
  */
 class CelebornDemo {
 
@@ -58,7 +58,7 @@ class CelebornDemo {
                 queries.each { String name, List q ->
                     Map<String, String> settings = (Map<String, String>) q[1]
                     settings.each { k, v -> spark.conf().set(k, v) }
-                    [false, true].each { boolean xolve ->
+                    (opts.xolveFirst == 'true' ? [true, false] : [false, true]).each { boolean xolve ->
                         def stages = Collections.synchronizedList([])
                         def listener = new org.apache.spark.scheduler.SparkListener() {
                             void onStageCompleted(org.apache.spark.scheduler.SparkListenerStageCompleted e) {

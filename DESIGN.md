@@ -2691,7 +2691,9 @@ per task to shuffle).
 
 **An open question.** With Celeborn's shuffle, Xolve lost its gain: it was 28–74 ms slower than
 Spark alone, run after run. It isn't the order of the sessions (Celeborn's first gave the same),
-nor the Kryo serializer Celeborn's settings bring (Kryo with Spark's shuffle left Xolve fast). It is
+nor the order of the runs within the Celeborn session (Xolve on first gave the same, so it isn't the
+shuffles a session keeps registered, CELEBORN-2465), nor the Kryo serializer Celeborn's settings
+bring (Kryo with Spark's shuffle left Xolve fast). It is
 in the map stage, where Xolve's partial aggregate feeds Celeborn's writer: with Xolve's partial
 aggregate off (`spark.xolve.partialAgg=false`), Celeborn added about the same 50–80 ms to every
 combination, and with it on, Xolve's map tasks took over 100 ms longer under Celeborn than under
