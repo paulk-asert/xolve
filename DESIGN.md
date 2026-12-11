@@ -2010,8 +2010,8 @@ after removals by id and by filter, and reopened. It compares ids, relevance sco
 and embeddings: the same every time.
 
 **Not done:**
-* **Indexes:** the search is exact, every live row scored. An index (IVF or HNSW, or a coarse
-  quantised pass in the kernel) is for when the GPU's brute force is no longer enough.
+* **Indexes:** ~~the search is exact, every live row scored~~: an IVF index is built (§5zu). HNSW,
+  or a coarse quantised pass in the kernel, are still to come.
 * **Storage:** compaction of files and deleted rows.
 * **Concurrency:** one writer per directory (a store reads the state when opened).
 * **Upsert:** pre-embedded documents (Spring AI's `EmbeddedDocument`).
@@ -3493,7 +3493,84 @@ them out, and still does unless asked.
 **Not yet:**
 * the similarity functions through the Spark rule;
 * `EMBED` of a column (`Query.embed` from SQL);
-* approximate indexes (roadmap item 21).
+* approximate indexes (roadmap item 21; built since: §5zu).
+
+## 5zu. Built: an IVF vector index (`VectorIndex`)
+
+Exact search scores every row. That is the right default, and in a fused kernel it is quick, but
+its cost grows with the table. An index lets a search read a small part of the table.
+
+**The index is the table, clustered.**
+* **Clustering:** `VectorIndex.build(source, 'emb', target, lists: 700)` runs k-means on a sample
+  of the vectors (spherical, on unit vectors, for cosine and dot product; plain for Euclidean),
+  from a seeded random start, 12 iterations.
+* **The lists:** every row, all its columns, goes to its nearest centroid's list. Each list is a
+  Parquet file of its own (`list-00042.parquet`).
+* **The index files:** the centroids go to `_centroids.f32`, and the description (column, metric,
+  dimensions, rows per list) to `_index.json`. Both names start with `_`, so a table reading the
+  directory skips them (§5zs's `dataFiles`), and the directory is an ordinary table of every row.
+* **Exact search still works on it:** it reads every list.
+* **NULL vectors** go to list 0, so no row is lost.
+* **The Parquet writer** now writes vector columns too: `FIXED_LEN_BYTE_ARRAY` of `dim × 4` bytes,
+  as the scan reads them. Before, embeddings could be read and scored but not written by Xolve.
+
+**A search probes the lists nearest the query.**
+* **The probe:** `index.query(q, nprobe)` is a `Query` over the files of the `nprobe` lists whose
+  centroids are nearest q. The filter, the score and the top-k then run on those rows, exactly as
+  over the whole table.
+* **What's approximate:** a row in a list not probed is no candidate, so recall is what the probe
+  costs. The scores themselves are exact.
+
+**In SQL**, approximation is asked for by name, as the approximate aggregates are (§5ze):
+* **The functions:** `COSINE_SIMILARITY_APPROXIMATE(emb, q [, nprobe])`, `COSINE_DISTANCE_`,
+  `INNER_PRODUCT_` and `L2_DISTANCE_APPROXIMATE` (Doris's names).
+* **Where they work:** as the ORDER BY key of a LIMIT, best first, over a table whose directory
+  holds an index on that column, built for that kind of metric. There the query reads only the
+  probed lists' files (those its filter would read), and the plan says so: `vector index: probing
+  8 of 700 lists (<rows> of 500000 rows), top 10`. `nprobe` defaults to √lists.
+* **Refused everywhere else, with the reason:** in WHERE, without a LIMIT, ordered worst first,
+  over a table with no index, or with an index on another column or for another metric. The
+  function is then neither silently exact nor silently approximate.
+
+**Measured** (`gradle vectorIndexBench`: 500,000 vectors of 128 dimensions, clustered around 200
+centres, 700 lists; 20 queries near the centres; Apple M4 Pro):
+
+| | CPU, a query | recall@10 | rows read | tornado (GPU), a query |
+|---|---|---|---|---|
+| exact, every row scored | 172.1 ms | 1 | 100% | 142.4 ms |
+| nprobe 4 | 16.5 ms | 0.995 | 0.7% | 15.0 ms |
+| nprobe 8 | 12.0 ms (14×) | 1.000 | 1.3% | 14.8 ms |
+| nprobe 32 | 15.9 ms | 1.000 | 4.7% | 23.4 ms |
+| nprobe 64 | 22.2 ms | 1.000 | 9.1% | 28.7 ms |
+
+What the numbers mean:
+* **A fixed cost dominates.** Below about 32 lists, it hardly matters how many are read: each query
+  spends 12 to 16 ms on planning, opening files and starting the kernel.
+* **The GPU doesn't help the probe.** Its batches are small, so the device's start-up outweighs the
+  little work there is.
+* **The data is kinder than real embeddings.** Clean synthetic clusters give near-perfect recall;
+  real embeddings overlap more, and want a larger nprobe for the same recall.
+* **The build** took 70 s: one CPU pass to sample, k-means on 44,800 vectors, then one pass assigning
+  every row to its list (700 dot products each) and writing.
+
+**Tested:**
+* **`VectorIndexTest`** (40 lists over 12,000 clustered vectors with NULLs):
+  * every row and vector kept, and the index reopens as built;
+  * exact search over the index equals exact search over the source;
+  * probing 4 lists finds the exact top 10 (recall 1.0, 9% of rows read), filters included;
+  * the build's refusals.
+* **`VectorSqlTest`:**
+  * the approximate top-k probes the index (recall@10 1.0, 4 of 16 lists);
+  * its scores are exact;
+  * a filter applies within the probed lists;
+  * each refusal gives its reason.
+
+**Not yet:**
+* the assignment in a kernel, for a faster build;
+* indexes that `VectorTable` (the Spring AI and LangChain4j stores) keeps up to date as documents
+  come;
+* product quantisation, to keep the vectors compressed;
+* HNSW, for a lower fixed cost per query, which matters more here than the rows read.
 
 ## 6. Orchestration (the Hamilton / Airflow question)
 
@@ -3534,7 +3611,7 @@ them out, and still does unless asked.
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zt; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zu; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -3636,9 +3713,11 @@ builds on.
 21. **Embeddings:** vector columns, similarity kernels and top-k are built, with a Spring AI
     `VectorStore` and a LangChain4j `EmbeddingStore` (§5z); jitLLM's `EmbeddingSession` computes
     embeddings inside the query (`Query.embed`, §5zo); Xolve SQL searches them with
-    `COSINE_SIMILARITY` and `EMBED`, ORDER BY ... LIMIT as Xolve's top-k (§5zt). Next: approximate
-    indexes, the similarity functions in the Spark rule, and `EMBED` of a column (`Query.embed` from
-    SQL). More jitNN operators: ONNX sessions,
+    `COSINE_SIMILARITY` and `EMBED`, ORDER BY ... LIMIT as Xolve's top-k (§5zt); an IVF index, used
+    in SQL by `COSINE_SIMILARITY_APPROXIMATE` (§5zu). Next: the similarity functions in the Spark
+    rule; `EMBED` of a column (`Query.embed` from SQL); for the index, a faster build (assignment in a
+    kernel), indexes the vector stores keep up to date as documents come, product quantisation for
+    memory, and a fixed cost per query below 10 ms. More jitNN operators: ONNX sessions,
     scoring models (float outputs), fit as a query step; `Tensor.of(FloatArray...)` upstream (§5c).
 22. **Semantic filters and LLM functions** (§5za has the filter and classification steps, their
    budget, Spring AI's and LangChain4j's models behind them, and jitLLM in-process on the GPU; §5zr

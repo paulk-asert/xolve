@@ -266,6 +266,9 @@ roadmap item 11 has what Xolve would need.
   before Xolve sees it.
 * *§5zt: a batch sized for 64K rows* is 268 MB for a 1,024-float vector column. Size it by the rows
   to be read; and size work items by rounding up, not down.
+* *§5zu: an IVF index's fixed cost per query* (planning, opening files, starting a kernel: 12 to 16
+  ms) outweighs the rows it reads below about 32 lists. HNSW, or keeping a query's plan and files
+  warm, is the next lever, not a smaller nprobe.
 * *Flaky:* `XolveFlussTest` once failed in CI with `NotLeaderOrFollowerException`, from Fluss's
   embedded cluster still electing leaders; the re-run passed.
 

@@ -234,6 +234,8 @@ class XolveSql {
         boolean buildSide
         /** true if the plan has a GROUP BY (or a global aggregate): its floating point results are double */
         boolean aggregated
+        /** approximate similarities by the field that holds them: the ORDER BY's top-k probes the index */
+        final Map<String, VectorFunctions.Approximate> approximate = [:]
         /** output column names and SQL types, in order */
         List<String> columns
         List<SqlTypeName> types
@@ -390,6 +392,11 @@ class XolveSql {
         plan.columns = rel.rowType.fieldNames
         plan.types = rel.rowType.fieldList.collect { it.type.sqlTypeName }
         if (!frame.host) plan.describe << "rows out: ${frame.fields}".toString()
+        def unused = plan.approximate.values().find { !it.used }
+        if (unused != null) {
+            throw new RexToXolve.Refused("an approximate similarity of ${unused.column} only as the ORDER BY key of a LIMIT (best first) " +
+                    "over a table with a vector index (VectorIndex), with no OFFSET")
+        }
         plan
     }
 
@@ -469,9 +476,11 @@ class XolveSql {
                 List<String> fields = []
                 LinkedHashMap<String, Expr> outputs = [:]
                 projects.each { node ->
-                    // straight over the table: let it prune files (partitions, column statistics)
-
+                    // an approximate similarity as a projection of its own: the ORDER BY over it may probe an index
+                    rex.approximateAllowed = !frame.host && !plan.buildSide && node instanceof RexCall && VectorFunctions.isApproximate(((RexCall) node).operator)
+                    rex.approximate = null
                     def t = rex.translate(node)
+                    def approximate = rex.approximate
                     if (t.expr instanceof Col) {
                         // a column passes through under its own name (strings can only pass through)
                         String c = ((Col) t.expr).name
@@ -482,6 +491,7 @@ class XolveSql {
                         String name = fresh('e')
                         outputs[name] = t.expr
                         fields << name
+                        if (approximate != null) plan.approximate[name] = approximate
                     }
                 }
                 if (!frame.host || plan.buildSide) {
@@ -686,8 +696,37 @@ class XolveSql {
         def nulls = fc.nullDirection == RelFieldCollation.NullDirection.UNSPECIFIED ? fc.direction.defaultNullDirection() : fc.nullDirection
         String where = nulls == RelFieldCollation.NullDirection.FIRST ? 'first' : 'last'
         String column = frame.fields[fc.fieldIndex]
+        def approximate = plan.approximate[column]
+        if (approximate != null) probeIndex(approximate, descending, k, plan)
         plan.query.topK(k, column, descending, where)
         plan.describe << "top $k by $column ${descending ? 'DESC' : 'ASC'} NULLS ${where.toUpperCase()}".toString()
+    }
+
+    /**
+     * An approximate top-k over an indexed table: the query reads only the files of the lists the
+     * index probes for the query vector (those its filter would read too). Refused, with the reason,
+     * where the index can't serve it.
+     */
+    private static void probeIndex(VectorFunctions.Approximate a, boolean descending, int k, Plan plan) {
+        boolean bestFirst = a.metric in ['cosine', 'dot'] ? descending : !descending
+        if (!bestFirst) throw new RexToXolve.Refused("an approximate similarity orders best first (${a.metric in ['cosine', 'dot'] ? 'DESC' : 'ASC'})")
+        if (plan.table == null || plan.query.files.isEmpty()) throw new RexToXolve.Refused('an approximate similarity over a table scan only')
+        if (!org.apache.xolve.vectors.VectorIndex.exists(plan.table.path)) {
+            throw new RexToXolve.Refused("an approximate similarity: ${plan.table.path} has no vector index (build one with VectorIndex.build)")
+        }
+        def index = org.apache.xolve.vectors.VectorIndex.open(plan.table.path)
+        if (index.column != a.column) throw new RexToXolve.Refused("the vector index of ${plan.table.path} is on ${index.column}, not ${a.column}")
+        String family = a.metric == 'euclidean' ? 'euclidean' : 'angular'
+        String built = index.metric == 'euclidean' ? 'euclidean' : 'angular'
+        if (family != built) throw new RexToXolve.Refused("the vector index of ${plan.table.path} was built for ${index.metric}, not ${a.metric}")
+        int nprobe = a.nprobe ?: (int) Math.max(1L, Math.round(Math.sqrt((double) index.lists)))
+        Set<String> probed = index.probe(a.query, nprobe).collect { it.toAbsolutePath().normalize().toString() } as Set
+        List<Path> files = plan.query.files.findAll { probed.contains(it.toAbsolutePath().normalize().toString()) }
+        if (files.isEmpty()) files = plan.query.files.take(1)          // the filter's files and the probe's don't meet: any file, its rows filtered
+        long rows = index.rowsProbed(a.query, nprobe)
+        plan.query = plan.query.over(files)
+        a.used = true
+        plan.describe << "vector index: probing ${Math.min(nprobe, index.lists)} of ${index.lists} lists (${rows} of ${index.totalRows} rows), top $k".toString()
     }
 
     private static HostStep sortStep(Sort s, List<String> fields) {

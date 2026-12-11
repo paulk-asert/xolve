@@ -55,6 +55,10 @@ class RexToXolve {
     private final RexBuilder rexBuilder
     /** makes EMBED('text' [, model])'s constant vector (XolveSql's registered embedders); null: refused */
     java.util.function.Function<RexCall, float[]> embedder
+    /** set by XolveSql for a projection that is an approximate similarity, which it may then probe an index for */
+    boolean approximateAllowed
+    /** the approximate search the last translation asked for, if any */
+    VectorFunctions.Approximate approximate
 
     /** @param names the Xolve column name of each input field, by position */
     RexToXolve(List<String> names, RexBuilder rexBuilder) {
@@ -107,6 +111,20 @@ class RexToXolve {
         def col = translate(VectorFunctions.stripCast(column))
         if (!(col.expr instanceof Col) || col.type != 'vector') throw new Refused("${c.operator.name}: ${column} is not a vector column")
         if (q.length == 0) throw new Refused("${c.operator.name}: an empty vector")
+        if (VectorFunctions.isApproximate(c.operator)) {
+            if (!approximateAllowed) {
+                throw new Refused("${c.operator.name} only as the ORDER BY key of a LIMIT over a table with a vector index " +
+                        "(VectorIndex); elsewhere write ${c.operator.name - '_APPROXIMATE'} for the exact score: $c")
+            }
+            Integer nprobe = null
+            if (c.operands.size() > 2) {
+                def n = VectorFunctions.stripCast(c.operands[2])
+                if (!(n instanceof RexLiteral) || ((RexLiteral) n).null) throw new Refused("${c.operator.name}: nprobe must be a number, not ${c.operands[2]}")
+                nprobe = ((RexLiteral) n).getValueAs(Integer)
+                if (nprobe < 1) throw new Refused("${c.operator.name}: nprobe of at least 1, not $nprobe")
+            }
+            approximate = new VectorFunctions.Approximate(column: ((Col) col.expr).name, metric: metric, query: q, nprobe: nprobe)
+        }
         Expr e = metric == 'cosine_distance'
                 ? new Arith('-', new Lit(1f, 'float'), new VectorSimilarity('cosine', col.expr, q))
                 : new VectorSimilarity(metric, col.expr, q)

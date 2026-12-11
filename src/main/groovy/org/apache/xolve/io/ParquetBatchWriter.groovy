@@ -37,7 +37,9 @@ import java.nio.file.Path
 /**
  * Writes batches as Parquet through parquet-java, without Hadoop's file system: values go from the
  * Arrow vectors straight to Parquet's column writers (no record objects), selected rows only.
- * INT, BIGINT, FLOAT, DOUBLE, BOOLEAN and strings; a nullable column becomes an optional field.
+ * INT, BIGINT, FLOAT, DOUBLE, BOOLEAN, strings, and vectors (an embedding per row: a FIXED_LEN_BYTE_ARRAY
+ * of dim × 4 bytes, little-endian floats, as the scan reads them); a nullable column becomes an
+ * optional field.
  * Options: {@code compression} (snappy by default; zstd, gzip, lz4_raw, uncompressed) and
  * {@code rowGroupBytes} (128 MB by default).
  */
@@ -75,6 +77,10 @@ class ParquetBatchWriter implements WriteFormat.BatchWriter {
             else if (t instanceof ArrowType.Bool) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.BOOLEAN, rep).named(name))
             else if (t instanceof ArrowType.Utf8) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.BINARY, rep).as(LogicalTypeAnnotation.stringType()).named(name))
             else if (t instanceof ArrowType.Binary) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.BINARY, rep).named(name))   // sketches: Pinot's BYTES
+            else if (org.apache.xolve.memory.DeviceColumn.isVector(f)) {
+                b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY, rep)
+                        .length(org.apache.xolve.memory.DeviceColumn.dimension(f) * 4).named(name))
+            }
             else throw new UnsupportedOperationException("Parquet: can't write column '$name' of type $t")
         }
         b.named('xolve')
@@ -120,7 +126,7 @@ class ParquetBatchWriter implements WriteFormat.BatchWriter {
                 vectors[c] = v
                 kinds[c] = v instanceof IntVector ? 0 : v instanceof BigIntVector ? 1 : v instanceof Float4Vector ? 2 :
                         v instanceof Float8Vector ? 3 : v instanceof BitVector ? 4 : v instanceof VarCharVector ? 5 :
-                        v instanceof VarBinaryVector ? 6 : -1
+                        v instanceof VarBinaryVector ? 6 : v instanceof org.apache.arrow.vector.complex.FixedSizeListVector ? 7 : -1
                 if (kinds[c] < 0) throw new UnsupportedOperationException("Parquet: can't write column '${names[c]}' (${v.class.simpleName})")
             }
             vectorList = new ArrayList<Object>(Arrays.asList(vectors))
@@ -160,6 +166,13 @@ class ParquetBatchWriter implements WriteFormat.BatchWriter {
                 } else if (v instanceof VarBinaryVector) {
                     if (v.isNull(r)) continue
                     out.startField(ns.get(c), c); out.addBinary(Binary.fromConstantByteArray(v.get(r)))
+                } else if (v instanceof org.apache.arrow.vector.complex.FixedSizeListVector) {
+                    if (v.isNull(r)) continue
+                    // the row's floats as Arrow holds them: little-endian, as Parquet's FIXED_LEN_BYTE_ARRAY embedding
+                    int len = v.listSize * 4
+                    byte[] bytes = new byte[len]
+                    v.dataVector.dataBuffer.getBytes((long) r * len, bytes)
+                    out.startField(ns.get(c), c); out.addBinary(Binary.fromConstantByteArray(bytes))
                 }
                 out.endField(ns.get(c), c)
             }

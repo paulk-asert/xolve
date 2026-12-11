@@ -48,8 +48,8 @@ class VectorTest {
         b.array()
     }
 
-    static void write(Path path, List<Map<String, Object>> rows) {
-        def type = MessageTypeParser.parseMessageType("message docs { required int32 id; required int32 category; optional fixed_len_byte_array(${DIM * 4}) emb; }")
+    static void write(Path path, List<Map<String, Object>> rows, int dim = DIM) {
+        def type = MessageTypeParser.parseMessageType("message docs { required int32 id; required int32 category; optional fixed_len_byte_array(${dim * 4}) emb; }")
         def factory = new SimpleGroupFactory(type)
         def writer = ExampleParquetWriter.builder(new LocalOutputFile(path)).withConf(new PlainParquetConfiguration())
                 .withType(type).withDictionaryEncoding(false).withRowGroupSize(256 * 1024L).build()

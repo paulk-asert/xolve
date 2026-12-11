@@ -199,6 +199,17 @@ tasks.register('testJoinGpu', JavaExec) {
     jvmArgs(arrowOpens + jvmExtra)
 }
 
+// exact vector search against an IVF index (VectorIndex): recall@10 and time per query
+tasks.register('vectorIndexBench', JavaExec) {
+    group = 'verification'
+    description = 'Times exact vector search against an IVF index at several nprobe, with recall@10'
+    mainClass = 'org.apache.xolve.VectorIndexBench'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = java21
+    jvmArgs(arrowOpens + jvmExtra + ['-Xmx8g'])
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}
+
 tasks.register('testVectorGpu', JavaExec) {
     group = 'verification'
     description = "Checks vector search (cosine, dot, Euclidean in kernels, then top-k) on TornadoVM ($tornadoDriver) against the host"

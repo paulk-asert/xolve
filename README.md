@@ -51,7 +51,8 @@ expressions and lands in the one fused kernel; one it can't goes back to its eng
     12 test reviews in 5.5 s ([§5za](DESIGN.md#5za-built-semantic-filters-a-models-yesno-per-row)),
     and the same in SQL as `AI_FILTER` and `AI_CLASSIFY`, after the cheap conditions
     ([§5zr](DESIGN.md#5zr-built-ai_filter-and-ai_classify-in-sql-with-parallel-model-calls)),
-    and vector search in SQL, `COSINE_SIMILARITY(embedding, EMBED('...'))` ([§5zt](DESIGN.md#5zt-built-vector-search-in-xolve-sql));
+    and vector search in SQL, `COSINE_SIMILARITY(embedding, EMBED('...'))` ([§5zt](DESIGN.md#5zt-built-vector-search-in-xolve-sql)),
+    with an IVF index for approximate search when asked for by name ([§5zu](DESIGN.md#5zu-built-an-ivf-vector-index-vectorindex));
   - **feeding the systems that serve AI:** scores handed to Pinot ([§5zf](DESIGN.md#5zf-built-apache-pinot-as-the-serving-layer-xolve-pinot)),
     fresh data from Kafka and Fluss, and embeddings computed where Xolve scans (`Query.embed`) and loaded
     into Doris's vector index, where a local agent searches them and asks Xolve for exact numbers

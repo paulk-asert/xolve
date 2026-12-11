@@ -79,7 +79,8 @@ class VectorSqlTest {
             w.write(g)
         }
         w.close()
-        sql = new XolveSql().table('docs', path).model('hash', new HashEmbedder())
+        org.apache.xolve.vectors.VectorIndex.build(path, 'emb', dir.resolve('docs_ivf'), lists: 16, seed: 3)
+        sql = new XolveSql().table('docs', path).table('docs_ivf', dir.resolve('docs_ivf')).model('hash', new HashEmbedder())
     }
 
     static String array(float[] q) { 'ARRAY[' + q.collect { String.valueOf(it) }.join(', ') + ']' }
@@ -123,14 +124,14 @@ class VectorSqlTest {
     void embedMakesTheQueryVectorOnceWhilePlanning() {
         def embedder = (HashEmbedder) sql.models.hash
         int before = embedder.seen.size()
-        String q = "SELECT id, title, COSINE_SIMILARITY(emb, EMBED('rain storm')) AS score FROM docs ORDER BY score DESC NULLS LAST LIMIT 5"
+        String q = "SELECT id, title, COSINE_SIMILARITY(emb, EMBED('snow mountain')) AS score FROM docs ORDER BY score DESC NULLS LAST LIMIT 5"
         def r = sql.execute(q, new CpuBackend())
-        sameScores(expected('cosine', HashEmbedder.vector('rain storm'), 5, { true }), r.rows.collect { [it[0], it[2]] })
-        assertTrue(r.rows.every { ((String) it[1]).contains('rain') || ((String) it[1]).contains('storm') }, r.rows.toString())
+        sameScores(expected('cosine', HashEmbedder.vector('snow mountain'), 5, { true }), r.rows.collect { [it[0], it[2]] })
+        assertTrue(r.rows.every { ((String) it[1]).contains('snow') || ((String) it[1]).contains('mountain') }, r.rows.toString())
         assertEquals(before + 1, embedder.seen.size())
         sql.execute(q, new CpuBackend())                          // asked again: embedded already
         assertEquals(before + 1, embedder.seen.size())
-        assertTrue(r.plan.calcitePlan.contains("EMBED('rain storm')"), r.plan.calcitePlan)
+        assertTrue(r.plan.calcitePlan.contains("EMBED('snow mountain')"), r.plan.calcitePlan)
     }
 
     @Test
@@ -201,5 +202,47 @@ class VectorSqlTest {
         def r = sql.execute('SELECT id, category FROM docs WHERE category < 3 ORDER BY id DESC LIMIT 4', new CpuBackend())
         assertEquals(docs.findAll { it.category < 3 }*.id.sort().reverse().take(4), r.rows.collect { it[0] })
         assertTrue(r.plan.explain().contains('top 4 by id DESC'), r.plan.explain())
+    }
+
+    @Test
+    void anApproximateTopKProbesTheIndex() {
+        float[] q = HashEmbedder.vector('rain storm')
+        String query = "SELECT id, title, COSINE_SIMILARITY_APPROXIMATE(emb, EMBED('rain storm'), 4) AS score FROM docs_ivf ORDER BY score DESC LIMIT 10"
+        def plan = sql.plan(query)
+        assertTrue(plan.explain().contains('vector index: probing 4 of 16 lists'), plan.explain())
+        assertTrue(plan.query.files.size() <= 4, plan.query.files.toString())
+        def r = sql.execute(query, new CpuBackend())
+        // the scores are exact; recall is what the probe costs
+        r.rows.each { row ->
+            def d = docs.find { it.id == row[0] }
+            assertEquals(Vectors.similarity('cosine', ((float[]) d.emb).toList(), q), ((Number) row[2]).floatValue(), 1e-5f)
+        }
+        def want = expected('cosine', q, 10, { true })*.getAt(0)
+        double recall = r.rows.collect { it[0] }.intersect(want).size() / 10d
+        println "SQL IVF: recall@10 $recall probing 4 of 16 lists"
+        assertTrue(recall >= 0.8, "recall $recall")
+        // a filter still applies, within the probed lists; and nprobe defaults to sqrt(lists)
+        def filtered = sql.execute("SELECT id, COSINE_SIMILARITY_APPROXIMATE(emb, EMBED('rain storm')) AS score FROM docs_ivf WHERE category = 1 " +
+                "ORDER BY score DESC LIMIT 5", new CpuBackend())
+        assertTrue(filtered.rows.every { docs.find { d -> d.id == it[0] }.category == 1 })
+        assertTrue(filtered.plan.explain().contains('probing 4 of 16 lists'), filtered.plan.explain())
+        // the same table, exactly: every list read
+        def exact = sql.execute("SELECT id, COSINE_SIMILARITY(emb, EMBED('rain storm')) AS score FROM docs_ivf ORDER BY score DESC NULLS LAST LIMIT 10", new CpuBackend())
+        sameScores(expected('cosine', q, 10, { true }), exact.rows)
+    }
+
+    @Test
+    void anApproximateSimilarityIsRefusedWhereNoIndexCanServeIt() {
+        [
+            "SELECT id FROM docs_ivf WHERE COSINE_SIMILARITY_APPROXIMATE(emb, EMBED('x')) > 0.5": 'only as the ORDER BY key',
+            "SELECT id, COSINE_SIMILARITY_APPROXIMATE(emb, EMBED('x')) AS s FROM docs_ivf": 'only as the ORDER BY key of a LIMIT',
+            "SELECT id, COSINE_SIMILARITY_APPROXIMATE(emb, EMBED('x')) AS s FROM docs ORDER BY s DESC LIMIT 3": 'has no vector index',
+            "SELECT id, COSINE_SIMILARITY_APPROXIMATE(emb, EMBED('x')) AS s FROM docs_ivf ORDER BY s ASC LIMIT 3": 'best first (DESC)',
+            "SELECT id, L2_DISTANCE_APPROXIMATE(emb, EMBED('x')) AS s FROM docs_ivf ORDER BY s ASC LIMIT 3": 'built for cosine, not euclidean',
+            "SELECT id, COSINE_SIMILARITY_APPROXIMATE(emb, EMBED('x'), 0) AS s FROM docs_ivf ORDER BY s DESC LIMIT 3": 'nprobe of at least 1',
+        ].each { String q, String reason ->
+            def e = assertThrows(RexToXolve.Refused, { sql.plan(q) }, q)
+            assertTrue(e.message.contains(reason), "$q: ${e.message}")
+        }
     }
 }

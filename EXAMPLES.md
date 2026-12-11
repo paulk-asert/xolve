@@ -465,6 +465,21 @@ The filter and the score are one kernel, and `ORDER BY score DESC LIMIT 5` is Xo
 be `ARRAY[...]` or a parameter.
 [§5zt](DESIGN.md#5zt-built-vector-search-in-xolve-sql)
 
+For large tables, an IVF index clusters the table into lists, and an approximate search reads only
+the lists nearest the query:
+
+```groovy
+VectorIndex.build(Path.of('reviews'), 'embedding', Path.of('reviews_ivf'), lists: 700)
+sql.table('reviews_ivf', Path.of('reviews_ivf'))
+sql.execute('''SELECT id, text, COSINE_SIMILARITY_APPROXIMATE(embedding, EMBED('leaking hose'), 8) AS score
+               FROM reviews_ivf ORDER BY score DESC LIMIT 10''')
+```
+
+On 500,000 clustered vectors, probing 8 of 700 lists read 1.3% of the rows and found the exact top
+10, 14× faster than scoring every row. Approximation is asked for by name. Anywhere an index can't
+serve it, `_APPROXIMATE` is refused with the reason, rather than quietly computed exactly.
+[§5zu](DESIGN.md#5zu-built-an-ivf-vector-index-vectorindex)
+
 ### Semantic filters: a model's yes/no per row, after the cheap work
 
 ```groovy
