@@ -50,7 +50,9 @@ expressions and lands in the one fused kernel; one it can't goes back to its eng
     semantic filters and classification judged in-process by jitLLM, where Qwen3 8B labelled 12 of
     12 test reviews in 5.5 s ([§5za](DESIGN.md#5za-built-semantic-filters-a-models-yesno-per-row));
   - **feeding the systems that serve AI:** scores handed to Pinot ([§5zf](DESIGN.md#5zf-built-apache-pinot-as-the-serving-layer-xolve-pinot)),
-    fresh data from Kafka and Fluss, Doris beside Xolve behind Kyuubi;
+    fresh data from Kafka and Fluss, and embeddings computed where Xolve scans (`Query.embed`) and loaded
+    into Doris's vector index, where a local agent searches them and asks Xolve for exact numbers
+    ([EXAMPLES](EXAMPLES.md#an-agent-loop-beside-apache-doris), [§5zo](DESIGN.md#5zo-built-an-agent-loop-beside-apache-doris-xolve-agent));
   - **a tool agents can trust:** exact answers or refusals with the reason, through Xolve's MCP
     server: tables, plans and SQL as tools ([EXAMPLES](EXAMPLES.md#an-mcp-server-for-agents), [§5zn](DESIGN.md#5zn-built-xolve-as-an-mcp-server-for-agents-xolve-mcp)).
 - **Spatial, with JTS's answers:** OGC predicates under Wayang and Sedona, and row groups skipped by
@@ -156,6 +158,7 @@ are in its header comment).
 | `xolve-langchain4j/` | Xolve as a LangChain4j `EmbeddingStore`, and LangChain4j's chat and decision models behind semantic filters, see DESIGN.md §5z, §5za |
 | `xolve-groovy/` | Xolve expressions as Groovy closures, `filter { price > 20 && qty != null }`: a global AST transform keeps their source, see DESIGN.md §5zb; and GINQ over a Xolve result, §5zk |
 | `xolve-mcp/` | Xolve as a Model Context Protocol server: `list_tables`, `explain` and `query` as read-only tools for agents, refusals as tool errors with the reason, see DESIGN.md §5zn |
+| `xolve-agent/` | An agent loop beside Apache Doris: Xolve embeds reviews (jitLLM, GPU) into Doris's vector index; a local model answers with Doris's search and Xolve's MCP tools; its trace goes to Doris, see DESIGN.md §5zo |
 | `xolve-kafka/` | Apache Kafka, through Iceberg: Avro records in a topic, Apache Iceberg's Kafka Connect sink writing a table, Xolve querying it, see DESIGN.md §5zl |
 | `xolve-ginq/` | GINQ's SQL backend (GEP-26, a Groovy 7 preview) over Xolve's Flight SQL service and Apache Doris; only built when the Groovy 7 snapshot is in `~/.m2`, see DESIGN.md §5zk |
 | `xolve-airflow/` | the demo query as an Airflow 3.4 Dag (Java SDK, declared in Groovy), see its README |
@@ -260,6 +263,8 @@ Storage: Apache Iceberg, Apache Paimon, Apache Fluss, object stores through Apac
 ./gradlew :xolve-kafka:kafkaIcebergDemo                       # Avro records through Kafka and Iceberg's Kafka Connect sink (Docker), Xolve over the table
 ./gradlew :xolve-mcp:installDist                              # Xolve as an MCP server: then claude mcp add xolve -- <path>/xolve-mcp/build/install/xolve-mcp/bin/xolve-mcp sales=<path>/build/sales
 ./gradlew :xolve-mcp:mcpDemo                                  # what an agent sees: tables, a query, a refusal with its reason
+./gradlew :xolve-agent:agentDemo -Pargs="chat=<qwen3:8b GGUF> embed=<Qwen3-Embedding GGUF>"   # the agent loop beside Doris (Docker)
+./gradlew :xolve-spark:featherExperiment -Pargs="rows=1000000 cache=arrow"           # Spark 4.3's Arrow cache and single-task execution with Xolve
 ./gradlew :xolve-pinot:pinotDemo        # Xolve scores, Pinot serves (a Pinot QuickStart on localhost, see DESIGN.md §5zf)
 ```
 

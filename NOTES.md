@@ -235,6 +235,16 @@ roadmap item 11 has what Xolve would need.
   launching on a newer JDK than TornadoVM's preview-feature jar allows), so the client just waits for its
   timeout. Catch `Throwable` in handlers, and pin the launcher's JDK.
 
+* *[§5zo](DESIGN.md#5zo-built-an-agent-loop-beside-apache-doris-xolve-agent): jitLLM on the GPU* needs `-Duse.tornadovm=true` (and
+  `-Dtornado.device.memory`). Without it an 8B model runs on the CPU, minutes per answer. An operator must not
+  close a model it was handed: the caller may use it again (to embed the agent's queries).
+* *§5zo: a small agent model* counted its search results when asked for numbers, and once invented a table.
+  The prompt says numbers come from SQL, the search tool says it returns a sample, and the schema goes
+  in the prompt.
+* *[§5zp](DESIGN.md#5zp-measured-spark-43s-small-data-work-project-feather-with-xolve): Spark's `ArrowColumnVector`*
+  reads through Arrow's getters, which throw on a NULL ("Value at index is null"), where Spark's on-heap
+  vectors return 0. Bulk reads such as `getFloats` hit that; copy the Arrow buffers instead.
+
 ## Upstream asks
 
 Changes in other projects that would make Xolve's integrations simpler or faster.

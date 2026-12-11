@@ -694,6 +694,51 @@ what an agent sees:
 
 [§5zn](DESIGN.md#5zn-built-xolve-as-an-mcp-server-for-agents-xolve-mcp)
 
+### An agent loop beside Apache Doris
+
+```groovy
+def embedder = new JitLlmEmbedder(Path.of('Qwen3-Embedding-0.6B-Q8_0.gguf'))      // jitLLM, on the GPU
+def docs = Query.parquet('reviews.parquet').embed('embedding', 'text', embedder).execute().rows
+// stream-loaded into Doris: INDEX idx_embedding (embedding) USING ANN PROPERTIES ("index_type" = "hnsw", "metric_type" = "inner_product", ...)
+```
+
+`./gradlew :xolve-agent:agentDemo -Pargs="chat=<qwen3:8b GGUF> embed=<Qwen3-Embedding GGUF>"` runs the
+whole loop on one laptop:
+* **Embedding:** Xolve embeds 1,500 customer reviews where it scans them, and Doris indexes the
+  vectors (HNSW).
+* **The agent:** a local model (qwen3:8b through jitLLM, with tool calls) answers questions using
+  Doris's vector search and Xolve's MCP tools for exact numbers.
+* **The trace:** every turn goes back to Doris, which reports on the agent's work at the end.
+
+```
+=== Is there a region where complaints about garden products stand out? Back it up with numbers from the reviews table.
+> query {"sql":"SELECT region, COUNT(*) AS complaint_count FROM reviews WHERE category = 'garden' AND stars <= 2 GROUP BY region ORDER BY complaint_count DESC LIMIT 1"}  (74 ms)
+    region | complaint_count
+    -------+----------------
+         3 |              23
+> search_reviews {"query":"garden product issues","category":"garden","k":8}  (188 ms)
+    "The garden hose split and leaked after a week" (garden, 5 of the nearest 50, regions 3 5, 1.4 stars on average, similarity 0.57)
+    "Seeds took longer to germinate than promised" (garden, 25 of the nearest 50, regions 0 2 4 5 6 7, 2.5 stars on average, similarity 0.52)
+    ...
+--- answer (7.7 s, 1001 tokens in, 57 out)
+Region 3 has 23 complaints about garden products, which is the highest among all regions. Reviews mention issues like
+"The garden hose split and leaked after a week" ...
+
+=== the agent's own trace, analysed in Doris
+kind   tool            calls errors   avg ms tokens in tokens out
+model                      5      0     7765      4332        262
+tool   query               2      0      790
+tool   search_reviews      2      0      208
+```
+
+* **Every number comes from SQL.** The 23 matches pyarrow's count over the same file (the next
+  highest region has 7). The agent is told never to count search results, after an earlier run
+  showed why.
+* **Schema up front.** The tables' schema goes in the prompt: without it, the 8B model once
+  invented a `products` table. Doris's report on the trace showed the failed queries.
+
+[§5zo](DESIGN.md#5zo-built-an-agent-loop-beside-apache-doris-xolve-agent)
+
 ### Arrow Flight SQL and Apache Superset
 
 ```python

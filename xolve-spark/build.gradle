@@ -291,3 +291,14 @@ tasks.register('celebornDemo', JavaExec) {
         systemProperty 'xolve.celeborn.logs', new File(work, 'logs').path
     }
 }
+
+// Spark 4.3's small-data work ("Project Feather") with Xolve: the Arrow cache and single-task execution
+tasks.register('featherExperiment', JavaExec) {
+    group = 'application'
+    description = 'A cached DataFrame (default or Arrow cache), with and without single-task execution: Spark alone against Spark with Xolve'
+    mainClass = 'org.apache.xolve.spark.FeatherExperiment'
+    classpath = tasks.named('sparkDemo').get().classpath
+    javaLauncher = tasks.named('sparkDemo').get().javaLauncher
+    jvmArgs tasks.named('sparkDemo').get().jvmArgs
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}

@@ -69,6 +69,9 @@ include 'xolve-kafka'
 // Xolve as an MCP server: tables, plans and SQL as tools for AI agents
 include 'xolve-mcp'
 
+// the agent loop beside Apache Doris: embeddings into Doris's vector index, exact analytics through Xolve's MCP server
+include 'xolve-agent'
+
 // Apache Paimon tables read by Xolve
 include 'xolve-paimon'
 

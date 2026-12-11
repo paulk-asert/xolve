@@ -164,6 +164,12 @@ class Query {
         this
     }
 
+    /** {@code output}: a vector column of the model's embeddings of the string column {@code input} */
+    Query embed(String output, String input, org.apache.xolve.ai.TextEmbedder model) {
+        steps << [kind: 'embed', output: output, input: input, model: model]
+        this
+    }
+
     /**
      * Any operator, built over the stage before it: the extension point for modules the core
      * doesn't depend on (models from xolve-jitnn, for example).
@@ -447,6 +453,7 @@ class Query {
                     current.addAll(((List<HashAggregate.Agg>) step.aggs)*.alias)
                     break
                 case 'enrich':
+                case 'embed':
                     plan << step
                     current?.add((String) step.output)
                     break
@@ -591,6 +598,7 @@ class Query {
                     if (needed != null) { needed.removeAll((List<String>) step.columns); needed << (String) step.key }
                     break
                 case 'enrich':
+                case 'embed':
                     if (needed != null) { needed.remove((String) step.output); needed << (String) step.input }
                     break
                 case 'classify':
@@ -729,6 +737,7 @@ class Query {
                     needed?.addAll(((Expr) step.expr).columns)
                     break
                 case 'enrich':
+                case 'embed':
                     if (needed != null) { needed.remove((String) step.output); needed << (String) step.input }
                     break
                 case 'classify':
@@ -837,6 +846,9 @@ class Query {
                     break
                 case 'enrich':
                     op = attach(new EnrichOperator(op, (String) step.output, (String) step.input, (BatchModel) step.model, allocator))
+                    break
+                case 'embed':
+                    op = attach(new EmbedOperator(op, (String) step.output, (String) step.input, (org.apache.xolve.ai.TextEmbedder) step.model, allocator))
                     break
                 case 'custom':
                     op = attach(((java.util.function.BiFunction<Operator, BufferAllocator, Operator>) step.stage).apply(op, allocator))

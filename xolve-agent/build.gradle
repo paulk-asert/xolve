@@ -1,0 +1,69 @@
+plugins { id 'groovy' }
+
+// The agent loop beside Apache Doris (DESIGN.md section 5zo): Xolve embeds documents on the GPU (jitLLM) and loads
+// them into Doris's vector index; an agent (a local model through jitLLM, with tool calls) retrieves context
+// from Doris and runs exact analytics through Xolve's MCP server; its trace is logged back to Doris.
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+configurations { tornadoRuntime }
+
+dependencies {
+    implementation rootProject
+    implementation project(':xolve-jitllm')
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.groovy:groovy-json:$groovyVersion"
+    implementation 'io.github.beehive-lab:jitllm:3.1.0-jdk21'
+    implementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    implementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    implementation 'io.modelcontextprotocol.sdk:mcp:2.2.1'      // the client side of Xolve's MCP server
+    implementation 'com.mysql:mysql-connector-j:8.4.0'          // Doris's MySQL protocol
+
+    testImplementation "org.apache.parquet:parquet-hadoop:$parquetVersion"   // the reviews file
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+
+    tornadoRuntime "io.github.beehive-lab:tornado-runtime:$tornadoVersion"
+    tornadoRuntime "io.github.beehive-lab:tornado-drivers-${rootProject.ext.tornadoDriver}:$tornadoVersion"
+}
+
+def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED', '--enable-preview',
+                '--add-modules', 'jdk.incubator.vector']
+def java21 = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+}
+
+def demo = { String name, String main, String what ->
+    tasks.register(name, JavaExec) {
+        group = 'application'
+        description = what
+        mainClass = main
+        classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+        javaLauncher = java21
+        jvmArgs jvmFlags + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])
+        args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+    }
+}
+demo('agentProbe', 'org.apache.xolve.agent.AgentProbe', 'Checks a GGUF model through jitLLM: tool calls and embeddings')
+
+// the whole loop: models from Ollama's store (chat) and a downloaded Qwen3-Embedding GGUF (embed), Doris in Docker
+tasks.register('agentDemo', JavaExec) {
+    group = 'application'
+    description = 'The agent loop beside Doris: Xolve embeds into Doris\'s vector index; an agent uses Doris search and Xolve\'s MCP tools; traces into Doris'
+    dependsOn ':xolve-mcp:installDist'
+    mainClass = 'org.apache.xolve.agent.AgentLoopDemo'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = java21
+    jvmArgs jvmFlags + ['-Duse.tornadovm=true', '-Dtornado.device.memory=14GB'] + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])
+    doFirst {
+        def given = providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+        args given + ["mcp=${project(':xolve-mcp').layout.buildDirectory.file('install/xolve-mcp/bin/xolve-mcp').get().asFile}".toString(),
+                      "sales=${rootProject.layout.buildDirectory.dir('sales').get().asFile}".toString()].findAll { String a ->
+            !given.any { it.startsWith(a.split('=')[0] + '=') }
+        }
+    }
+}

@@ -3050,6 +3050,143 @@ stdio client, and checks:
 * Apache Ossie metrics as tools or resources, once Ossie has a release (roadmap item 24);
 * LLM functions in SQL (roadmap item 22), so an agent can ask for a judgment as part of a query.
 
+## 5zo. Built: an agent loop beside Apache Doris (`xolve-agent`)
+
+This shows Xolve's AI roles ([PITCH](PITCH.md#xolve-in-the-ai-stack)) in one loop, with each system
+doing what it's for. Doris stores, indexes and serves. Xolve computes, exactly. A local model reasons
+and calls tools. Everything runs on one laptop.
+
+**1. Xolve embeds where it scans.**
+* **The embed step.** `Query.embed(output, input, TextEmbedder)` is a new step: a string column's
+  embeddings go into a vector column, the type Xolve's similarity kernels read. Only the selected
+  rows are embedded, and NULL texts give NULL.
+* **The SPI and the model.** `TextEmbedder` is a small SPI in core. `JitLlmEmbedder` implements it
+  with jitLLM's `EmbeddingSession` over Qwen3-Embedding-0.6B (a 640 MB GGUF, 1024 dimensions), on
+  the GPU. Its vectors are L2-normalized, because Doris has no cosine metric, and inner product on
+  unit vectors is cosine.
+* **Throughput.** It embedded 1,500 reviews in 54 s (about 28 a second) on jitLLM's JIT kernels.
+  jitLLM suggests MLX for more speed on Apple GPUs. `EmbedTest` checks the step, and checks that a
+  similarity kernel reads the vectors in the same query.
+
+**2. Doris stores and serves them.**
+* **The index.** The reviews and their vectors are stream-loaded (JSON arrays) into a Doris 4.1.5
+  table with an HNSW index (`USING ANN`, `inner_product`, `dim` 1024) and an inverted index on the
+  category, which takes 0.6 s.
+* **The search.** `search_reviews` embeds the question with Qwen3-Embedding's query instruction
+  and asks Doris for `ORDER BY inner_product_approximate(embedding, [...]) DESC LIMIT 50`. It then
+  groups identical texts, reporting how many of the 50 say each, in which regions and with what
+  stars.
+
+**3. The agent calls both.**
+* **The model.** It is qwen3:8b, read from Ollama's model store and run through jitLLM on the GPU,
+  using jitLLM's own tool calling (`GenerationRequest.tools`, `ChatContent.ToolCall` and
+  `ToolResult`), with thinking off.
+* **Its tools:**
+  * `search_reviews`, which is Doris's vector search;
+  * `list_tables` and `query`, which go to Xolve's MCP server (§5zn), launched over stdio as any
+    MCP client launches it, over the 4M-row sales files and the reviews file.
+
+**4. Its trace goes back to Doris.**
+* **What's logged.** Every model turn (its time and tokens) and every tool call (its time, success
+  and arguments) goes into a Doris table with a VARIANT column for the details.
+* **The report.** At the end, Doris reports on the agent's work: calls, errors, time and tokens per
+  tool, and the SQL it sent, read out of the VARIANT column by path (`detail['args']['sql']`).
+
+**A run** (`./gradlew :xolve-agent:agentDemo -Pargs="chat=<qwen3:8b GGUF> embed=<Qwen3-Embedding GGUF>"`):
+* *"Which region had the most revenue from books, and what do customers complain about in books
+  reviews?"*
+  * The agent sent `SELECT region, SUM(price * qty) ... WHERE category = 'books' GROUP BY region
+    ORDER BY revenue DESC LIMIT 1` to Xolve: region 3, 68,495,093.89.
+  * It searched Doris for books complaints. The grouped results put damaged deliveries (region 5
+    appears in all three of their groups, where the data concentrates them), shipping delays and small print side by side.
+  * Its answer: region 3, and damaged deliveries, shipping delays and print size.
+* *"Is there a region where complaints about garden products stand out? Back it up with numbers
+  from the reviews table."*
+  * The agent sent `SELECT region, COUNT(*) ... FROM reviews WHERE category = 'garden' AND stars <= 2
+    GROUP BY region ORDER BY complaint_count DESC LIMIT 1` to Xolve: region 3, 23.
+  * The search found leaking hoses, which are concentrated in region 3.
+* **Checked independently.** pyarrow over the same files gives 23 for region 3 (the next highest has
+  7), and books revenue of 68,495,096 for region 3 against 68,419,360 for region 7. The 2.1 apart from
+  Xolve's figure is the order of a float32 sum.
+* **The trace.** Five model turns at about 7.8 s each (4,332 tokens in, 262 out), two Xolve queries
+  (790 ms on average, the first cold) and two searches (208 ms).
+
+**What the runs taught** (each fix is in the demo):
+* **Search results aren't counts.** In the first version, the agent answered "back it up with
+  numbers" by counting its search results. The prompt now says every number comes from SQL, and the
+  search tool's description says it returns a sample, not a count.
+* **Duplicates crowd out a pattern.** Eight copies of "Shipping took two weeks" crowded out the
+  damaged-in-delivery reviews, so identical texts are now grouped, with counts and regions.
+* **Give a small model the schema.** In one run the agent skipped `list_tables` and invented a
+  `products` table. It read Calcite's "Object 'products' not found", retried the same query, and gave
+  up without an answer. Doris's report on the trace showed it as 2 errors in 3 queries. The schema
+  from `list_tables` now goes in the system prompt.
+* **A step mustn't close the caller's model.** `EmbedOperator` closed the embedder when its query
+  ended, and the agent then couldn't embed its questions. The model is now the caller's to close.
+
+**Not yet:**
+* Doris's hybrid search (BM25 with vectors, fused by reciprocal rank) as a second search tool;
+* the agent's questions as a fixed evaluation set, scored over repeated runs, since an 8B model's
+  tool use varies from run to run;
+* faster embedding (MLX, or batching across rows on the device).
+
+## 5zp. Measured: Spark 4.3's small-data work ("Project Feather") with Xolve
+
+**What it is.** Spark's SPIP "Faster queries in local laptop mode" (SPARK-56978; the community calls
+it Project Feather) cuts Spark's fixed overhead on small data. It isn't a new engine. Spark 4.3.0
+ships two opt-in parts:
+* `ArrowCachedBatchSerializer` (`spark.sql.cache.serializer`): `df.cache()` keeps Arrow record batches,
+  read back as Arrow-backed columnar batches;
+* shuffle-free single-task execution (`spark.sql.optimizer.singleTaskExecution.enabled`).
+
+Both are in the Spark 4.3.0 jars Xolve builds against. A third part, local repartition (an
+in-process channel in place of shuffle files on one executor), is on master for 4.4.
+
+**The experiment** (`FeatherExperiment`,
+`./gradlew :xolve-spark:featherExperiment -Pargs="rows=N cache=arrow|default"`):
+* **The setup.** A cached DataFrame, with Spark's default cache or its Arrow cache, with and without
+  single-task execution, Spark alone against Spark with Xolve (Metal GPU, best of 5).
+* **What it records:** which column vectors Xolve receives, and what Xolve decided.
+
+**What it found:**
+* **The default cache keeps Xolve out.** Over Spark's default cache, no filter or projection reaches
+  Xolve's rule ("keep Spark's partial aggregate: Xolve doesn't run its input"). Over the Arrow cache,
+  Xolve's rule engages, and the cached columns arrive as `ArrowColumnVector`s.
+* **A bug, now fixed.** Xolve over the Arrow cache first failed on every offloaded query with
+  "Value at index is null". The input staging read floats through Spark's `getFloats`, which for an
+  `ArrowColumnVector` reads value by value, and Arrow's getter throws on a NULL where Spark's
+  on-heap vectors give 0. Now an Arrow-backed column is staged buffer to buffer (its data and its
+  validity bitmap, two memory copies), and an Arrow string column's bytes are tested in place
+  rather than through a `UTF8String` per row. `SparkArrowCacheTest` checks this, with NULLs, with
+  and without single-task execution, against Spark alone.
+* **Speed, after the fix** (identical rows everywhere):
+
+| cached rows | query | Spark alone | Spark with Xolve |
+|---|---|---|---|
+| 1M | polynomial aggregate per category | 79–99 ms | 82–97 ms |
+| 1M | the same after a string filter | 69–73 ms | 77–88 ms |
+| 10M | polynomial aggregate per category | 394–419 ms | 343–419 ms |
+| 10M | the same after a string filter | 342–367 ms | 372–396 ms (442–460 before strings were read in place) |
+| 1M, 10M | a cheap filter and projection | | Xolve declines it (cost/row below the floor) |
+
+**What it means:**
+* **No speed-up yet.** Spark's own code over its cached columns is fast. What remains for Xolve is
+  the copy into device buffers (TornadoVM's arrays need their header in front of the data), the
+  kernel, and the strings tested row by row (the Arrow cache keeps no dictionary to test by code).
+  Over Parquet files, where Xolve is the scan, the same string-filtered aggregate takes 176 ms
+  against Spark's 261 (§5zm).
+* **Single-task execution doesn't change Xolve's part.** Xolve still runs the partial aggregate and
+  Spark the final one, so Xolve doesn't yet take the whole aggregate when there's no exchange.
+
+**Next** (roadmap item 13):
+* a fixed cost per query in Xolve's offload decision, so small cached queries stay with Spark;
+* the whole aggregate in Xolve when Spark plans a single task;
+* dictionary-encoded strings in Spark's Arrow cache, if it keeps them, tested by code;
+* TornadoVM's header-less wrap (upstream), so Arrow buffers needn't be copied.
+
+Feather's other lesson is Xolve's own Arrow table cache, so that repeated queries over the same
+tables (agents, dashboards) skip decoding Parquet.
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -3089,7 +3226,7 @@ stdio client, and checks:
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zn; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zp; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -3161,6 +3298,10 @@ builds on.
     * Xolve's scan partitioned as Spark's is (large files split by row group, files ordered and
       packed by size), so even a final DOUBLE sum is Spark alone's to the bit;
     * a TornadoVM header-less wrap (upstream) for Arrow inputs Xolve didn't allocate.
+   * from Spark 4.3's small-data work (§5zp): a fixed cost per query in the offload decision, so small
+     cached queries stay with Spark; the whole aggregate in Xolve when Spark plans a single task;
+     strings in Spark's Arrow cache tested by code, if it keeps dictionaries; and Xolve's own Arrow
+     table cache, so repeated queries (agents, dashboards) skip decoding Parquet.
 14. **Flink:** a columnar output from the accelerator operator, and CASE in the fork's IR (§5b).
 15. **Gluten:** a Xolve batch type with columnar aggregate and shuffle operators, so plans stay
     columnar through Gluten (§5k).
@@ -3212,7 +3353,8 @@ builds on.
     the JVM, with Xolve queries and jitLLM steps as their actions, tools and graph nodes; and an
     end-to-end agent loop beside Doris: embeddings computed by Xolve on the GPU and loaded into
     Doris's vector index, retrieval from Doris, exact analytics through Xolve's MCP tools, and the
-    agent's traces logged back to Doris.
+    agent's traces logged back to Doris (built: §5zo). Next for it: Doris's hybrid search as a tool, and the
+    questions as an evaluation set scored over repeated runs.
 
 **Orchestration and platform**
 26. **A Groovy dataflow DAG** in process (the Hamilton question, §6).

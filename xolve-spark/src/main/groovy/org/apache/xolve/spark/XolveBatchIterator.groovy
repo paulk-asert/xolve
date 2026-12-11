@@ -187,11 +187,15 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
         if (input != null) {
             def batch = input.next()
             n = batch.numRows()
+            if (batch.numCols() > 0) inputVectors << batch.column(0).getClass().simpleName
             if (this.batch == null || this.batch.capacity < n) open(Math.max(n, 4096))
             deviceCols.each { Integer idx, DeviceColumn dc -> stage(batch.column(idx), dc, n) }
             hostTests.each { String name, org.apache.xolve.expr.HostStringTest test ->
                 def cv = batch.column(SparkTranslator.Translation.position(test.matcher.pred))
-                test.fill({ int r -> cv.isNullAt(r) ? (byte[]) null : cv.getUTF8String(r).getBytes() } as java.util.function.IntFunction<byte[]>, hostCols[name], n)
+                def arrow = cv instanceof org.apache.spark.sql.vectorized.ArrowColumnVector ? ((org.apache.spark.sql.vectorized.ArrowColumnVector) cv).valueVector : null
+                // an Arrow string column (Spark's Arrow cache): its bytes read in place, no UTF8String per row
+                if (arrow instanceof org.apache.arrow.vector.VarCharVector) test.fill((org.apache.arrow.vector.VarCharVector) arrow, null, null, hostCols[name], n)
+                else test.fill({ int r -> cv.isNullAt(r) ? (byte[]) null : cv.getUTF8String(r).getBytes() } as java.util.function.IntFunction<byte[]>, hostCols[name], n)
             }
             this.batch.rowCount = n
             in = (0..<batch.numCols()).collect { int i -> batch.column(i) } as ColumnVector[]
@@ -219,6 +223,10 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
     }
 
     static final AtomicLong scanNanos = new AtomicLong(), outputNanos = new AtomicLong()
+    /** the classes of the column vectors Spark handed over (ArrowColumnVector from an Arrow cache, say), for the demos */
+    static final Set<String> inputVectors = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    /** columns staged buffer to buffer from Arrow vectors (the demos' counter) */
+    static final AtomicLong arrowStaged = new AtomicLong()
 
     private void openScan() {
         allocator = new RootAllocator()
@@ -282,8 +290,23 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
         hostCols.clear()
     }
 
-    /** one bulk copy per column into the device-visible buffer, then the validity bits */
+    /**
+     * One bulk copy per column into the device-visible buffer, then the validity bits. An Arrow
+     * vector (Spark's Arrow cache, ArrowCachedBatchSerializer, or any Arrow-backed source) is copied
+     * buffer to buffer: its data and its validity bitmap, two memory copies.
+     */
     private static void stage(ColumnVector cv, DeviceColumn dc, int n) {
+        if (cv instanceof org.apache.spark.sql.vectorized.ArrowColumnVector) {
+            def av = ((org.apache.spark.sql.vectorized.ArrowColumnVector) cv).valueVector
+            if (av instanceof org.apache.arrow.vector.BaseFixedWidthVector && ((org.apache.arrow.vector.BaseFixedWidthVector) av).typeWidth == (dc.kernelType == 'double' ? 8 : 4)) {
+                def src = (org.apache.arrow.vector.BaseFixedWidthVector) av
+                dc.vector.dataBuffer.setBytes(0, src.dataBuffer, 0, (long) n * src.typeWidth)
+                dc.vector.validityBuffer.setBytes(0, src.validityBuffer, 0, (long) ((n + 7) >> 3))
+                dc.valueCount = n
+                arrowStaged.incrementAndGet()
+                return
+            }
+        }
         switch (dc.kernelType) {
             case 'float': MemorySegment.copy(cv.getFloats(0, n), 0, ((FloatArray) dc.values).segment, ValueLayout.JAVA_FLOAT, 0, n); break
             case 'double': MemorySegment.copy(cv.getDoubles(0, n), 0, ((DoubleArray) dc.values).segment, ValueLayout.JAVA_DOUBLE, 0, n); break

@@ -92,10 +92,14 @@ filters, on the CPU or the GPU. They aren't called per row over the network.
 - **Built:**
   - Xolve scores in bulk and hands the results to Apache Pinot for user- and agent-facing serving;
   - it reads fresh data from Kafka (through Iceberg) and from Fluss's log tables;
-  - it sits beside Doris behind one Kyuubi server.
-- **Next:** embeddings computed in bulk on the GPU and loaded into a vector index such as Doris's.
-  The serving system does what it's good at (indexes, concurrency, hybrid search), and Xolve does
-  the heavy model and feature work over the lake.
+  - it sits beside Doris behind one Kyuubi server;
+  - embeddings computed where Xolve scans (`Query.embed`, on the GPU through jitLLM) and loaded into
+    Doris's vector index.
+- **The whole loop, on one laptop.** Xolve embeds customer reviews into Doris. A local agent
+  (qwen3:8b through jitLLM) answers questions by searching Doris and asking Xolve for exact numbers
+  through its MCP server, and its trace goes back to Doris for analysis. The serving system does
+  what it's good at (indexes, concurrency, hybrid search), and Xolve does the heavy model and
+  feature work over the lake.
 
 **3. A tool agents can trust.** An agent asking for numbers needs them right, not plausible.
 - **Exact or refused.** Xolve answers exactly as the host engine would, or refuses with the
