@@ -29,7 +29,7 @@ XOLVE = ('#0f766e', '#14b8a6', '#0b5952')   # front, top, side
 
 # name, colours, bricks top to bottom (None = the Xolve brick), roadmap?, note under the name, extra dashed brick above
 columns = [
-    ('Apache Spark', ('#ea580c', '#fb923c', '#b84509'), ['SPARK SQL', 'CATALYST', 'GLUTEN · OWN RULE', None, 'EXECUTORS'], False,
+    ('Apache Spark', ('#ea580c', '#fb923c', '#b84509'), ['SPARK SQL · KYUUBI', 'CATALYST', 'GLUTEN · OWN RULE', None, 'EXECUTORS · CELEBORN'], False,
      None, None),
     ('Apache Flink', ('#be185d', '#f472b6', '#8c1145'), ['FLINK SQL', 'CALCITE PLANNER', 'ACCELERATOR SPI', None, 'TASK MANAGERS'], False, None, None),
     ('Apache Beam', ('#b45309', '#f59e0b', '#7c3a06'), ['BEAM SQL', 'BEAM PLANNER', 'XOLVE TABLE / READ', None, 'FLINK · SPARK · DIRECT'], False,
@@ -161,7 +161,7 @@ svg.append(band(y, 46, 'MODELS IN THE QUERY', [('NEURAL NET in the fused kernel:
                 '#fdf4ff', '#a21caf', '#701a75'))
 y += 58
 svg.append(band(y, 46, 'STORAGE', [('APACHE PARQUET', False), ('APACHE ORC', False), ('APACHE ICEBERG tables', False), ('APACHE PAIMON tables', False),
-                                   ('APACHE OPENDAL: S3 · GCS · Azure', False)],
+                                   ('APACHE FLUSS log tables', False), ('APACHE OPENDAL: S3 · GCS · Azure', False)],
                 '#fafaf9', '#78716c', '#44403c'))
 y += 46 + 44
 

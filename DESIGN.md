@@ -9,11 +9,11 @@ art, alternatives not taken, options tried and removed, upstream asks) is in [NO
 </picture>
 
 * Xolve overview: one execution engine brick under many stacks. Solid
-shapes are built: Spark (§5e, §5f; through Gluten, §5k), Flink (§5b), Beam (§5i), Wayang (§5g), Python through
+shapes are built: Spark (§5e, §5f; through Gluten, §5k; behind Kyuubi, §5zh; with Celeborn's shuffle, §5zj), Flink (§5b), Beam (§5i), Wayang (§5g), Python through
 Arrow Flight with Apache Hamilton (§5j), SQL through Calcite (§5h), the
 Groovy DSL (§2), Airflow (§6), Parquet, and, under every Xolve brick, Arrow columns shared with
 TornadoVM, generated kernels for the GPU or the CPU (§3), the C Data export through FFM (§5l),
-Iceberg tables (§5m), Paimon tables (§5zc), Apache Pinot serving Xolve's results (§5zf), DataSketches
+Iceberg tables (§5m), Paimon tables (§5zc), Fluss log tables (§5zi), Apache Pinot serving Xolve's results (§5zf), DataSketches
 sketches (§5ze), DataFusion Java as a peer engine (§5n), object stores through OpenDAL (§5p), ORC files (§5q), DolphinScheduler workflows (§5r), Apache Superset dashboards over Arrow Flight SQL (§5s), Jupyter notebooks in Groovy (§5t), and models in the query: a trained
 neural network compiled into the fused kernel, the same model under every engine (§5o), and jitNN
 models (§5c), vector search with a jitLLM judge (§5z, §5za). Dashed shapes are the roadmap (§7):
