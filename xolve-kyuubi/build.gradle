@@ -33,6 +33,16 @@ dependencies {
     testImplementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
     testImplementation "org.apache.kyuubi:kyuubi-hive-jdbc-shaded:$kyuubiVersion"
     testRuntimeOnly 'com.mysql:mysql-connector-j:8.4.0'
+    // XolvePluginTest loads the plugin as Kyuubi's JDBC engine does
+    testImplementation "org.apache.kyuubi:kyuubi-jdbc-engine_2.12:$kyuubiVersion"
+    testImplementation 'org.scala-lang:scala-library:2.12.19'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs '--add-opens=java.base/java.nio=ALL-UNNAMED'
 }
 
 def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--add-opens=java.base/java.lang=ALL-UNNAMED',
