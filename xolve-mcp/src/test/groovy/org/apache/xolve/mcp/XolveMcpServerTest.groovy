@@ -134,5 +134,13 @@ class XolveMcpServerTest {
         server.sql.model('judge', judge)
         assert server.instructions().contains("AI_FILTER(text_column, 'yes/no question' [, 'model'])")
         assert server.instructions().contains('models: judge;')
+        assert !server.instructions().contains("EMBED('text'")
+        server.sql.model('words', new org.apache.xolve.ai.TextEmbedder() {
+            String getName() { 'words' }
+            int getDimensions() { 4 }
+            List<float[]> embed(List<String> texts) { texts.collect { new float[4] } }
+        })
+        assert server.instructions().contains("EMBED('text' [, 'model']) is the vector of a text (models: words)")
+        assert server.instructions().contains('models: judge;')
     }
 }

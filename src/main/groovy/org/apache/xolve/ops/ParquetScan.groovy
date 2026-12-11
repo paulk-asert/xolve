@@ -140,6 +140,24 @@ class ParquetScan implements Scan, FilterableScan {
         stats = new Stats("ParquetScan[${files.size()} file(s)${groups ? ", $groups row group(s)" : ''}]")
     }
 
+    /** the batch's rows: batchSize, or fewer when the scan reads fewer (a 1024-float vector is 4 KB a row) */
+    private int capacity
+
+    /** the smaller of batchSize and the rows the scan will read (selected row groups only), a multiple of 8 */
+    private int capacity() {
+        long rows = 0
+        for (Path f : files) {
+            List<Integer> selected = selectedGroups(f)
+            if (selected != null && selected.isEmpty()) continue
+            def blocks = footer(f).blocks
+            for (int bi = 0; bi < blocks.size(); bi++) {
+                if (selected == null || selected.contains(bi)) rows += blocks[bi].rowCount
+                if (rows >= batchSize) return batchSize
+            }
+        }
+        (int) Math.max(8L, (rows + 7) & ~7L)
+    }
+
     /**
      * [min, max] of an INT32 column over every row group of every file, from the footers' statistics
      * (no data is read), or null if any row group lacks them. Lets a group-by use dense slots.
@@ -262,29 +280,30 @@ class ParquetScan implements Scan, FilterableScan {
         long start = System.nanoTime()
         try {
             if (batch == null) {
-                batch = new DeviceBatch(batchSize)
+                capacity = capacity()
+                batch = new DeviceBatch(capacity)
                 fields.each { name, f ->
-                    if (DeviceColumn.supports(f.type) || DeviceColumn.isVector(f)) batch.addDevice(new DeviceColumn(allocator, f, batchSize))
+                    if (DeviceColumn.supports(f.type) || DeviceColumn.isVector(f)) batch.addDevice(new DeviceColumn(allocator, f, capacity))
                     else if (f.type instanceof ArrowType.Utf8) {
                         def v = (VarCharVector) f.createVector(allocator)
-                        v.allocateNew(batchSize * 16L, batchSize)
+                        v.allocateNew(capacity * 16L, capacity)
                         batch.addVector(v)
                     } else {
                         def v = (org.apache.arrow.vector.BigIntVector) f.createVector(allocator)
-                        v.allocateNew(batchSize)
+                        v.allocateNew(capacity)
                         batch.addVector(v)
                     }
                 }
             }
             if (batch.stringCodes.isEmpty()) codedColumns.each { String c ->
                 if (!(fields[c]?.type instanceof ArrowType.Utf8)) throw new IllegalArgumentException("$c is not a string column")
-                batch.stringCodes[c] = new org.apache.xolve.io.StringCodes(c, batchSize)
+                batch.stringCodes[c] = new org.apache.xolve.io.StringCodes(c, capacity)
             }
             batch.columnNames.each { String c -> if (!batch.device(c) && batch.vector(c) instanceof VarCharVector) ((VarCharVector) batch.vector(c)).reset() }
             int n = 0
-            while (n < batchSize) {
+            while (n < capacity) {
                 if (rowsLeftInGroup == 0 && !advanceRowGroup()) break
-                int take = (int) Math.min(batchSize - n, rowsLeftInGroup)
+                int take = (int) Math.min(capacity - n, rowsLeftInGroup)
                 decode(n, take, (int) (groupRows - rowsLeftInGroup))
                 n += take
                 rowsLeftInGroup -= take

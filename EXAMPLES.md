@@ -452,6 +452,19 @@ reopening the store. `XolveEmbeddingStore` does the same under LangChain4j's API
 any Xolve query. On Metal they run on the GPU.
 [§5z](DESIGN.md#5z-built-vector-search-and-xolve-as-a-spring-ai-vectorstore-xolve-spring-ai)
 
+In SQL, a vector column is `REAL ARRAY`, and `EMBED` embeds the question with a registered model:
+
+```groovy
+def sql = new XolveSql().table('reviews', path).model('qwen3', embedder)
+sql.execute('''SELECT id, text, COSINE_SIMILARITY(embedding, EMBED('the item was damaged in delivery')) AS score
+               FROM reviews WHERE stars <= 2 ORDER BY score DESC LIMIT 5''')
+```
+
+The filter and the score are one kernel, and `ORDER BY score DESC LIMIT 5` is Xolve's top-k.
+`COSINE_DISTANCE`, `INNER_PRODUCT` and `L2_DISTANCE` work the same way, and the query vector can also
+be `ARRAY[...]` or a parameter.
+[§5zt](DESIGN.md#5zt-built-vector-search-in-xolve-sql)
+
 ### Semantic filters: a model's yes/no per row, after the cheap work
 
 ```groovy

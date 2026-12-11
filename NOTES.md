@@ -260,6 +260,12 @@ roadmap item 11 has what Xolve would need.
   reachable from Groovy.
 * *§5zs: macOS on exFAT and network volumes* writes AppleDouble files (`._part-00000.parquet`)
   beside every file. A table directory's listing must skip names starting with `.` or `_`.
+* *[§5zt](DESIGN.md#5zt-built-vector-search-in-xolve-sql): Calcite checks a function's operand
+  types before it infers a parameter's,* so a strict ARRAY check rejects `COSINE_SIMILARITY(emb, ?)`:
+  accept any types and check in the translation. It also simplifies `emb = emb` into a NULL test
+  before Xolve sees it.
+* *§5zt: a batch sized for 64K rows* is 268 MB for a 1,024-float vector column. Size it by the rows
+  to be read; and size work items by rounding up, not down.
 * *Flaky:* `XolveFlussTest` once failed in CI with `NotLeaderOrFollowerException`, from Fluss's
   embedded cluster still electing leaders; the re-run passed.
 

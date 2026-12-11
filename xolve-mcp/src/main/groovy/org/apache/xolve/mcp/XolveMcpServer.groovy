@@ -53,20 +53,29 @@ class XolveMcpServer {
         and says why (for example a function of a string, or integer arithmetic): rephrase the query
         within what it accepts, or say so; never present a refused query's numbers.
         Use explain to see the plan Xolve would run. Results are limited (see the limit argument):
-        aggregate in SQL rather than fetching rows.'''.stripIndent()
+        aggregate in SQL rather than fetching rows.
+        A column of type REAL ARRAY is an embedding: search it with COSINE_SIMILARITY(col, ARRAY[...]),
+        COSINE_DISTANCE, INNER_PRODUCT or L2_DISTANCE, then ORDER BY the score with a LIMIT.'''.stripIndent()
 
     /**
      * The instructions, and if models are registered ({@code server.sql.model(name, model)}, before
      * {@link #serve}), how to ask them for a judgment in SQL.
      */
     String instructions() {
-        if (sql.models.isEmpty()) return INSTRUCTIONS
-        INSTRUCTIONS + '\n' + '''\
+        String out = INSTRUCTIONS
+        def embedders = sql.models.findAll { k, v -> v instanceof org.apache.xolve.ai.TextEmbedder }.keySet()
+        if (embedders) {
+            out += '\n' + "EMBED('text' [, 'model']) is the vector of a text (models: ${embedders.join(', ')}), " +
+                    "for searching by meaning: COSINE_SIMILARITY(col, EMBED('what you are looking for'))."
+        }
+        def judges = sql.models.findAll { k, v -> v instanceof org.apache.xolve.ai.SemanticModel || v instanceof org.apache.xolve.ai.SemanticClassifier }.keySet()
+        if (!judges) return out
+        out + '\n' + '''\
             For a judgment a column's values can't give, ask a model in SQL (models: %s; the first is the default):
             AI_FILTER(text_column, 'yes/no question' [, 'model']) in WHERE, ANDed with the other conditions, keeps
             the rows the model says yes to; AI_CLASSIFY(text_column, ARRAY['label', ...] [, 'question' [, 'model']])
             gives one of the labels, or NULL. Each model call is slow: filter with ordinary conditions as well, so
-            the model sees few rows; a query that would make too many calls is refused.'''.stripIndent().formatted(sql.models.keySet().join(', '))
+            the model sees few rows; a query that would make too many calls is refused.'''.stripIndent().formatted(judges.join(', '))
     }
 
     private static final ToolAnnotations READ_ONLY = ToolAnnotations.builder()

@@ -77,17 +77,19 @@ class XolveSql {
 
     XolveSql table(String name, Path path) { table(name, new ParquetTable(path)) }
 
-    /** the models AI_FILTER and AI_CLASSIFY may name, in the order registered: the first is the default */
+    /** the models AI_FILTER, AI_CLASSIFY and EMBED may name, in the order registered: the first of the kind a function needs is its default */
     final Map<String, Object> models = new LinkedHashMap<>()
     private final Map<String, Object> aiOptions = [:]
 
     /**
-     * A model for AI_FILTER (a {@link org.apache.xolve.ai.SemanticModel}) and AI_CLASSIFY (a
-     * {@link org.apache.xolve.ai.SemanticClassifier}), or both, as a chat model's {@code ChatJudge} is.
+     * A model for AI_FILTER (a {@link org.apache.xolve.ai.SemanticModel}), AI_CLASSIFY (a
+     * {@link org.apache.xolve.ai.SemanticClassifier}), or both, as a chat model's {@code ChatJudge}
+     * is; or for EMBED (a {@link org.apache.xolve.ai.TextEmbedder}).
      */
     XolveSql model(String name, Object model) {
-        if (!(model instanceof org.apache.xolve.ai.SemanticModel || model instanceof org.apache.xolve.ai.SemanticClassifier)) {
-            throw new IllegalArgumentException("model $name: a SemanticModel or a SemanticClassifier, not ${model?.getClass()?.name}")
+        if (!(model instanceof org.apache.xolve.ai.SemanticModel || model instanceof org.apache.xolve.ai.SemanticClassifier
+                || model instanceof org.apache.xolve.ai.TextEmbedder)) {
+            throw new IllegalArgumentException("model $name: a SemanticModel, SemanticClassifier or TextEmbedder, not ${model?.getClass()?.name}")
         }
         models[name] = model
         this
@@ -111,12 +113,41 @@ class XolveSql {
     private <T> T model(RexCall c, int i, Class<T> kind) {
         String fn = c.operator.name
         String name = c.operands.size() > i ? AiFunctions.literalOperand(c, i, 'model name') : null
-        if (models.isEmpty()) throw new RexToXolve.Refused("$fn: no model; register one with XolveSql.model(name, model)")
-        Object m = name == null ? models.values().first()
-                : models.containsKey(name) ? models[name] : models.find { k, v -> k.equalsIgnoreCase(name) }?.value
+        if (name == null) {
+            Object first = models.values().find { kind.isInstance(it) }
+            if (first == null) throw new RexToXolve.Refused("$fn: no model (a ${kind.simpleName}); register one with XolveSql.model(name, model)")
+            return kind.cast(first)
+        }
+        Object m = models.containsKey(name) ? models[name] : models.find { k, v -> k.equalsIgnoreCase(name) }?.value
         if (m == null) throw new RexToXolve.Refused("$fn: no model '$name'; there are ${models.keySet()}")
-        if (!kind.isInstance(m)) throw new RexToXolve.Refused("$fn: model '${name ?: models.keySet().first()}' is not a ${kind.simpleName}")
+        if (!kind.isInstance(m)) throw new RexToXolve.Refused("$fn: model '$name' is not a ${kind.simpleName}")
         kind.cast(m)
+    }
+
+    /** EMBED's texts already embedded, by model and text: a query asked again embeds nothing */
+    private final Map<String, float[]> embedded = Collections.synchronizedMap(new LinkedHashMap<String, float[]>(64, 0.75f, true) {
+        protected boolean removeEldestEntry(Map.Entry<String, float[]> eldest) { size() > 256 }
+    })
+
+    /** EMBED('text' [, model]): the text's vector from a registered TextEmbedder */
+    private float[] embedConstant(RexCall c) {
+        String text = AiFunctions.literalOperand(c, 0, 'text')
+        def m = model(c, 1, org.apache.xolve.ai.TextEmbedder)
+        String key = m.name + '\u0000' + text
+        float[] v = embedded[key]
+        if (v == null) {
+            v = m.embed([text])[0]
+            if (v == null) throw new RexToXolve.Refused("EMBED: ${m.name} gave no vector for '$text'")
+            embedded[key] = v
+        }
+        v
+    }
+
+    /** an expression translator over these fields, with EMBED's models */
+    private RexToXolve rex(List<String> names, org.apache.calcite.rex.RexBuilder rb) {
+        def r = new RexToXolve(names, rb)
+        r.embedder = { RexCall c -> embedConstant(c) } as java.util.function.Function<RexCall, float[]>
+        r
     }
 
     private static String modelName(Object m) {
@@ -234,7 +265,9 @@ class XolveSql {
                         // the ST_ functions (OGC names, as Sedona's): Xolve runs a point against a constant geometry
                         org.apache.calcite.sql.util.SqlOperatorTables.spatialInstance(),
                         // AI_FILTER and AI_CLASSIFY: a model's judgment, as Xolve's semantic steps
-                        AiFunctions.TABLE))
+                        AiFunctions.TABLE,
+                        // COSINE_SIMILARITY and the like, and EMBED: vector search in Xolve's kernels
+                        VectorFunctions.TABLE))
                 .build()
         def planner = Frameworks.getPlanner(config)
         RelNode rel
@@ -337,6 +370,12 @@ class XolveSql {
                 return new BigDecimal(v.toString()).toPlainString()
             case BigDecimal: return ((BigDecimal) v).toPlainString()
             case CharSequence: return "'" + v.toString().replace("'", "''") + "'"
+            // a query vector, for the similarity functions
+            case float[]: return 'ARRAY[' + ((float[]) v).collect { float f -> literal(f) }.join(', ') + ']'
+            case double[]: return 'ARRAY[' + ((double[]) v).collect { double d -> literal(d) }.join(', ') + ']'
+            case List:
+                if (((List) v).every { it instanceof Number }) return 'ARRAY[' + ((List) v).collect { literal(it) }.join(', ') + ']'
+                throw new RexToXolve.Refused("a parameter list of other than numbers")
             default: throw new RexToXolve.Refused("a parameter of type ${v.getClass().simpleName}")
         }
     }
@@ -366,7 +405,7 @@ class XolveSql {
 
     /** a filter's conditions without AI functions: in the query (pruning files first, straight over a table), or on the host after a GROUP BY */
     private void cheapFilter(Filter f, org.apache.calcite.rex.RexNode cond, Frame frame, Plan plan) {
-        def rex = new RexToXolve(frame.fields, f.cluster.rexBuilder)
+        def rex = rex(frame.fields, f.cluster.rexBuilder)
         Expr condition = rex.predicate(cond)
         if (f.input instanceof TableScan && plan.table != null) {
             // straight over the table: let it prune files (partitions, column statistics)
@@ -411,7 +450,7 @@ class XolveSql {
                 if (classifying) {
                     List<String> names = new ArrayList<>(frame.fields)
                     def rewritten = aiClassify(classifying, names, plan, rb)
-                    Expr labelled = new RexToXolve(names, rb).predicate(RexUtil.composeConjunction(rb, rewritten))
+                    Expr labelled = rex(names, rb).predicate(RexUtil.composeConjunction(rb, rewritten))
                     plan.query.filter(labelled)
                     plan.describe << "filter $labelled".toString()
                 }
@@ -426,7 +465,7 @@ class XolveSql {
                     names = new ArrayList<>(frame.fields)
                     projects = aiClassify(projects, names, plan, rel.cluster.rexBuilder)
                 }
-                def rex = new RexToXolve(names, rel.cluster.rexBuilder)
+                def rex = rex(names, rel.cluster.rexBuilder)
                 List<String> fields = []
                 LinkedHashMap<String, Expr> outputs = [:]
                 projects.each { node ->
@@ -475,6 +514,7 @@ class XolveSql {
             case Sort:
                 def s = (Sort) rel
                 def frame = translate(s.input, plan)
+                if (!frame.host && !plan.buildSide) topK(s, frame, plan)
                 if (!frame.host) plan.fields = frame.fields
                 plan.host << sortStep(s, frame.fields)
                 plan.describe << "host: ${plan.host.last().text}".toString()
@@ -605,7 +645,7 @@ class XolveSql {
         sub.describe.each { plan.describe << ('    ' + it).toString() }
         List<String> fields = !adds ? probe.fields : probeLeft ? probe.fields + buildFields : buildFields + probe.fields
         if (extra) {
-            Expr condition = new RexToXolve(fields, j.cluster.rexBuilder).predicate(remaining)
+            Expr condition = rex(fields, j.cluster.rexBuilder).predicate(remaining)
             plan.query.filter(condition)
             plan.describe << "filter $condition".toString()
         }
@@ -627,6 +667,27 @@ class XolveSql {
             case SqlKind.COUNT: return HashAggregate.count(column, alias)
         }
         throw new RexToXolve.Refused("aggregate ${call.aggregation.name}")
+    }
+
+    /**
+     * ORDER BY one numeric column LIMIT k, over the device part: Xolve's top-k keeps the k best rows
+     * as they come (vector search's ORDER BY score DESC LIMIT k), and the host sort then orders just
+     * those, NULLs first or last as SQL puts them. Not with an OFFSET.
+     */
+    private static void topK(Sort s, Frame frame, Plan plan) {
+        if (s.fetch == null || s.offset != null || s.collation.fieldCollations.size() != 1) return
+        if (!(s.fetch instanceof RexLiteral)) return
+        int k = ((RexLiteral) s.fetch).getValueAs(Integer)
+        if (k < 1) return
+        def fc = s.collation.fieldCollations[0]
+        def type = s.input.rowType.fieldList[fc.fieldIndex].type
+        if (!(type.sqlTypeName in [SqlTypeName.REAL, SqlTypeName.FLOAT, SqlTypeName.DOUBLE, SqlTypeName.INTEGER, SqlTypeName.SMALLINT, SqlTypeName.TINYINT])) return
+        boolean descending = fc.direction.isDescending()
+        def nulls = fc.nullDirection == RelFieldCollation.NullDirection.UNSPECIFIED ? fc.direction.defaultNullDirection() : fc.nullDirection
+        String where = nulls == RelFieldCollation.NullDirection.FIRST ? 'first' : 'last'
+        String column = frame.fields[fc.fieldIndex]
+        plan.query.topK(k, column, descending, where)
+        plan.describe << "top $k by $column ${descending ? 'DESC' : 'ASC'} NULLS ${where.toUpperCase()}".toString()
     }
 
     private static HostStep sortStep(Sort s, List<String> fields) {

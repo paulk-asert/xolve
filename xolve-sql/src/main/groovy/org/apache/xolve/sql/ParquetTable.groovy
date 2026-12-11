@@ -50,7 +50,13 @@ class ParquetTable extends FileTable {
         def builder = types.builder()
         footer.fileMetaData.schema.fields.each { Type f ->
             def sql = sqlType(f)
-            if (sql != null) builder.add(f.name, types.createTypeWithNullability(types.createSqlType(sql), f.repetition == Type.Repetition.OPTIONAL))
+            boolean nullable = f.repetition == Type.Repetition.OPTIONAL
+            if (sql == SqlTypeName.ARRAY) {
+                // an embedding: REAL ARRAY to SQL, read by the similarity functions (VectorFunctions)
+                builder.add(f.name, types.createTypeWithNullability(types.createArrayType(types.createSqlType(SqlTypeName.REAL), -1), nullable))
+            } else if (sql != null) {
+                builder.add(f.name, types.createTypeWithNullability(types.createSqlType(sql), nullable))
+            }
         }
         builder.build()
     }
@@ -70,6 +76,10 @@ class ParquetTable extends FileTable {
                 return plain ? SqlTypeName.INTEGER : null
             case PrimitiveType.PrimitiveTypeName.BINARY:
                 return f.logicalTypeAnnotation instanceof LogicalTypeAnnotation.StringLogicalTypeAnnotation ? SqlTypeName.VARCHAR : null
+            case PrimitiveType.PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY:
+                // dim × 4 bytes with no logical type: a vector of floats, as ParquetScan reads it
+                int len = f.asPrimitiveType().typeLength
+                return f.logicalTypeAnnotation == null && len >= 4 && len % 4 == 0 ? SqlTypeName.ARRAY : null
             default:
                 return null
         }

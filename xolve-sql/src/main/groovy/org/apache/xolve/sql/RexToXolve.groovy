@@ -53,6 +53,8 @@ class RexToXolve {
 
     private final List<String> names
     private final RexBuilder rexBuilder
+    /** makes EMBED('text' [, model])'s constant vector (XolveSql's registered embedders); null: refused */
+    java.util.function.Function<RexCall, float[]> embedder
 
     /** @param names the Xolve column name of each input field, by position */
     RexToXolve(List<String> names, RexBuilder rexBuilder) {
@@ -75,6 +77,7 @@ class RexToXolve {
             case SqlTypeName.CHAR:
             case SqlTypeName.VARCHAR: return 'string'
             case SqlTypeName.NULL: return 'null'
+            case SqlTypeName.ARRAY: return 'vector'      // a vector column: FIXED_LEN_BYTE_ARRAY of floats
             default: return t.sqlTypeName.name().toLowerCase()
         }
     }
@@ -88,6 +91,34 @@ class RexToXolve {
             case RexCall: return call((RexCall) node)
         }
         throw new Refused("${node.class.simpleName} $node")
+    }
+
+    /** a similarity function: a vector column against a constant vector, in either order */
+    private Typed similarity(RexCall c, String metric) {
+        RexNode column = c.operands[0]
+        float[] q = constantVector(c.operands[1])
+        if (q == null) {
+            q = constantVector(c.operands[0])
+            column = c.operands[1]
+        }
+        if (q == null) {
+            throw new Refused("${c.operator.name}: a vector column against a constant vector (ARRAY[...], EMBED('text') or a parameter): $c")
+        }
+        def col = translate(VectorFunctions.stripCast(column))
+        if (!(col.expr instanceof Col) || col.type != 'vector') throw new Refused("${c.operator.name}: ${column} is not a vector column")
+        if (q.length == 0) throw new Refused("${c.operator.name}: an empty vector")
+        Expr e = metric == 'cosine_distance'
+                ? new Arith('-', new Lit(1f, 'float'), new VectorSimilarity('cosine', col.expr, q))
+                : new VectorSimilarity(metric, col.expr, q)
+        new Typed(e, 'float')
+    }
+
+    private float[] constantVector(RexNode n) {
+        float[] v = VectorFunctions.arrayLiteral(n)
+        if (v != null) return v
+        if (!VectorFunctions.isEmbed(n)) return null
+        if (embedder == null) throw new Refused("EMBED: no embedding model here")
+        embedder.apply((RexCall) VectorFunctions.stripCast(n))
     }
 
     /** a predicate (filter, CASE condition): BOOLEAN-typed */
@@ -124,6 +155,12 @@ class RexToXolve {
                     "(not under OR, NOT or CASE, nor in SELECT): $c")
         }
         if (c.operator == AiFunctions.AI_CLASSIFY) throw new Refused("AI_CLASSIFY here: $c")
+        String metric = VectorFunctions.metric(c.operator)
+        if (metric != null) return similarity(c, metric)
+        if (c.operator == VectorFunctions.EMBED) throw new Refused("EMBED only as a similarity function's constant vector: $c")
+        if (!(c.kind in [SqlKind.IS_NULL, SqlKind.IS_NOT_NULL]) && c.operands.any { kernelType(it.type) == 'vector' }) {
+            throw new Refused("a vector is read only by a similarity function (COSINE_SIMILARITY, COSINE_DISTANCE, INNER_PRODUCT, L2_DISTANCE): $c")
+        }
         SqlKind kind = c.kind
         String type = kernelType(c.type)
         switch (kind) {

@@ -625,7 +625,9 @@ $hostPlan}
                 return new Val(t, v.valid, 'bool')
             case IsNull:
                 def x = (IsNull) e
-                def v = emit(x.operand)
+                // a vector column's NULL test reads only its validity (its values are read where a similarity uses them)
+                def cv = x.operand instanceof Col ? columnVals[((Col) x.operand).name] : null
+                def v = cv != null && cv.type == 'vector' ? cv : emit(x.operand)
                 String t = fresh()
                 line x.negated ? "int $t = ${v.valid}" : "int $t = 1 - ${v.valid}"
                 return new Val(t, '1', 'bool')

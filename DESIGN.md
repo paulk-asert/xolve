@@ -2015,8 +2015,8 @@ and embeddings: the same every time.
 * **Storage:** compaction of files and deleted rows.
 * **Concurrency:** one writer per directory (a store reads the state when opened).
 * **Upsert:** pre-embedded documents (Spring AI's `EmbeddedDocument`).
-* **Engines:** `COSINE_SIMILARITY`-style functions in Calcite and the Spark rule.
-* **jitLLM:** embeddings computed in the query (roadmap 20).
+* **Engines:** ~~`COSINE_SIMILARITY`-style functions in Calcite~~ (built: §5zt) and the Spark rule.
+* **jitLLM:** ~~embeddings computed in the query~~ (built: `Query.embed`, §5zo).
 
 ## 5za. Built: semantic filters (a model's yes/no per row)
 
@@ -3423,6 +3423,78 @@ What the numbers mean:
   Hop GUI and `hop-run`.
 * **The GPU backend,** through Hop: its launcher would need TornadoVM's runtime and flags.
 
+## 5zt. Built: vector search in Xolve SQL
+
+Vector columns, the similarity kernels and top-k (§5z) were reachable only from the `Query` API
+and the vector store adapters. Xolve SQL now reaches them, and so does an agent through the MCP
+server's `query` tool.
+
+```sql
+SELECT id, category, text, COSINE_SIMILARITY(embedding, EMBED('the item was damaged in delivery')) AS score
+FROM reviews WHERE stars <= 2 AND category <> 'garden'
+ORDER BY score DESC LIMIT 5
+```
+
+**The functions** (`VectorFunctions`, in Calcite's operator table):
+* **The vector column:** a Parquet `FIXED_LEN_BYTE_ARRAY` of `dim × 4` bytes with no logical type,
+  as Xolve's scan already read it (§5z), is `REAL ARRAY` to SQL. It can be selected (it comes back as
+  a list of floats) and tested with `IS [NOT] NULL`. Anything else on it is refused with the reason.
+* **The metrics:** `COSINE_SIMILARITY(v, q)`, `COSINE_DISTANCE` (1 − cosine), `INNER_PRODUCT` and
+  `L2_DISTANCE`, Doris's and pgvector's names. They are REAL, NULL where the vector is NULL, and
+  become `Vectors.cosine`, `dot` and `euclidean` in the fused kernel. One argument is the vector
+  column, the other a constant vector, in either order.
+* **The constant vector:** `ARRAY[0.1, ...]`, a parameter (`?`, bound to a `float[]` or a list of
+  numbers), or `EMBED('text' [, model])`.
+* **`EMBED`:** the text is embedded by a registered `TextEmbedder` (`sql.model(name, embedder)`)
+  once, while the query is planned, and kept by model and text, so asking again embeds nothing. The
+  plan shows `EMBED('...')`, not 1,024 numbers.
+* **Query instructions:** a model like Qwen3-Embedding wants an instruction before a query and none
+  before documents. That is the registered embedder's business: the demo registers a `TextEmbedder`
+  that adds it.
+
+**`ORDER BY ... LIMIT k` is Xolve's top-k.** It applies to a single numeric key over the query's
+device part, with no OFFSET. The top-k step keeps the k best rows as batches come, and the host
+sort then orders just those, rather than every scored row going to the host to be sorted. It
+applies to any such ORDER BY, not only scores. For SQL's exactness, top-k now keeps NULL scores
+too: up to k of them, first or last as the ORDER BY says. (DESC puts NULLs first by default; with
+NULLS LAST and fewer than k scores, NULLs fill the rest.) Before, the `Query` API's top-k left
+them out, and still does unless asked.
+
+**Two fixes on the way:**
+* **The scan's batch** was always `batchSize` rows (64K) however few rows it would read. For a
+  1,024-dimension vector column that is 268 MB, for 300 reviews. It now takes the smaller of
+  `batchSize` and the rows in the selected row groups: 2.1 MB there.
+* **That exposed a latent bug.** The fused aggregate (and the GPU backend) sized their work items as
+  capacity ÷ rows per item, rounded down. A batch that isn't a multiple of 64 rows lost its last
+  rows. Batches had always been multiples of 64K, so it never showed. Both now round up.
+  `SmallScanTest` fails without that fix.
+
+**Run with a real model** (`gradle :xolve-agent:sqlSearchDemo -Pargs="embed=Qwen3-Embedding-0.6B-Q8_0.gguf"`):
+* **Embedding:** 300 of the agent loop's reviews (§5zo), embedded by `Query.embed` through jitLLM on
+  the GPU in 12.2 s, 1,024 dimensions.
+* **"A garden hose that leaks"** ranks region 3's leaking-hose reviews first (0.62 to 0.67).
+* **"The item was damaged in delivery"**, with `stars <= 2 AND category <> 'garden'` fused into
+  the same kernel as the score, finds the three damaged-book reviews (0.57 to 0.75).
+* **Counting by meaning:** `COUNT(*) ... WHERE COSINE_SIMILARITY(...) > 0.6 GROUP BY region` is one
+  fused aggregate, which finds region 3's five.
+* **Timings:** each query took 125 to 185 ms after the first. The first took about 1.1 s, which
+  includes embedding its question.
+
+**Tested** (`VectorSqlTest`, a deterministic word-hash embedder, 6,000 rows with NULL vectors):
+* **The four metrics** against an ARRAY literal, filtered, through top-k: ids and scores against
+  the same arithmetic done row by row.
+* **`EMBED`:** embedded once and cached.
+* **NULLs:** first under DESC, filling the rest with NULLS LAST, left out with `IS NOT NULL`.
+* **Parameters:** a bound vector, the vector selected back, and the parameters' inferred types.
+* **Scores elsewhere:** in a filter and a GROUP BY.
+* **The refusals and their reasons.**
+* **Top-k** for an ordinary ORDER BY.
+
+**Not yet:**
+* the similarity functions through the Spark rule;
+* `EMBED` of a column (`Query.embed` from SQL);
+* approximate indexes (roadmap item 21).
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -3462,7 +3534,7 @@ What the numbers mean:
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zs; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zt; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -3562,9 +3634,11 @@ builds on.
 
 **Analytics and AI**
 21. **Embeddings:** vector columns, similarity kernels and top-k are built, with a Spring AI
-    `VectorStore` and a LangChain4j `EmbeddingStore` (§5z). Next: jitLLM's `EmbeddingSession`
-    computing embeddings inside the query, approximate indexes, and similarity functions in Calcite
-    and Spark. More jitNN operators: ONNX sessions,
+    `VectorStore` and a LangChain4j `EmbeddingStore` (§5z); jitLLM's `EmbeddingSession` computes
+    embeddings inside the query (`Query.embed`, §5zo); Xolve SQL searches them with
+    `COSINE_SIMILARITY` and `EMBED`, ORDER BY ... LIMIT as Xolve's top-k (§5zt). Next: approximate
+    indexes, the similarity functions in the Spark rule, and `EMBED` of a column (`Query.embed` from
+    SQL). More jitNN operators: ONNX sessions,
     scoring models (float outputs), fit as a query step; `Tensor.of(FloatArray...)` upstream (§5c).
 22. **Semantic filters and LLM functions** (§5za has the filter and classification steps, their
    budget, Spring AI's and LangChain4j's models behind them, and jitLLM in-process on the GPU; §5zr

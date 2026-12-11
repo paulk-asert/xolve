@@ -94,7 +94,7 @@ class TornadoBackend implements Backend {
             if (FAILED.add(kernel.className)) System.err.println "[xolve] ${kernel.className}: computes in double and the device has no fp64, using the CPU"
             return onCpu(cpu, 'double, no fp64 on the device')
         }
-        int workItems = capacity.intdiv(kernel.rowsPerItem) as int
+        int workItems = (capacity + kernel.rowsPerItem - 1).intdiv(kernel.rowsPerItem) as int   // rounded up, as FusedAggregate sizes its partials
         String name = "x${IDS.incrementAndGet()}"
         def plan = kernelClass.getMethod('plan', String, int, boolean, Object[]).invoke(null, name, workItems, strictFloatingPoint, args)
         new BoundKernel() {

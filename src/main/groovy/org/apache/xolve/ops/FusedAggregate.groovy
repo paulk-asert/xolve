@@ -131,7 +131,8 @@ class FusedAggregate implements Operator {
 
     private void bind(DeviceBatch in) {
         bound?.close()
-        int items = in.capacity.intdiv(kernel.rowsPerItem) as int
+        // rounded up: a batch smaller than a multiple of rowsPerItem (a small scan) still has its last rows in an item
+        int items = (in.capacity + kernel.rowsPerItem - 1).intdiv(kernel.rowsPerItem) as int
         int slots = groups * (aggs.size() + 1)
         pv = new FloatArray(items * slots)
         pc = new IntArray(items * slots)

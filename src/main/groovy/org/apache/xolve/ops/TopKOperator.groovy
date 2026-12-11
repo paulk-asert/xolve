@@ -19,7 +19,8 @@ import java.nio.charset.StandardCharsets
  * The k rows with the highest (or lowest) value of a column, in order: ORDER BY column LIMIT k, as
  * vector search needs it (the scores come from a kernel; choosing the best few is cheap next to
  * them). A heap of k: a row's values are copied out only when it enters the heap. Ties keep the
- * earlier row; NULL scores are left out. A projection before it decides what is carried (vector
+ * earlier row. NULL scores are left out, or, as SQL's ORDER BY ... LIMIT has them, kept (up to k
+ * of them) and put first or last: {@code nulls} 'first' or 'last'. A projection before it decides what is carried (vector
  * columns too: an embedding wanted with each match).
  */
 @CompileStatic
@@ -28,6 +29,8 @@ class TopKOperator implements Operator {
     private final String column
     private final int k
     private final boolean descending
+    /** null: rows with a NULL score left out; 'first' or 'last': kept, there */
+    private final String nulls
     private final BufferAllocator allocator
     private final Map<String, Field> outFields = new LinkedHashMap<>()
     private final Stats stats
@@ -35,15 +38,21 @@ class TopKOperator implements Operator {
     private boolean done
 
     TopKOperator(Operator child, String column, int k, boolean descending, BufferAllocator allocator) {
+        this(child, column, k, descending, null, allocator)
+    }
+
+    TopKOperator(Operator child, String column, int k, boolean descending, String nulls, BufferAllocator allocator) {
+        if (!(nulls in [null, 'first', 'last'])) throw new IllegalArgumentException("top $k: nulls 'first' or 'last', not $nulls")
         if (k < 1) throw new IllegalArgumentException("top $k")
         if (!child.outputFields.containsKey(column)) throw new IllegalArgumentException("top $k by $column: no such column, have ${child.outputFields.keySet()}")
         this.child = child
         this.column = column
         this.k = k
         this.descending = descending
+        this.nulls = nulls
         this.allocator = allocator
         outFields.putAll(child.outputFields)
-        stats = new Stats("TopK[$k by $column ${descending ? 'DESC' : 'ASC'}]")
+        stats = new Stats("TopK[$k by $column ${descending ? 'DESC' : 'ASC'}${nulls ? " NULLS ${nulls.toUpperCase()}" : ''}]")
     }
 
     Map<String, Field> getOutputFields() { outFields }
@@ -72,13 +81,19 @@ class TopKOperator implements Operator {
         def heap = new PriorityQueue<Entry>(k + 1, { Entry a, Entry b -> worstFirst(a, b) } as Comparator<Entry>)
         List<String> names = outFields.keySet().toList()
         long seq = 0
+        List<Entry> nullRows = []
         DeviceBatch b
         while ((b = child.next()) != null) {
             long start = System.nanoTime()
             FieldVector scores = b.vector(column)
             List<FieldVector> vectors = names.collect { b.vector(it) }
             for (int r = 0; r < b.rowCount; r++) {
-                if (!b.isSelected(r) || scores.isNull(r)) continue
+                if (!b.isSelected(r)) continue
+                if (scores.isNull(r)) {
+                    // kept as they come, up to k: any k of them are a right answer
+                    if (nulls != null && nullRows.size() < k) nullRows << new Entry(0d, seq++, values(vectors, r))
+                    continue
+                }
                 double s = ((Number) scores.getObject(r)).doubleValue()
                 long at = seq++
                 if (heap.size() == k) {
@@ -87,23 +102,29 @@ class TopKOperator implements Operator {
                     if (!better) continue
                     heap.poll()
                 }
-                Object[] values = new Object[vectors.size()]
-                for (int c = 0; c < values.length; c++) {
-                    def o = vectors[c].getObject(r)
-                    values[c] = o instanceof Text ? o.toString() : o
-                }
-                heap.add(new Entry(s, at, values))
+                heap.add(new Entry(s, at, values(vectors, r)))
             }
             stats.nanos += System.nanoTime() - start
         }
         long start = System.nanoTime()
         List<Entry> best = []
         while (!heap.isEmpty()) best.add(0, heap.poll())
+        if (nulls == 'first') best = (nullRows + best).take(k)
+        else if (nulls == 'last') best = (best + nullRows).take(k)
         result = batchOf(best, names)
         stats.batches = 1
         stats.rowsOut = best.size()
         stats.nanos += System.nanoTime() - start
         result
+    }
+
+    private static Object[] values(List<FieldVector> vectors, int r) {
+        Object[] values = new Object[vectors.size()]
+        for (int c = 0; c < values.length; c++) {
+            def o = vectors[c].getObject(r)
+            values[c] = o instanceof Text ? o.toString() : o
+        }
+        values
     }
 
     private DeviceBatch batchOf(List<Entry> rows, List<String> names) {

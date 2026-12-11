@@ -39,9 +39,9 @@ class FusionTest {
     }
 
     /** key null: a global aggregate */
-    static List<Map<String, Object>> fused(Backend backend, List<Map<String, Object>> data, String key = 'k', Expr filter = FILTER) {
+    static List<Map<String, Object>> fused(Backend backend, List<Map<String, Object>> data, String key = 'k', Expr filter = FILTER, int batch = 4096) {
         new RootAllocator().withCloseable { alloc ->
-            def scan = new ValuesScan(FIELDS, data.iterator(), alloc, 4096)
+            def scan = new ValuesScan(FIELDS, data.iterator(), alloc, batch)
             def values = AGGS.collect { Agg a -> a.column == null ? null : PROJECT[a.column] ?: col(a.column) }
             collect(new FusedAggregate(scan, filter, key, key == null ? null : [0, 6] as int[], AGGS, values, backend, alloc))
         }
@@ -114,5 +114,14 @@ class FusionTest {
         d = difference(fused(device, data, null), fused(new CpuBackend(), data, null))
         assert d == 0d, "fused global aggregate on ${device.name} differs from the CPU by $d"
         println "fused global aggregate: ${device.name} and cpu identical over ${data.size()} rows"
+        // a small scan's batch is sized to its rows, no multiple of the rows per work item: the last item counts
+        [7, 300, 1001].each { int n ->
+            def small = rows(5, n)
+            int batch = Math.max(8, (n + 7) & ~7)          // as ParquetScan now sizes a small scan's batch
+            double s = difference(fused(device, small, 'k', FILTER, batch), fused(new CpuBackend(), small, 'k', FILTER, batch))
+            assert s == 0d, "fused over $n rows on ${device.name} differs from the CPU by $s"
+            assert difference(fused(new CpuBackend(), small, 'k', FILTER, batch), unfused(small)) < 1e-6, "fused over $n rows differs from unfused"
+        }
+        println "fused aggregate over 7, 300 and 1,001 rows: ${device.name} and cpu identical"
     }
 }

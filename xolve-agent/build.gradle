@@ -12,6 +12,7 @@ configurations { tornadoRuntime }
 dependencies {
     implementation rootProject
     implementation project(':xolve-jitllm')
+    testImplementation project(':xolve-sql')
     implementation "org.apache.groovy:groovy:$groovyVersion"
     implementation "org.apache.groovy:groovy-json:$groovyVersion"
     implementation 'io.github.beehive-lab:jitllm:3.1.0-jdk21'
@@ -66,4 +67,15 @@ tasks.register('agentDemo', JavaExec) {
             !given.any { it.startsWith(a.split('=')[0] + '=') }
         }
     }
+}
+
+// semantic search in Xolve SQL with a real model: reviews embedded by Query.embed (jitLLM, GPU), searched with EMBED
+tasks.register('sqlSearchDemo', JavaExec) {
+    group = 'application'
+    description = 'Searches embedded reviews with COSINE_SIMILARITY and EMBED in Xolve SQL (embed=GGUF)'
+    mainClass = 'org.apache.xolve.agent.SqlSearchDemo'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = java21
+    jvmArgs jvmFlags + ['-Duse.tornadovm=true', '-Dtornado.device.memory=12GB'] + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
 }

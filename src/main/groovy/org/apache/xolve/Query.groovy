@@ -357,10 +357,12 @@ class Query {
 
     /**
      * The k rows with the highest values of a column (lowest with {@code descending: false}), best
-     * first: ORDER BY column LIMIT k, for vector search. Its output is its input's columns.
+     * first: ORDER BY column LIMIT k, for vector search. Its output is its input's columns. Rows
+     * with a NULL value are left out, or with {@code nulls} 'first' or 'last' kept there (up to k),
+     * as SQL orders them.
      */
-    Query topK(int k, String column, boolean descending = true) {
-        steps << ([kind: 'topk', k: k, column: column, descending: descending] as Map<String, Object>)
+    Query topK(int k, String column, boolean descending = true, String nulls = null) {
+        steps << ([kind: 'topk', k: k, column: column, descending: descending, nulls: nulls] as Map<String, Object>)
         this
     }
 
@@ -894,7 +896,7 @@ class Query {
                             (int) step.parallel, (String) step.probability, allocator))
                     break
                 case 'topk':
-                    op = attach(new TopKOperator(op, (String) step.column, (int) step.k, (boolean) step.descending, allocator))
+                    op = attach(new TopKOperator(op, (String) step.column, (int) step.k, (boolean) step.descending, (String) step.nulls, allocator))
                     break
                 case 'aggregate':
                     op = attach(new HashAggregate(op, (List<String>) step.keys, (List<HashAggregate.Agg>) step.aggs, allocator))
