@@ -3509,7 +3509,12 @@ builds on.
    make CPU timings meaningless). libcudf writes a zero DOUBLE minimum as `-0.0`, which row-group
    pruning (§5w) must keep treating as equal to `0.0`.
 10. **Object stores:** measuring against a real store, fetching column chunks in parallel (§5p),
-   and ORC over OpenDAL paths (§5q).
+   and ORC over OpenDAL paths (§5q). Then **Apache Ozone** (2.2), Hadoop's object store, through
+   its S3 gateway: path-style S3 with buckets under the `s3v` volume, which `xolve-opendal`'s S3
+   provider should read already. The work is `S3Test` run against Ozone's own containers (OM, SCM,
+   a datanode and the S3 gateway, heavier than SeaweedFS's one) and a note in §5p, for an all-ASF
+   stack of Ozone, Iceberg and Xolve. Not `ofs://`: Ozone's Hadoop file system brings back the
+   Hadoop client that Xolve's reads avoid (§5p).
 11. **Iceberg, toward v4 column updates** (§5m), in this order:
     1. reading columns by field id (schema evolution, and needed for column files);
     2. v3 deletion vectors, applied as a kernel mask: a bitmap of positions, like the mask Xolve's
