@@ -83,3 +83,127 @@ tasks.register('sparkDemo', JavaExec) {
     jvmArgs(jvmFlags + extra)
     args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
 }
+
+// Apache Kyuubi in front of Spark with Xolve's extension (DESIGN.md §5zh). kyuubiDist downloads Kyuubi and
+// Spark's binary releases into the root build directory once (checked against their SHA-512 files);
+// kyuubiDemo starts a Kyuubi server on localhost, whose Spark engine loads the extension from
+// configuration alone, and compares queries over Kyuubi's JDBC with and without Xolve. Needs bash
+// (macOS, Linux); -Pcpu leaves TornadoVM out.
+def kyuubiVersion = '1.13.0'
+def kyuubiRoot = rootProject.layout.buildDirectory.dir('kyuubi-dist')
+def kyuubiHome = kyuubiRoot.map { it.dir("apache-kyuubi-$kyuubiVersion-bin") }
+def sparkHome = kyuubiRoot.map { it.dir("spark-$sparkVersion-bin-hadoop3") }
+
+dependencies {
+    testImplementation "org.apache.kyuubi:kyuubi-hive-jdbc-shaded:$kyuubiVersion"
+}
+
+tasks.register('kyuubiDist') {
+    description = "Downloads Apache Kyuubi $kyuubiVersion and Spark $sparkVersion (binary releases, about 0.85 GB)"
+    def releases = ["https://dlcdn.apache.org/kyuubi/kyuubi-$kyuubiVersion/apache-kyuubi-$kyuubiVersion-bin.tgz",
+                    "https://dlcdn.apache.org/spark/spark-$sparkVersion/spark-$sparkVersion-bin-hadoop3.tgz"]
+    outputs.upToDateWhen { kyuubiHome.get().asFile.isDirectory() && sparkHome.get().asFile.isDirectory() }
+    doLast {
+        File root = kyuubiRoot.get().asFile
+        root.mkdirs()
+        releases.each { String url ->
+            File tgz = new File(root, url.tokenize('/').last())
+            if (!tgz.exists()) {
+                logger.lifecycle("downloading $url")
+                new URL(url).withInputStream { i -> tgz.withOutputStream { it << i } }
+            }
+            String expected = new URL("${url}.sha512").text.tokenize()[0].toLowerCase()
+            def md = java.security.MessageDigest.getInstance('SHA-512')
+            tgz.eachByte(1 << 20) { byte[] b, int n -> md.update(b, 0, n) }
+            String actual = md.digest().encodeHex().toString()
+            if (actual != expected) { tgz.delete(); throw new GradleException("checksum mismatch for $tgz.name") }
+            def tar = providers.exec { commandLine 'tar', 'xzf', tgz.absolutePath, '-C', root.absolutePath }
+            tar.result.get().assertNormalExitValue()
+        }
+    }
+}
+
+// Xolve's jars for the engine, less those Spark already has (by artifact name), so Spark's own win
+tasks.register('kyuubiJars', Sync) {
+    dependsOn 'kyuubiDist', 'jar'
+    into layout.buildDirectory.dir('kyuubi-jars')
+    from(tasks.named('jar'))
+    from({
+        def spark = new File(sparkHome.get().asFile, 'jars').list().collect { it.replaceFirst(/[-_][0-9].*/, '') } as Set
+        (configurations.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime))
+                .findAll { !spark.contains(it.name.replaceFirst(/[-_][0-9].*/, '')) }
+    })
+}
+
+def kyuubiEnv = {
+    File work = layout.buildDirectory.dir('kyuubi-demo').get().asFile
+    [KYUUBI_CONF_DIR: new File(work, 'conf').path, KYUUBI_LOG_DIR: new File(work, 'logs').path,
+     KYUUBI_PID_DIR: new File(work, 'pid').path, KYUUBI_WORK_DIR_ROOT: new File(work, 'work').path,
+     SPARK_HOME: sparkHome.get().asFile.path, JAVA_HOME: java21.get().metadata.installationPath.asFile.path]
+}
+
+tasks.register('kyuubiStop') {
+    description = 'Stops the demo Kyuubi server (and with it the Spark engine it started)'
+    doLast {
+        if (!kyuubiHome.get().asFile.isDirectory()) return
+        providers.exec {
+            commandLine new File(kyuubiHome.get().asFile, 'bin/kyuubi').path, 'stop'
+            environment kyuubiEnv()
+            ignoreExitValue = true
+        }.result.get()
+        // the engine is a separate spark-submit JVM, running the engine jar from this demo's Kyuubi
+        String engines = new File(kyuubiHome.get().asFile, 'externals/engines/spark').path
+        providers.exec { commandLine 'pkill', '-f', "SparkSubmit.*${engines}"; ignoreExitValue = true }.result.get()
+        // it can sit in a shutdown hook, so after a grace period it is stopped outright
+        for (int i = 0; i < 10; i++) {
+            def alive = providers.exec { commandLine 'pgrep', '-f', "SparkSubmit.*${engines}"; ignoreExitValue = true }
+            if (alive.result.get().exitValue != 0) return
+            Thread.sleep(1000)
+        }
+        providers.exec { commandLine 'pkill', '-9', '-f', "SparkSubmit.*${engines}"; ignoreExitValue = true }.result.get()
+    }
+}
+
+tasks.register('kyuubiDemo', JavaExec) {
+    group = 'application'
+    description = "Spark SQL through Apache Kyuubi $kyuubiVersion, with and without Xolve's extension"
+    dependsOn 'kyuubiJars', 'testClasses'
+    finalizedBy 'kyuubiStop'
+    mainClass = 'org.apache.xolve.spark.KyuubiDemo'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = java21
+    jvmArgs(jvmFlags)
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+    doFirst {
+        File work = layout.buildDirectory.dir('kyuubi-demo').get().asFile
+        File conf = new File(work, 'conf')
+        conf.mkdirs()
+        String jars = layout.buildDirectory.dir('kyuubi-jars').get().asFile.listFiles().findAll { it.name.endsWith('.jar') }*.absolutePath.join(',')
+        new File(conf, 'kyuubi-defaults.conf').text = """\
+            # written by kyuubiDemo: everything on localhost
+            kyuubi.frontend.protocols=THRIFT_BINARY
+            kyuubi.frontend.bind.host=localhost
+            kyuubi.frontend.thrift.binary.bind.port=10009
+            kyuubi.zookeeper.embedded.client.port.address=localhost
+            kyuubi.metrics.enabled=false
+            kyuubi.engine.share.level=USER
+            kyuubi.session.engine.idle.timeout=PT5M
+            spark.app.name=xolve-kyuubi-demo
+            spark.master=local[2]
+            spark.driver.bindAddress=127.0.0.1
+            spark.driver.host=localhost
+            spark.ui.enabled=false
+            spark.sql.shuffle.partitions=2
+            spark.sql.extensions=org.apache.xolve.spark.XolveSparkExtensions
+            spark.jars=$jars
+            spark.driver.extraJavaOptions=${jvmFlags.join(' ')}
+            """.stripIndent()
+        def start = providers.exec {
+            commandLine new File(kyuubiHome.get().asFile, 'bin/kyuubi').path, 'start'
+            environment kyuubiEnv()
+        }
+        start.result.get().assertNormalExitValue()
+        systemProperty 'xolve.kyuubi.logs', new File(work, 'logs').path
+        systemProperty 'xolve.kyuubi.work', new File(work, 'work').path
+    }
+}

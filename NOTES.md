@@ -186,6 +186,12 @@ roadmap item 11 has what Xolve would need.
   `JAVA_LONG_UNALIGNED.withOrder(LITTLE_ENDIAN)` inside the per-row method made a new layout on
   each call, which the JIT can't treat as a constant. The string-keyed aggregate went from 190 ms
   to 450 ms; a `static final` layout brought it back to about 110 ms.
+* *[§5zh](DESIGN.md#5zh-built-apache-kyuubi-in-front-of-spark-with-xolve): looking in the wrong
+  place twice.* The first run said "Spark alone" for both queries, though they had run in Xolve:
+  `EXPLAIN` under adaptive execution shows the plan before columnar rules run per stage. Reading
+  the engine's log then found nothing, because Kyuubi numbers each new engine's log upwards and the
+  demo read `.log.0`. And the `pkill` that should have stopped the engine matched nothing: the
+  pattern expected the app name after the engine's class name, but spark-submit puts it before.
 
 ## Upstream asks
 

@@ -158,7 +158,7 @@ spark.xolve.backend=gpu
 
 A `ColumnarRule` hands Spark's Project/Filter (and the Parquet scan under them) to Xolve when Xolve
 can match Spark's semantics: ANSI division, NaN ordering, NULLs. Otherwise Spark keeps its plan.
-`./gradlew :xolve-spark:sparkDemo -Pargs="rows=10000000 runs=5"`: all 11 queries give rows identical
+`./gradlew :xolve-spark:sparkDemo -Pargs="rows=10000000 runs=5"`: all 12 queries give rows identical
 to Spark alone. A heavy FLOAT polynomial runs on the Metal GPU. For a single Project/Filter,
 Spark's whole-stage code generation is hard to beat (220 ms against Xolve's 300 ms, 10M rows),
 because the boundary back to Spark's rows costs as much as Xolve's work.
@@ -170,10 +170,12 @@ dictionary ids, so finding a row's group is an array lookup.
 The same queries run on an Intel GPU (OpenCL, fp64) with rows identical to Spark's. There, a
 double query using SIN or ASIN stays with Spark unless `spark.xolve.allowDrift=true`, because the
 device's results differ in their last bits.
+Behind Apache Kyuubi the extension needs only configuration: `kyuubiDemo` starts a Kyuubi server
+on localhost, and over Kyuubi's JDBC the same GROUP BYs give Spark's rows, faster with Xolve.
 Spark's broadcast hash joins are handed over too (`XolveJoinExec`). That covers inner, outer, semi
 and anti joins, with INT, BIGINT, string and composite keys, and with AQE on or off, and the rows
 are identical to Spark's.
-[§5e, §5f](DESIGN.md#5e-built-xolve-under-spark-sql-xolve-spark), [§5zg](DESIGN.md#5zg-built-sparks-partial-aggregate-inside-xolves-node)
+[§5e, §5f](DESIGN.md#5e-built-xolve-under-spark-sql-xolve-spark), [§5zg](DESIGN.md#5zg-built-sparks-partial-aggregate-inside-xolves-node), [§5zh](DESIGN.md#5zh-built-apache-kyuubi-in-front-of-spark-with-xolve)
 
 ### Apache Gluten
 

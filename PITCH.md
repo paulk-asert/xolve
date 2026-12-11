@@ -82,7 +82,8 @@ earlier batches, and NaN and -0.0 ordering in DataFusion pushdown.
   Flink and Spark runners.
 - **Flink:** a planner rule hands supported steps of a query to Xolve.
 - **Spark:** an optimizer rule that takes over broadcast hash joins and Spark's partial aggregate
-  (to Spark's bits, up to 2.1× faster on a GROUP BY), and a backend for Gluten.
+  (to Spark's bits, up to 2.1× faster on a GROUP BY), and a backend for Gluten. Behind Apache
+  Kyuubi it needs only configuration.
 - **Wayang:** a Xolve platform that Wayang's cost-based optimizer can pick, including for
   `wayang-spatial`'s `SpatialFilterOperator`.
 - **Sedona:** `ST_Contains`, `ST_Intersects`, `ST_DWithin` and the other OGC predicates over points

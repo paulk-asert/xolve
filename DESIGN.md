@@ -2536,6 +2536,59 @@ need opting in. Next:
   already handles), on an Intel GPU and then NVIDIA;
 * GPU hash aggregation for keys without a dictionary (roadmap item 1).
 
+## 5zh. Built: Apache Kyuubi in front of Spark with Xolve
+
+Apache Kyuubi is a multi-tenant gateway: BI tools and notebooks connect over JDBC, ODBC or REST, and
+Kyuubi starts Spark (or Flink, Trino, Hive, a JDBC database) engines for them, shared per user,
+group or server. A Kyuubi Spark engine is an ordinary Spark application, so Xolve goes in with
+configuration alone, as Gluten does in Kyuubi's own deployment guide. Nothing in Kyuubi changes:
+
+```properties
+spark.sql.extensions=org.apache.xolve.spark.XolveSparkExtensions
+spark.jars=<xolve-spark.jar, xolve.jar, Groovy, TornadoVM>
+spark.driver.extraJavaOptions=<the opens and --enable-preview of §5e>
+```
+
+`./gradlew :xolve-spark:kyuubiDemo` downloads Kyuubi 1.13.0 and Spark 4.3.0 (binary releases,
+checked against their SHA-512 files), starts a Kyuubi server on localhost with an embedded
+ZooKeeper, and connects over Kyuubi's JDBC driver. The first statement makes Kyuubi spark-submit a
+Spark engine (Kyuubi 1.13 ships its engine for Scala 2.13, so Spark 4.3 works). Over that one
+session, each aggregate query of §5zg runs with `SET spark.xolve.enabled=false` and then `true`; the
+rows are compared and the best times printed, and Xolve's decisions are read from the engine's log.
+
+| 10M rows, `local[2]`, Apple M-series, best of 3, over Kyuubi's JDBC | Spark alone | with Xolve |
+|---|---|---|
+| float polynomial summed per category (Metal GPU) | 331–452 ms | **248–266 ms** |
+| double haversine averaged per region (Xolve CPU) | 226–237 ms | **133–156 ms** |
+
+(The ranges are over three runs of the demo.) In both, the rows were identical to Spark alone's, the
+partial aggregate ran inside Xolve's node, and Xolve scanned the Parquet files itself. The GPU query's
+kernel ran on Metal: a TornadoVM fallback writes an `[xolve]` line that the demo would show, and
+there was none.
+
+What it showed:
+* **EXPLAIN doesn't show Xolve under adaptive execution.** Spark applies columnar rules per query
+  stage as the query runs, so `EXPLAIN` over JDBC prints the plan before Xolve's rule runs on it. The
+  demo reads Xolve's decisions from the engine's log, which works because client, server and engine
+  share a machine. Kyuubi's plan-only modes, or Xolve's decision reported through a Spark metric,
+  would serve on a cluster.
+* **Kyuubi numbers each new engine's log upwards** (`kyuubi-spark-sql-engine.log.0`, `.log.1`,
+  ...), so the newest log is the last one written, not `.log.0`.
+* **Spark's own jars must win.** Xolve's runtime class path shares Arrow, Netty, Jackson and Scala
+  with Spark. The demo passes only the jars Spark doesn't have, by artifact name, through
+  `spark.jars`; Spark's class loader then finds the extension, Groovy and TornadoVM.
+* **The engine is a separate JVM with its own lifetime.** Stopping the server leaves the Spark
+  engine running until its idle timeout, so the demo stops it too, by its command line. It can
+  take a while to exit after SIGTERM, so it is killed after a grace period.
+* **A shared engine means a shared device.** At the USER share level every session of a user runs
+  in one engine JVM, and on a GPU machine that is one device for all of them. Xolve has no device
+  scheduling across concurrent queries yet (roadmap item 8 covers memory; the device is the same
+  question).
+
+Kyuubi 1.13.0 also ships a Data Agent engine: a LangChain4j ReAct agent that sends its SQL back
+through Kyuubi, configured with an OpenAI-compatible endpoint. jitLLM in process, behind such an
+endpoint or a provider, would keep that loop inside the JVM (roadmap item 34).
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -2575,7 +2628,7 @@ need opting in. Next:
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zg; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zh; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -2719,3 +2772,18 @@ builds on.
     release first has the Arrow encoding is to be checked. Later, Pinot's multi-stage engine: it is
     built on Calcite but row-oriented, with an open proposal for Arrow blocks between stages, the
     natural hook for Xolve to run stages.
+
+**Data, continued**
+33. **Apache Fluss (incubating)**, Flink's streaming storage. Fluss keeps log tables in Arrow's
+    columnar format by default and prunes columns on read, so its record batches could reach Xolve
+    with no conversion; few sources fit as well. It tiers data into Paimon, which Xolve already
+    reads (§5zc), so the natural shape is: first, bounded snapshot reads of log tables; then Fluss's
+    union read in one query, the lake's snapshot through Xolve's Paimon reader and the fresh tail
+    as Arrow batches from Fluss. Primary-key tables keep their state in RocksDB, not Arrow, so they
+    come later.
+
+**Platform, continued**
+34. **Apache Kyuubi** (§5zh runs Spark with Xolve behind it): device scheduling for a shared engine
+    (many sessions, one GPU); a Kyuubi JDBC-engine dialect over Arrow Flight SQL, making
+    `XolveFlightSqlServer` (§5s) a Kyuubi engine for light queries without Spark; jitLLM for the
+    Data Agent engine's model; and the demo on a cluster.
