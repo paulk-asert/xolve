@@ -81,7 +81,8 @@ earlier batches, and NaN and -0.0 ordering in DataFusion pushdown.
 - **Beam:** `XolveRead` and a Beam SQL table provider. The same pipeline runs on the Direct,
   Flink and Spark runners.
 - **Flink:** a planner rule hands supported steps of a query to Xolve.
-- **Spark:** an optimizer rule that also takes over broadcast hash joins, and a backend for Gluten.
+- **Spark:** an optimizer rule that takes over broadcast hash joins and Spark's partial aggregate
+  (to Spark's bits, up to 2.1× faster on a GROUP BY), and a backend for Gluten.
 - **Wayang:** a Xolve platform that Wayang's cost-based optimizer can pick, including for
   `wayang-spatial`'s `SpatialFilterOperator`.
 - **Sedona:** `ST_Contains`, `ST_Intersects`, `ST_DWithin` and the other OGC predicates over points
@@ -117,10 +118,12 @@ Say this up front; ASF reviewers will find it anyway.
   than Spark alone (376 ms vs 257 ms) because rows cross back and forth.
 - **The GPU wins only on arithmetic-heavy work, and depend on batch size.** On a query with heavy
   math, DataFusion over Xolve is about 2× faster than DataFusion alone, but only with 1M-row batches.
-- **Precision:** the GPU computes in float, so sums differ from double results around the 1e-6
-  relative level.
-- **One machine:** all numbers come from one Apple laptop (Metal). We haven't measured CUDA or a
-  cluster.
+- **Precision:** on Metal the GPU computes in float, so sums differ from double results around the
+  1e-6 relative level. With fp64 (Intel, NVIDIA), doubles run on the device, but SIN, EXP and the
+  like differ in their last bits, so such queries stay on the CPU unless drift is allowed (a
+  model's expressions are, by default).
+- **One machine:** the timings come from one Apple laptop (Metal). Correctness has also been
+  checked on an Intel GPU (OpenCL, fp64). We haven't measured CUDA or a cluster.
 
 Across every integration, the same rule holds: **performance is decided by how many rows cross
 between engines.** Xolve pays off when it runs a whole fused stage and hands back results,
