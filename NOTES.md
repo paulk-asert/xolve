@@ -230,6 +230,11 @@ roadmap item 11 has what Xolve would need.
   from `getValueAs(Integer)`, and its own engine keeps DATE values as `Integer`s inside, so a table
   Calcite scans hands it the count, not a date.
 
+* *[§5zn](DESIGN.md#5zn-built-xolve-as-an-mcp-server-for-agents-xolve-mcp): an `Error` in an MCP tool handler.* The MCP Java SDK
+  sends nothing back when a sync tool handler throws an `Error` (an `UnsupportedClassVersionError` from
+  launching on a newer JDK than TornadoVM's preview-feature jar allows), so the client just waits for its
+  timeout. Catch `Throwable` in handlers, and pin the launcher's JDK.
+
 ## Upstream asks
 
 Changes in other projects that would make Xolve's integrations simpler or faster.

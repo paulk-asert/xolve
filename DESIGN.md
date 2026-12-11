@@ -2995,6 +2995,61 @@ The answers agree with Beam's own (within 2e-6). Xolve SQL directly is slower th
 here: its GROUP BY on a string key hashes every row on one thread, while `XolveRead` runs a
 partial aggregate per file in parallel.
 
+## 5zn. Built: Xolve as an MCP server for agents (`xolve-mcp`)
+
+**Why.** An agent that asks for numbers needs them right, not plausible. Xolve already answers
+exactly as the SQL is typed, or refuses with the reason. A Model Context Protocol server makes
+that available to any MCP client (Claude Code, Claude Desktop, IDE assistants, agent frameworks).
+It is the third of Xolve's roles in the AI stack ([PITCH](PITCH.md#xolve-in-the-ai-stack)).
+
+**What it offers.** `XolveMcpServer` uses the MCP Java SDK 2.2.1 over stdio, as clients launch
+servers. It has three read-only tools, annotated read-only, idempotent and closed-world:
+* `list_tables`: each table's columns with SQL types and nullability, its row count and its files;
+* `explain`: Calcite's plan and the plan Xolve runs;
+* `query`: SQL in, rows out. A `limit` (default 100, capped by the server's `maxRows`) bounds what
+  reaches the agent's context, and the server says when rows were held back ("aggregate in SQL").
+  The result also carries the column names, the row count, the time, the backend and Xolve's plan.
+
+**Refusals and errors.**
+* **The agent can read why.** A query Xolve can't run exactly is a tool error that starts
+  "Xolve can't run this:" and gives the reason, for example `UPPER (OTHER_FUNCTION) has no Xolve
+  kernel equivalent`. Parse and validation errors are tool errors too, with Calcite's message.
+* **Instructions.** The server's instructions tell the agent to rephrase within what Xolve
+  accepts, or say so, and never to present a refused query's numbers.
+* **Values JSON can carry.** Results are structured content as well as a text table. Dates are ISO
+  strings, and NaN and infinities are strings.
+
+**Running it.**
+* **The launcher.** `./gradlew :xolve-mcp:installDist` builds `xolve-mcp/build/install/xolve-mcp/bin/xolve-mcp`,
+  which takes `name=path` tables plus `backend=` and `maxRows=`.
+* **The JDK.** The launcher runs on the Java 21 toolchain (`XOLVE_JAVA_HOME` overrides it), because
+  TornadoVM's API jar is built with Java 21's preview features. On a newer default JDK the first
+  query failed with an `UnsupportedClassVersionError`. That is an `Error`, not an `Exception`, so it
+  escaped the tool handler and the SDK sent no reply at all, and the client waited until it timed
+  out. Handlers now catch `Throwable`, so any failure reaches the agent as a tool error.
+* **stdout.** stdout is the protocol's, so the server sends everything else to stderr: it
+  redirects `System.out`, and `slf4j-nop` silences the logs.
+
+**Tested.** `XolveMcpServerTest` launches the server as an MCP client does, through the SDK's
+stdio client, and checks:
+* the tools and their annotations;
+* the table listing, including a DATE column;
+* that a string-filtered GROUP BY gives the rows Xolve gives directly, with dates as ISO strings;
+* the limits and the note that rows were held back;
+* that refusals, unknown columns and integer arithmetic are tool errors with the reason, and that
+  the server keeps serving after them.
+
+**What an agent sees** (`./gradlew :xolve-mcp:mcpDemo`, over the 4M-row sales files):
+* the table listing;
+* a GROUP BY with a string filter, `ORDER BY` and `LIMIT`: 1.1 s as the first query of a fresh
+  JVM, and 273 ms for the next one;
+* the refusal of `UPPER(category) = 'BOOKS'` with its reason.
+
+**Next.**
+* the Streamable HTTP transport, bound to localhost, for agents that don't launch processes;
+* Apache Ossie metrics as tools or resources, once Ossie has a release (roadmap item 24);
+* LLM functions in SQL (roadmap item 22), so an agent can ask for a judgment as part of a query.
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -3034,7 +3089,7 @@ partial aggregate per file in parallel.
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zm; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zn; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -3151,9 +3206,13 @@ builds on.
     0.3.0.dev0) and the format is still moving, so: a first integration against the spec and its
     converters, and a conversation with the podling. Xolve SQL would also need aggregate filters
     (`COUNT(*) FILTER (WHERE ...)`), which Ossie's own example uses.
-25. **Agents calling Xolve:** Apache Burr (incubating) for AI agents and LLM apps in Python, and
-    Embabel and Spring AI Agent (typed graph agents, both built on Spring AI) on the JVM, with Xolve
-    queries and jitLLM steps as their actions, tools and graph nodes.
+25. **Agents calling Xolve:** any MCP client can call Xolve's tables, plans and SQL now (§5zn).
+    Next: the MCP server's Streamable HTTP transport; Apache Burr (incubating) for AI agents and LLM
+    apps in Python, and Embabel and Spring AI Agent (typed graph agents, both built on Spring AI) on
+    the JVM, with Xolve queries and jitLLM steps as their actions, tools and graph nodes; and an
+    end-to-end agent loop beside Doris: embeddings computed by Xolve on the GPU and loaded into
+    Doris's vector index, retrieval from Doris, exact analytics through Xolve's MCP tools, and the
+    agent's traces logged back to Doris.
 
 **Orchestration and platform**
 26. **A Groovy dataflow DAG** in process (the Hamilton question, §6).

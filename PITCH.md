@@ -56,25 +56,62 @@ CUDA C++.
 to end. A shared layer means a Parquet decoding improvement or a new GPU backend reaches every
 project at once.
 
-**Analytics and AI in one step.** A trained fraud-scoring network compiles into the same fused
-kernel as the filter, the features and the GROUP BY, and the same model runs under the Groovy DSL,
-Xolve SQL, Spark and DataFusion, each checked against that engine alone. For 4M transactions on
-one laptop GPU: 85 ms, against 301 ms for Python doing it with numpy and 1.7 s for calling the
-model per row in the JVM. Flink SQL with the model's step in Xolve: 2.4× faster than Flink alone.
-Beam with `XolveRead`: 17–120× faster than Beam SQL alone, depending on the runner. And because the analytics sit next to the model, the same query shows
-where the model is wrong: in one region it expects 11,600 frauds and the labels show 16,800.
-
-Retrieval works the same way. Vector search filters and scores every row in the fused kernel,
-and a language model judges only the best few, in-process through jitLLM: Mistral 7B on the laptop
-GPU takes 4.8 s for the demo query. The same models classify rows into a fixed list of labels,
-with a probability per label, and an answer outside the list is left empty rather than guessed. It sits behind Spring AI's `VectorStore` and LangChain4j's
-`EmbeddingStore`, giving the same results as their in-memory reference stores.
-
-**Correctness is designed in, not assumed.** When Xolve can't run something exactly (strings,
-some null semantics, a type it doesn't support), it refuses and the host engine runs it instead.
+**Correctness is designed in, not assumed.** When Xolve can't run something exactly (a function of
+a string, some null semantics, a type it doesn't support), it refuses and the host engine runs it instead.
 It doesn't return an approximate answer. Every integration is tested against the host engine
 running alone. That testing caught real bugs: buffer reuse breaking consumers that hold on to
 earlier batches, and NaN and -0.0 ordering in DataFusion pushdown.
+
+## Xolve in the AI stack
+
+Databases such as Apache Doris now present themselves as the data layer for AI applications:
+fresh data, hybrid search, LLM functions in SQL and MCP servers for agents. Xolve doesn't
+compete with that. It isn't a database: it stores nothing and serves nothing. It is the
+compute brick inside such stacks, the place where models meet data, inside the engines a team
+already runs. It has three roles there.
+
+**1. Inference inside analytics.** Models run in the query, next to the data, after the cheap
+filters, on the CPU or the GPU. They aren't called per row over the network.
+- **A model in the kernel.** A trained fraud-scoring network compiles into the same fused kernel
+  as the filter, the features and the GROUP BY. The same model runs under the Groovy DSL, Xolve
+  SQL, Spark and DataFusion, each checked against that engine alone. For 4M transactions on one
+  laptop GPU it takes 85 ms, against 301 ms for Python with numpy and 1.7 s for calling the model
+  per row in the JVM. Flink SQL with the model's step in Xolve is 2.4× faster than Flink alone,
+  and Beam with `XolveRead` is 17–120× faster than Beam SQL alone, depending on the runner.
+- **Analytics beside the model** show where it's wrong: in one region it expects 11,600 frauds,
+  and the labels show 16,800.
+- **Retrieval and judgment.** Vector search filters and scores every row in the fused kernel, and
+  a language model judges only the best few, in-process through jitLLM: Mistral 7B on the laptop
+  GPU takes 4.8 s for the demo query.
+- **Classification.** The same models classify rows into a fixed list of labels, with a
+  probability for each, and an answer outside the list is left empty rather than guessed.
+- **Through the frameworks.** It sits behind Spring AI's `VectorStore` and LangChain4j's
+  `EmbeddingStore`, giving the same results as their in-memory reference stores.
+
+**2. Feeding the systems that serve AI.**
+- **Built:**
+  - Xolve scores in bulk and hands the results to Apache Pinot for user- and agent-facing serving;
+  - it reads fresh data from Kafka (through Iceberg) and from Fluss's log tables;
+  - it sits beside Doris behind one Kyuubi server.
+- **Next:** embeddings computed in bulk on the GPU and loaded into a vector index such as Doris's.
+  The serving system does what it's good at (indexes, concurrency, hybrid search), and Xolve does
+  the heavy model and feature work over the lake.
+
+**3. A tool agents can trust.** An agent asking for numbers needs them right, not plausible.
+- **Exact or refused.** Xolve answers exactly as the host engine would, or refuses with the
+  reason, which an agent can read and act on. It never approximates silently.
+- **An MCP server.** Xolve's MCP server gives agents that discipline as tools: list the tables,
+  explain a query, run SQL. An agent gets the plan and the refusal reason as readily as the rows.
+  Claude Code or any other MCP client launches it with one command.
+- **Governed metrics** come next, through Apache Ossie (incubating), the semantic layer: an agent
+  asks for "fraud exposure by region" in governed terms, and Xolve answers it as one fused query.
+
+**What Xolve leaves to others:**
+- **Storage and serving:** full-text search, BM25, approximate nearest-neighbour indexes and
+  high-concurrency point queries belong to Doris, Pinot and the vector stores.
+- **Orchestration:** agent frameworks such as Burr, Embabel and Spring AI Agent run the loop.
+
+Xolve is the engine they call for the work in the middle.
 
 ## What it means for each project (all built and tested in the prototype)
 
@@ -142,8 +179,9 @@ and it pays least when it only scans.
    under, and we'll measure it with you.
 2. **Help define the operator contract:** Arrow in and out, refuse rather than approximate, and a
    cost model the host can query. The integration code should end up in your project, not ours.
-3. **Bring contributors** for faster parallel scans, joins beyond broadcast hash joins, strings in
-   kernels and CUDA backends.
+3. **Bring contributors** for faster parallel scans, joins beyond broadcast hash joins, string functions
+   in kernels and CUDA backends; and AI teams, to try Xolve as the compute brick beside their
+   serving systems and agents.
 
 *Velox showed that engines shouldn't each rebuild execution; Xolve offers that for the ASF's JVM
 projects, in the language you already ship, under ASF governance.*

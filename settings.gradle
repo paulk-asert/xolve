@@ -66,6 +66,9 @@ include 'xolve-iceberg'
 // Kafka, through Iceberg: Avro records, Iceberg's Kafka Connect sink, Xolve over the table
 include 'xolve-kafka'
 
+// Xolve as an MCP server: tables, plans and SQL as tools for AI agents
+include 'xolve-mcp'
+
 // Apache Paimon tables read by Xolve
 include 'xolve-paimon'
 

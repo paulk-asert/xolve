@@ -658,6 +658,42 @@ df = x.query("SELECT region, SUM(price * qty) AS revenue FROM sales GROUP BY reg
 Apache Hamilton dataflow runs its SQL-shaped nodes in Xolve and the rest in pandas.
 [§5j](DESIGN.md#5j-built-python-through-arrow-flight-xolve-flight)
 
+### An MCP server, for agents
+
+```
+./gradlew :xolve-mcp:installDist
+claude mcp add xolve -- $PWD/xolve-mcp/build/install/xolve-mcp/bin/xolve-mcp sales=$PWD/build/sales
+```
+
+Any MCP client (Claude Code, Claude Desktop, an agent framework) can launch Xolve this way and
+use three read-only tools: `list_tables`, `explain` and `query`. The answers are exact, or a
+refusal that says why, which the agent can read and act on. `./gradlew :xolve-mcp:mcpDemo` shows
+what an agent sees:
+
+```
+> list_tables
+  sales (4,000,000 rows, 4 file(s)): id INTEGER NOT NULL, region INTEGER NOT NULL, price REAL NOT NULL, qty REAL, tax REAL NOT NULL, category VARCHAR NOT NULL, review VARCHAR
+
+> query [sql:SELECT region, COUNT(*) AS orders, SUM(price * qty) AS revenue FROM sales WHERE category IN ('books', 'toys') AND review IS NULL AND price > 20 GROUP BY region ORDER BY revenue DESC LIMIT 3]
+  region | orders |        revenue
+  -------+--------+---------------
+       5 | 129531 | 135,253,237.97
+       4 | 129153 | 135,011,841.15
+       3 | 129149 | 134,922,606.22
+  1092.6 ms on cpu
+
+> query [sql:SELECT category, COUNT(*) AS n FROM sales WHERE UPPER(category) = 'BOOKS' GROUP BY category]   (a tool error)
+  Xolve can't run this: UPPER (OTHER_FUNCTION) has no Xolve kernel equivalent
+```
+
+* **Bounded results.** Rows are capped (`limit`, at most the server's `maxRows`), and the
+  server says when it held rows back.
+* **Structured content.** Results come as structured content too: columns, rows, row count, time,
+  backend and Xolve's plan.
+* **Timing.** The first query of a fresh JVM is the slow one (1.1 s here; the next took 273 ms).
+
+[§5zn](DESIGN.md#5zn-built-xolve-as-an-mcp-server-for-agents-xolve-mcp)
+
 ### Arrow Flight SQL and Apache Superset
 
 ```python

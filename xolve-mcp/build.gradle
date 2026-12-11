@@ -1,0 +1,71 @@
+plugins {
+    id 'groovy'
+}
+
+// Xolve as a Model Context Protocol server: tables, plans and SQL as tools for AI agents, with
+// Xolve's refusals (and their reasons) as tool errors an agent can read (DESIGN.md section 5zn)
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+dependencies {
+    implementation rootProject
+    implementation project(':xolve-sql')
+    compileOnly("org.apache.hadoop:hadoop-common:$hadoopVersion") { transitive = false }
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    implementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    implementation 'io.modelcontextprotocol.sdk:mcp:2.2.1'
+    runtimeOnly 'org.slf4j:slf4j-nop:2.0.17'     // stdout is the protocol's: nothing else may write there
+
+    testImplementation "org.apache.parquet:parquet-hadoop:$parquetVersion"   // the test's DATE table
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED', '--enable-preview']
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+    // the test launches the server over stdio, as an MCP client does
+    doFirst { systemProperty 'xolve.mcp.cp', sourceSets.main.runtimeClasspath.asPath }
+}
+
+// the server as a command an MCP client launches: build/install/xolve-mcp/bin/xolve-mcp sales=/data/sales ...
+apply plugin: 'application'
+application {
+    mainClass = 'org.apache.xolve.mcp.XolveMcpServer'
+    applicationName = 'xolve-mcp'
+    applicationDefaultJvmArgs = jvmFlags
+}
+
+// Xolve's jars (TornadoVM's API) are built with Java 21's preview features, so the launcher runs on the
+// Java 21 toolchain whatever JAVA_HOME says (XOLVE_JAVA_HOME overrides it)
+tasks.named('startScripts') {
+    def java21Home = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }.map { it.metadata.installationPath.asFile.path }
+    inputs.property('java21Home', java21Home)
+    doLast {
+        def script = new File(outputDir, applicationName)
+        script.text = script.text.replaceFirst('(?m)^#!/bin/sh\\n', '#!/bin/sh\nJAVA_HOME="\\${XOLVE_JAVA_HOME:-' + java21Home.get() + '}"\n')
+    }
+}
+
+tasks.register('printClasspath') {
+    description = 'Prints the runtime class path (for an MCP client\'s launch command)'
+    doLast { println sourceSets.main.runtimeClasspath.asPath }
+}
+
+// what an agent sees (EXAMPLES.md): the installed server over stdio, over build/sales
+tasks.register('mcpDemo', JavaExec) {
+    group = 'application'
+    description = 'Launches the Xolve MCP server over stdio and calls its tools as an agent would'
+    dependsOn 'installDist'
+    mainClass = 'org.apache.xolve.mcp.McpDemo'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    doFirst {
+        def sales = rootProject.layout.buildDirectory.dir('sales').get().asFile
+        args = [layout.buildDirectory.file('install/xolve-mcp/bin/xolve-mcp').get().asFile.path, "sales=${sales}".toString(), 'backend=cpu']
+    }
+}
