@@ -200,7 +200,7 @@ class ParquetScan implements Scan, FilterableScan {
     /** the .parquet files of a directory, or the file itself */
     static List<Path> list(Path path) {
         java.nio.file.Files.isDirectory(path)
-                ? java.nio.file.Files.list(path).withCloseable { s -> s.filter { it.toString().endsWith('.parquet') }.sorted().toList() }
+                ? org.apache.xolve.io.XolvePaths.dataFiles(path, '.parquet')
                 : [path]
     }
 

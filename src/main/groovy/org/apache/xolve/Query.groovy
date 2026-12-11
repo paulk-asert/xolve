@@ -79,7 +79,7 @@ class Query {
     static Query files(org.apache.xolve.io.ScanFormat format, Object... paths) {
         List<Path> files = paths.collectMany { Object p ->
             def path = p instanceof Path ? (Path) p : org.apache.xolve.io.XolvePaths.of(p.toString())
-            Files.isDirectory(path) ? Files.list(path).withCloseable { s -> s.filter { it.toString().endsWith(format.extension) }.sorted().toList() } : [path]
+            Files.isDirectory(path) ? org.apache.xolve.io.XolvePaths.dataFiles(path, format.extension) : [path]
         } as List<Path>
         if (!files) throw new IllegalArgumentException("No ${format.name} files in ${paths.toList()}")
         def q = new Query(files)

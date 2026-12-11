@@ -254,6 +254,14 @@ roadmap item 11 has what Xolve would need.
   nondeterministic. A local Ollama on one GPU gains little from parallel calls (28.9 s to 24.0 s for
   four batches): `parallel` pays off against remote services. It is opt-in (default 1), because a
   `ChatModel` of the user's own may not be thread-safe.
+* *[§5zs](DESIGN.md#5zs-spike-a-xolve-query-as-an-apache-hop-transform-xolve-hop): Apache Hop.* Its jars
+  declare their libraries `provided` (`hop-engine` brings no `hop-core`); plugins are found through
+  a Jandex index in the jar, which a Gradle build has to write; `BaseTransform`'s `log` field isn't
+  reachable from Groovy.
+* *§5zs: macOS on exFAT and network volumes* writes AppleDouble files (`._part-00000.parquet`)
+  beside every file. A table directory's listing must skip names starting with `.` or `_`.
+* *Flaky:* `XolveFlussTest` once failed in CI with `NotLeaderOrFollowerException`, from Fluss's
+  embedded cluster still electing leaders; the re-run passed.
 
 ## Upstream asks
 

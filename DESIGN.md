@@ -3354,6 +3354,75 @@ What the run shows:
 * the value-producing functions (extraction into typed columns, then summaries), as roadmap item 22
   orders them.
 
+## 5zs. Spike: a Xolve query as an Apache Hop transform (`xolve-hop`)
+
+Apache Hop (2.20.0, an ASF top-level project) designs pipelines and workflows visually and runs
+them on its own local engine, or on Spark, Flink and Dataflow through Beam. Its local engine passes
+rows (`Object[]`) from transform to transform, one at a time, as Beam's direct runner and Flink's
+row operators do. A chain of Parquet input, filter rows and group by is exactly the shape Xolve
+fuses. The spike asks whether Xolve fits as a Hop plugin, and what it gains.
+
+**What's built:**
+* **`XolveQuery`,** a transform plugin (`@Transform(id = 'XolveQuery')`, under Input). It is a
+  source: SQL over named tables (Parquet or ORC paths), planned by Calcite and run by Xolve through
+  `XolveSql`. Its rows go out in Hop's types: INTEGER as Long, REAL and DOUBLE as Double, DECIMAL
+  as BigDecimal, DATE as Date. Its metadata (`sql`, `backend`, `tables`) is `@HopMetadataProperty`
+  fields, so Hop saves and loads it in `.hpl` XML with no code of ours.
+* **Hop variables** (`${...}`) work in the SQL and in the table paths.
+* **Refusals:** a query Xolve can't run fails the transform with Xolve's reason in the pipeline log.
+* **Discovery:** Hop finds plugins through each jar's Jandex index (`META-INF/jandex.idx`). The build
+  writes one for `xolve-hop`'s classes, so `HopEnvironment.init()` registers the transform as it
+  does Hop's own, with no registration code.
+
+**Tested** (`XolveHopTest`, Hop's local engine in process):
+* **The same GROUP BY built twice:** from Hop's own transforms (a data grid of file names, Parquet
+  input, filter rows, memory group by) and as one `XolveQuery`. They give the same groups, counts
+  and maxima. The sums of float prices agree within 10⁻⁶ relative, since they are added in
+  different orders and precisions.
+* **Rows feeding Hop:** Xolve's rows feed Hop's own transforms (a filter after the GROUP BY).
+* **XML:** the pipeline saves as `.hpl`, loads, and runs.
+* **Variables** in the SQL and paths.
+* **The refusal** of `UPPER(category)`, with the reason.
+
+**Measured** (`gradle :xolve-hop:hopDemo`; 4M rows in 4 files, CPU backend, Apple M4 Pro, 5 runs):
+
+| pipeline | first run | best | median |
+|---|---|---|---|
+| Hop's transforms: Parquet input → filter rows → memory group by | 1,580 ms | 1,285 ms | 1,329 ms |
+| one `XolveQuery` transform | 1,604 ms | 85 ms | 94 ms |
+
+What the numbers mean:
+* **About 15× faster, warm.** Hop's engine is quick for a row engine, at about 3M rows a second
+  through three transforms. Xolve's fused scan and GROUP BY skip the per-row work entirely.
+* **The first run costs the same both ways.** Xolve's first run pays for starting Calcite and for
+  the JIT. A Hop server running pipeline after pipeline in one JVM gets the warm numbers.
+
+**What the spike found:**
+* **Hop's libraries are `provided`.** Hop's jars declare them that way, because its distribution
+  brings them, so a build outside Hop names `hop-core` itself. Versions line up: Hop 2.20 uses
+  Parquet 1.18, Hadoop 3.5, Arrow 20 and Calcite 1.41, as Xolve does.
+* **A Groovy plugin works,** with one catch: `BaseTransform`'s `log` field isn't reachable from a
+  Groovy subclass (`isDetailed()` and `logDetailed()` are). `@CompileStatic` catches that at
+  compile time.
+* **The JVM flags go into Hop's launcher.** Xolve's `--enable-preview` and opens (for Arrow and
+  TornadoVM) go in `HOP_OPTIONS`, for `hop-run` and Hop GUI alike.
+* **Hidden files in table directories.** The demo's data on an exFAT volume turned up macOS
+  AppleDouble files (`._part-00000.parquet`), which Xolve read as Parquet and failed on. Xolve now
+  skips names starting with `.` or `_` in a table's directory (`XolvePaths.dataFiles`), as Hadoop
+  and Spark do (`DataFilesTest`).
+
+**Not done:**
+* **A dialog for Hop GUI** (SWT): without one, the transform can't be edited in the GUI. The
+  metadata is already the GUI's model.
+* **The transform as a step in the middle of a pipeline,** taking Hop's rows in (from a
+  Kafka or database input, say). It would need rows into Arrow batches, as `XolveFlinkSql` does for
+  Flink.
+* **The Beam run configurations:** Hop translates each transform for Beam through a handler, and
+  `XolveQuery` has none. One could reuse `xolve-beam`'s `XolveRead`.
+* **A packaged plugin** (a zip of `xolve-hop` and Xolve's jars for `plugins/transforms/`), tried in
+  Hop GUI and `hop-run`.
+* **The GPU backend,** through Hop: its launcher would need TornadoVM's runtime and flags.
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -3393,7 +3462,7 @@ What the run shows:
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zr; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zs; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -3529,7 +3598,12 @@ builds on.
 
 **Orchestration and platform**
 26. **A Groovy dataflow DAG** in process (the Hamilton question, §6).
-27. **DolphinScheduler:** a native Xolve task type (§5r).
+27. **DolphinScheduler and Apache Hop.**
+    * DolphinScheduler: a native Xolve task type (§5r).
+    * Hop (§5zs, a spike: an `XolveQuery` source transform on Hop's local engine, about 15× Hop's
+      own transforms warm). Next: a GUI dialog and a packaged plugin, tried in Hop GUI and `hop-run`;
+      Hop's rows into the transform (mid-pipeline, not only a source); a Beam handler so Hop's Beam
+      run configurations use `XolveRead`.
 28. **Arrow Flight:** authentication and TLS, and `DoPut` (§5j).
 29. **TornadoVM on JDK 22+** (`-jdk22plus`, FFM final) for the main build, dropping
     `--enable-preview` (the notebooks already use it, §5t).

@@ -98,3 +98,6 @@ include 'xolve-langchain4j'
 
 // Xolve expressions as Groovy closures (a global AST transform keeps their source)
 include 'xolve-groovy'
+
+// Apache Hop: a Xolve query as a transform of a Hop pipeline (a spike)
+include 'xolve-hop'

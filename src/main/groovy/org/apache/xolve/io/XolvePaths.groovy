@@ -45,4 +45,19 @@ class XolvePaths {
     }
 
     static boolean isLocal(Path p) { p.fileSystem.is(FileSystems.default) }
+
+    /**
+     * Whether a file in a table's directory holds its data: it ends with the format's extension, and
+     * its name doesn't start with '.' or '_', which Hadoop, Spark and Hive skip too (a macOS
+     * AppleDouble file, ._part-0.parquet, on an exFAT or network volume; _SUCCESS; .crc files)
+     */
+    static boolean isDataFile(Path p, String extension) {
+        String name = p.fileName?.toString() ?: ''
+        name.endsWith(extension) && !name.startsWith('.') && !name.startsWith('_')
+    }
+
+    /** a table directory's data files, sorted (see {@link #isDataFile}) */
+    static List<Path> dataFiles(Path dir, String extension) {
+        java.nio.file.Files.list(dir).withCloseable { s -> s.filter { Path f -> isDataFile(f, extension) }.sorted().toList() }
+    }
 }

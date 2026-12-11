@@ -176,6 +176,7 @@ are in its header comment).
 | `xolve-kafka/` | Apache Kafka, through Iceberg: Avro records in a topic, Apache Iceberg's Kafka Connect sink writing a table, Xolve querying it, see DESIGN.md §5zl |
 | `xolve-ginq/` | GINQ's SQL backend (GEP-26, a Groovy 7 preview) over Xolve's Flight SQL service and Apache Doris; only built when the Groovy 7 snapshot is in `~/.m2`, see DESIGN.md §5zk |
 | `xolve-airflow/` | the demo query as an Airflow 3.4 Dag (Java SDK, declared in Groovy), see its README |
+| `xolve-hop/` | Apache Hop (a spike): a Xolve query as a transform of a Hop pipeline, against Hop's own transforms, see DESIGN.md §5zs |
 | `xolve-spark/` | Xolve under Spark SQL: a `ColumnarRule` extension (Scala glue, Groovy translator and runtime) with partial aggregates inside Xolve's node, the same behind Apache Kyuubi and with Apache Celeborn's shuffle, see DESIGN.md §5e, §5zg, §5zh, §5zj |
 | `xolve-jitnn/` | jitNN models inside queries: zero-copy tensors over Arrow columns, k-means demo (needs jitNN installed locally and JDK 25, see DESIGN.md §5c) |
 
@@ -296,6 +297,7 @@ Orchestration: Apache DolphinScheduler (Apache Airflow: see xolve-airflow/README
 
 ```
 ./gradlew :xolve-dolphinscheduler:dolphinDemo   # the fraud workflow in DolphinScheduler (a standalone server in Docker, see DESIGN.md §5r)
+./gradlew :xolve-hop:hopDemo -Pargs="rows=1000000 files=4"   # a GROUP BY on Hop's local engine: Hop's transforms against an XolveQuery transform (§5zs)
 ```
 
 jitNN models inside a query (once jitNN is in `~/.m2`, see DESIGN.md §5c):

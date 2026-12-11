@@ -1,0 +1,71 @@
+buildscript {
+    repositories { mavenCentral() }
+    // Hop finds its plugins through a Jandex index of each jar (META-INF/jandex.idx)
+    dependencies { classpath 'io.smallrye:jandex:3.6.0' }
+}
+
+plugins {
+    id 'groovy'
+}
+
+// Apache Hop (a spike): a Xolve query as a transform in a Hop pipeline, on Hop's local engine,
+// against the same work done by Hop's own transforms (Parquet input, filter rows, group by)
+def hopVersion = '2.20.0'
+
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+dependencies {
+    implementation rootProject
+    implementation project(':xolve-sql')
+    compileOnly("org.apache.hadoop:hadoop-common:$hadoopVersion") { transitive = false }
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    implementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    // Hop declares its libraries "provided" (its distribution brings them): named here
+    implementation "org.apache.hop:hop-engine:$hopVersion"
+    implementation "org.apache.hop:hop-core:$hopVersion"
+
+    // Hop's own transforms, for the comparison
+    testImplementation "org.apache.hop:hop-transform-filterrows:$hopVersion"
+    testImplementation "org.apache.hop:hop-transform-memgroupby:$hopVersion"
+    testImplementation "org.apache.hop:hop-tech-parquet:$hopVersion"
+    testImplementation "org.apache.hop:hop-transform-datagrid:$hopVersion"
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED', '--enable-preview']
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+}
+
+// the annotation index Hop reads to find @Transform classes, as Hop's own build makes for its plugins
+def indexClasses = tasks.register('jandexIndex') {
+    def classes = sourceSets.main.output.classesDirs
+    def index = layout.buildDirectory.file('jandex/META-INF/jandex.idx')
+    inputs.files(classes)
+    outputs.file(index)
+    doLast {
+        def indexer = new org.jboss.jandex.Indexer()
+        classes.each { File dir -> if (dir.exists()) fileTree(dir).matching { include '**/*.class' }.each { File f -> f.withInputStream { indexer.index(it) } } }
+        def out = index.get().asFile
+        out.parentFile.mkdirs()
+        out.withOutputStream { new org.jboss.jandex.IndexWriter(it).write(indexer.complete()) }
+    }
+}
+sourceSets.main.output.dir(layout.buildDirectory.dir('jandex'), builtBy: indexClasses)
+
+// the same GROUP BY from Hop's own transforms and as one XolveQuery transform, timed
+tasks.register('hopDemo', JavaExec) {
+    group = 'application'
+    description = "Times a GROUP BY on Hop's local engine: Hop's own transforms against an XolveQuery transform"
+    mainClass = 'org.apache.xolve.hop.HopDemo'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags + ['-Xmx4g']
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}

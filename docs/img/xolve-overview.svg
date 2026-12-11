@@ -20,6 +20,8 @@
 <text x="543.6" y="174.0" text-anchor="middle" font-size="13.5" font-weight="700" fill="#075985">APACHE AIRFLOW (Java SDK): schedules whole jobs</text>
 <rect x="761.2" y="154" width="339.0" height="30" rx="6" fill="#ffffff" stroke="#0284c7" stroke-width="1.4"/>
 <text x="930.7" y="174.0" text-anchor="middle" font-size="13.5" font-weight="700" fill="#075985">APACHE DOLPHINSCHEDULER: Shell tasks</text>
+<rect x="1114.2" y="154" width="362.2" height="30" rx="6" fill="#ffffff" stroke="#0284c7" stroke-width="1.4"/>
+<text x="1295.3" y="174.0" text-anchor="middle" font-size="13.5" font-weight="700" fill="#075985">APACHE HOP: a Xolve query transform (spike)</text>
 <text x="137.0" y="260" text-anchor="middle" font-size="17" font-weight="700" fill="#1f2937">Apache Spark</text>
 <polygon points="40,364 56,354.4 234,354.4 218,364" fill="#fb923c"/>
 <polygon points="218,364 234,354.4 234,406.4 218,416" fill="#b84509"/>

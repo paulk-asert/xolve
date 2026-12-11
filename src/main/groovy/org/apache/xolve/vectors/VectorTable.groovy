@@ -225,7 +225,7 @@ class VectorTable {
         q.join([on: (Object) [row: 'd0'], type: (Object) 'anti'] as Map<String, Object>, table)
     }
 
-    private boolean parts() { Files.list(directory).withCloseable { s -> s.anyMatch { it.fileName.toString().endsWith('.parquet') } } }
+    private boolean parts() { !org.apache.xolve.io.XolvePaths.dataFiles(directory, '.parquet').isEmpty() }
 
     // ---- what filter translations build with
 
