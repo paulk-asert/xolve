@@ -2936,8 +2936,24 @@ the host and its answer handed to the kernel as a number:
 * **The other front ends** reach Xolve through this SQL path, so they gain it unchanged: Flight
   SQL, Superset, GINQ's SQL backend, Beam and Wayang, and the Kyuubi JDBC engine. GINQ's
   `category == 'garden'` (§5zk), refused before, now runs in 121 ms and gives Doris's counts.
-* **Not yet Spark.** `SparkTranslator` builds its own kernel inputs from Spark's columns, so it
-  needs its own host step for strings. It's a contained follow-up (roadmap item 5).
+* **Spark** has its own path, because `SparkTranslator` builds its own kernel inputs:
+  * **Translation:** string columns against literals (comparisons, `IN` and `InSet`, `LIKE` with
+    its escape character, `startswith`, `endswith`, `contains`, `IS [NOT] NULL`) become host
+    predicates, each an INT input of the kernel.
+  * **Filling the inputs:** the executor fills them each batch with `HostStringTest`, the helper
+    `StringPredicateOperator` also uses. Over Spark's scan, it reads Spark's vectors row by row;
+    as the scan, Xolve's scan gives the columns' codes.
+  * **Explained:** the decision names the predicates as Spark wrote them, `(cat == 'books')`.
+  * **Tested:** `SparkIntegrationTest` (eight string filters: non-ASCII values, `%` in a value,
+    NULLs, an 11-value IN that Spark makes an InSet, CASE) and `SparkPartialAggTest` (string
+    filters before Xolve's partial aggregate) give Spark alone's rows, over Spark's scan and as the
+    scan.
+  * **Measured:** `sparkDemo` on 10M rows, best of 3, with the polynomial on the Metal GPU. A
+    string filter before the polynomial aggregate per category gives identical rows. The times:
+    Spark alone 261 ms, Xolve over Spark's scan 372 ms, Xolve as the scan 176 ms. As the scan, the
+    strings are tested once per distinct value. Over Spark's scan, each row's string is read from
+    Spark's vector, which costs more than Spark saves; dictionary-aware reading of Spark's vectors
+    is a follow-up.
 
 **DATE** is a 32-bit day count since 1970-01-01, the layout of Parquet's DATE and of Arrow's
 `DateDayVector`:
@@ -3031,7 +3047,8 @@ builds on.
    under one pipeline (§5f).
 4. **A Vector API CPU backend** for the generated kernels (jitNN's CPU backend is the model).
 5. **Types:** string predicates and DATE columns are built (§5zm). Next:
-   * string predicates in Spark's translator, which builds its own kernel inputs;
+   * over Spark's own scan, reading Spark's dictionary-encoded string vectors by code rather than
+     row by row (§5zm: 372 ms against Spark alone's 261 ms, where Xolve's scan takes 176 ms);
    * string-filtered GROUP BYs fused with the aggregate (§5d), with the codes' answers on the device;
    * functions of strings (`UPPER`, `SUBSTRING`, `LENGTH`) and string-to-string comparisons;
    * date arithmetic and `EXTRACT`, then TIMESTAMP with int64 on the device, which Superset's time

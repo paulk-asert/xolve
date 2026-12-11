@@ -6,8 +6,6 @@ import org.apache.arrow.vector.VarCharVector
 import org.apache.arrow.vector.types.pojo.ArrowType
 import org.apache.arrow.vector.types.pojo.Field
 import org.apache.xolve.expr.StrPred
-import org.apache.xolve.expr.StringMatcher
-import org.apache.xolve.io.StringCodes
 import org.apache.xolve.memory.DeviceBatch
 import org.apache.xolve.memory.DeviceColumn
 
@@ -21,15 +19,13 @@ import org.apache.xolve.memory.DeviceColumn
 @CompileStatic
 class StringPredicateOperator implements Operator {
     private final Operator child
-    private final Map<String, StringMatcher> matchers = new LinkedHashMap<>()
+    private final Map<String, org.apache.xolve.expr.HostStringTest> tests = new LinkedHashMap<>()
     private final BufferAllocator allocator
     private final Map<String, Field> outFields
     private final Stats stats
-    private final Map<String, byte[]> answers = [:]   // output -> by code: 0 unknown, 1 FALSE, 2 TRUE, 3 NULL
     private DeviceBatch out
     private DeviceBatch boundTo
     private final Map<String, DeviceColumn> results = [:]
-    private long byCode, byRow
 
     StringPredicateOperator(Operator child, Map<String, StrPred> predicates, BufferAllocator allocator) {
         this.child = child
@@ -39,7 +35,7 @@ class StringPredicateOperator implements Operator {
             def f = child.outputFields[p.column]
             if (f == null) throw new IllegalArgumentException("Unknown column '${p.column}', have ${child.outputFields.keySet()}")
             if (!(f.type instanceof ArrowType.Utf8)) throw new UnsupportedOperationException("$p: '${p.column}' is ${f.type}, not a string")
-            matchers[output] = new StringMatcher(p)
+            tests[output] = new org.apache.xolve.expr.HostStringTest(p)
             outFields[output] = DeviceColumn.int32(output)
         }
         stats = new Stats("StringPredicates[${predicates.values().join(', ')}]")
@@ -57,55 +53,18 @@ class StringPredicateOperator implements Operator {
         long start = System.nanoTime()
         if (in !== boundTo) bind(in)
         int n = in.rowCount
-        matchers.each { String output, StringMatcher m ->
-            def v = (VarCharVector) in.vector(m.pred.column)
-            def dc = results[output]
-            StringCodes sc = in.stringCodes[m.pred.column]
-            if (sc != null) {
-                byte[] known = answers[output]
-                if (known == null || known.length < sc.size()) {
-                    byte[] grown = new byte[Math.max(sc.size(), 64)]
-                    if (known != null) System.arraycopy(known, 0, grown, 0, known.length)
-                    answers[output] = known = grown
-                }
-                int[] codes = sc.codes
-                for (int r = 0; r < n; r++) {
-                    if (!in.isSelected(r)) { dc.setNull(r); continue }
-                    int code = codes[r]
-                    if (code < 0) { set(dc, r, m.test(null)); continue }
-                    if (code >= known.length) {
-                        byte[] grown = new byte[Math.max(code + 1, known.length * 2)]
-                        System.arraycopy(known, 0, grown, 0, known.length)
-                        answers[output] = known = grown
-                    }
-                    if (known[code] == 0) {
-                        Boolean b = m.test(sc.values[code])
-                        known[code] = (byte) (b == null ? 3 : b ? 2 : 1)
-                    }
-                    byte a = known[code]
-                    if (a == 3) dc.setNull(r) else dc.setInt(r, a == 2 ? 1 : 0)
-                }
-                byCode += n
-            } else {
-                for (int r = 0; r < n; r++) {
-                    if (!in.isSelected(r)) { dc.setNull(r); continue }
-                    set(dc, r, m.test(v.isNull(r) ? null : v.get(r)))
-                }
-                byRow += n
-            }
-            dc.valueCount = n
+        tests.each { String output, org.apache.xolve.expr.HostStringTest t ->
+            String c = t.matcher.pred.column
+            t.fill((VarCharVector) in.vector(c), in.stringCodes[c], in.selection, results[output], n)
         }
         out.rowCount = n
         out.selection = in.selection
         stats.batches++
         stats.rowsOut += in.selectedCount()
-        stats.detail = String.format('%,d rows by code, %,d row by row', byCode, byRow)
+        stats.detail = String.format('%,d rows by code, %,d row by row', tests.values().sum(0L) { it.byCode } as long,
+                tests.values().sum(0L) { it.byRow } as long)
         stats.nanos += System.nanoTime() - start
         out
-    }
-
-    private static void set(DeviceColumn dc, int r, Boolean b) {
-        if (b == null) dc.setNull(r) else dc.setInt(r, b ? 1 : 0)
     }
 
     private void bind(DeviceBatch in) {
@@ -114,7 +73,7 @@ class StringPredicateOperator implements Operator {
         out = new DeviceBatch(capacity)
         in.columnNames.each { String c -> in.device(c) ? out.addDevice(in.device(c), false) : out.addVector(in.vector(c), false) }
         out.stringCodes.putAll(in.stringCodes)
-        matchers.keySet().each { String output -> results[output] = out.addDevice(new DeviceColumn(allocator, outFields[output], capacity)) }
+        tests.keySet().each { String output -> results[output] = out.addDevice(new DeviceColumn(allocator, outFields[output], capacity)) }
         boundTo = in
     }
 

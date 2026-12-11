@@ -73,6 +73,13 @@ class SparkPartialAggTest {
                 'FROM t WHERE id > 100 AND price < 140 GROUP BY cat')
     }
 
+    /** a string filter, tested on the host (by code as the scan), before the partial aggregate */
+    @Test
+    void stringFiltersBeforeThePartialAggregate() {
+        same("SELECT grp, SUM(price * 2) s, COUNT(*) n FROM t WHERE cat LIKE 'kitchen%' AND qty > 3 GROUP BY grp")
+        same("SELECT cat, COUNT(*) n, MAX(price * 2) hi FROM t WHERE cat <> '' OR grp = 2 GROUP BY cat")
+    }
+
     @Test
     void intKeysAndIntegerSums() {
         same('SELECT grp, SUM(id) s, MIN(id) lo, MAX(id) hi, AVG(id) a, SUM(price * 2) p FROM t WHERE price > 0 GROUP BY grp')

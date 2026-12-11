@@ -118,7 +118,7 @@ Say this up front; ASF reviewers will find it anyway.
 
 - **It's a prototype:** single node. Kernels compute on numeric columns (and DATEs, as day counts).
   String predicates are tested on the host, once per distinct string, and combined in the kernel;
-  functions of strings are refused, and Spark's path doesn't take string filters yet. Joins are
+  functions of strings are refused. Joins are
   broadcast hash joins only: a large table joined to a small one.
 - **It doesn't win everywhere on CPU.** DataFusion alone is faster on plain scans (10 ms vs
   22–29 ms, with Xolve's scan split into parallel partitions). Through Gluten, Spark plus Xolve was slower

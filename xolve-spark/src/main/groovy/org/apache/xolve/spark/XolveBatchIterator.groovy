@@ -65,6 +65,9 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
     private ComputeOperator compute
     private Source source
     private Map<Integer, DeviceColumn> deviceCols
+    /** the string predicates' INT inputs (s0, s1...), filled on the host each batch, and their tests */
+    private final Map<String, DeviceColumn> hostCols = [:]
+    private final Map<String, org.apache.xolve.expr.HostStringTest> hostTests = [:]
     private WritableColumnVector[] compacted
     private int compactedCapacity
     private int[] selected
@@ -90,6 +93,8 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
         this.files = files.collect { java.nio.file.Path.of(URI.create(it)) }
         this.scanColumns = columns
         this.scanBatchSize = batchSize
+        // a string predicate's column: the scan codes it, so each distinct string is tested once
+        t.hostPredicates.values().each { org.apache.xolve.expr.StrPred p -> codedColumns << columns[SparkTranslator.Translation.position(p)] }
     }
 
     boolean hasNext() {
@@ -184,6 +189,10 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
             n = batch.numRows()
             if (this.batch == null || this.batch.capacity < n) open(Math.max(n, 4096))
             deviceCols.each { Integer idx, DeviceColumn dc -> stage(batch.column(idx), dc, n) }
+            hostTests.each { String name, org.apache.xolve.expr.HostStringTest test ->
+                def cv = batch.column(SparkTranslator.Translation.position(test.matcher.pred))
+                test.fill({ int r -> cv.isNullAt(r) ? (byte[]) null : cv.getUTF8String(r).getBytes() } as java.util.function.IntFunction<byte[]>, hostCols[name], n)
+            }
             this.batch.rowCount = n
             in = (0..<batch.numCols()).collect { int i -> batch.column(i) } as ColumnVector[]
         } else {
@@ -191,6 +200,10 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
             n = scanned.rowCount
             if (scanned !== boundScan) { bindScan(scanned); boundScan = scanned }
             inArrow = scanColumns.collect { String c -> scanned.vector(c) } as FieldVector[]
+            hostTests.each { String name, org.apache.xolve.expr.HostStringTest test ->
+                String c = scanColumns[SparkTranslator.Translation.position(test.matcher.pred)]
+                test.fill((org.apache.arrow.vector.VarCharVector) scanned.vector(c), scanned.stringCodes[c], null, hostCols[name], n)
+            }
             in = inArrow.collect { FieldVector v -> (ColumnVector) new Borrowed(v) } as ColumnVector[]
             stepScan = scanned
             scanned = null
@@ -220,6 +233,8 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
         t.deviceInputs.keySet().each { Integer i ->
             batch.alias(SparkTranslator.Translation.col(i), scanBatch.device(scanColumns[i]))
         }
+        closeHost()
+        addHost(scanBatch.capacity, false)
         source = new Source(batch, batch.columnNames.collectEntries { String c -> [c, batch.device(c).field] } as Map<String, Field>)
         compute = new ComputeOperator(source, t.filter, t.computed ?: null, backend(), allocator)
         compacted = null
@@ -244,10 +259,27 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
         t.deviceSchema().each { String name, Field f ->
             deviceCols[name.substring(1) as int] = batch.addDevice(new DeviceColumn(allocator, f, capacity))
         }
-        source = new Source(batch, t.deviceSchema())
+        addHost(capacity, true)
+        source = new Source(batch, t.deviceSchema() + t.hostSchema())
         compute = new ComputeOperator(source, t.filter, t.computed ?: null, backend(), allocator)
         compacted = null
         arrowTargets = null   // closed with the old allocator by close()
+    }
+
+    /** the host predicates' INT inputs, in the batch: owned by it (over Spark's batches), or by this iterator (as the scan) */
+    private void addHost(int capacity, boolean owned) {
+        t.hostSchema().each { String name, Field f ->
+            def dc = new DeviceColumn(allocator, f, capacity)
+            if (owned) batch.addDevice(dc) else { batch.alias(name, dc); hostCols.put(name + '#owned', dc) }
+            hostCols[name] = dc
+            if (!hostTests.containsKey(name)) hostTests[name] = new org.apache.xolve.expr.HostStringTest(t.hostPredicates[name])
+        }
+    }
+
+    /** as the scan, the host inputs this iterator owns */
+    private void closeHost() {
+        hostCols.findAll { String k, DeviceColumn v -> k.endsWith('#owned') }.values().each { it.close() }
+        hostCols.clear()
     }
 
     /** one bulk copy per column into the device-visible buffer, then the validity bits */
@@ -367,6 +399,7 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
         arrowTargets = null
         compute?.close()
         if (scan != null) {
+            closeHost()
             batch = null          // the scan's columns, aliased: the scan closes them
             scan.close()
             scan = null

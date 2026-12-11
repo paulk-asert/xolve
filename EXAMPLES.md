@@ -94,6 +94,8 @@ Query.parquet('orders.parquet')
   numeric parts in one kernel, on the CPU or the GPU, and row groups are pruned by string min and
   max.
 * **Dates:** a DATE is a day count, an INT on the device. It comes out as a date.
+* **Under Spark** too: `WHERE category IN ('books', 'garden') AND ...` before the polynomial aggregate
+  gives Spark's rows; with Xolve as the scan, 176 ms against Spark alone's 261 ms on 10M rows.
 
 [§5zm](DESIGN.md#5zm-built-string-predicates-and-date-columns)
 

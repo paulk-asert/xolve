@@ -41,6 +41,8 @@ class SparkSqlComparison {
             'SELECT id, region * 1000 + id AS code FROM sales WHERE region > 2', ['spark.xolve.backend': 'cpu']],
         'aggregate: float polynomial summed per category (GPU)': [
             "SELECT category, SUM(score) AS total, COUNT(*) AS n FROM (SELECT category, $HEAVY AS score FROM sales WHERE qty * price > CAST(100 AS FLOAT) OR qty IS NULL) GROUP BY category", [:]],
+        'aggregate with a string filter: tested on the host, the polynomial on the GPU': [
+            "SELECT category, SUM(score) AS total, COUNT(*) AS n FROM (SELECT category, $HEAVY AS score FROM sales WHERE category IN ('books', 'garden') AND (qty * price > CAST(100 AS FLOAT) OR qty IS NULL)) GROUP BY category", [:]],
         'aggregate: double haversine averaged per region (CPU backend)': [
             "SELECT region, AVG(km) AS km, MAX(km) AS far FROM (SELECT region, $HAVERSINE AS km FROM sales) GROUP BY region",
             ['spark.xolve.backend': 'cpu', 'spark.sql.ansi.enabled': 'false']],

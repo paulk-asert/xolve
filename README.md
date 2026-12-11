@@ -207,7 +207,7 @@ Spark SQL through the extension, and through Apache Gluten:
 ```
 ./gradlew :xolve-gluten:glutenDemo -Pargs="rows=10000000 backend=gpu"   # Spark SQL through Gluten with Xolve as the backend
 ./gradlew :xolve-spark:test                                  # Spark with and without Xolve (CPU backend)
-./gradlew :xolve-spark:sparkDemo -Pargs="rows=10000000 runs=5"  # 12 queries: Spark alone, Xolve over Spark's scan, Xolve as the scan
+./gradlew :xolve-spark:sparkDemo -Pargs="rows=10000000 runs=5"  # 13 queries: Spark alone, Xolve over Spark's scan, Xolve as the scan
 ./gradlew :xolve-spark:sparkDemo -Pargs="rows=10000000 only=polynomial batch=1048576"   # one query, bigger batches
 ./gradlew :xolve-spark:kyuubiDemo   # Spark through Apache Kyuubi (downloads Kyuubi and Spark, ~0.85 GB, once; macOS/Linux)
 ./gradlew :xolve-spark:celebornDemo # Spark's shuffle through Apache Celeborn (downloads Celeborn, ~0.43 GB, once; macOS/Linux)

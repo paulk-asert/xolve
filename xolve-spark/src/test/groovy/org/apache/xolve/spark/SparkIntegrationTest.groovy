@@ -25,7 +25,8 @@ class SparkIntegrationTest {
         spark.sparkContext().setLogLevel('ERROR')
         spark.conf().set('spark.xolve.enabled', 'false')
         spark.range(50_000).selectExpr('CAST(id AS INT) id', 'CAST(RAND(1) * 200 AS FLOAT) price',
-                'IF(RAND(2) < 0.1, NULL, CAST(FLOOR(RAND(3) * 20) AS FLOAT)) qty', "IF(id % 3 = 0, 'a', NULL) note")
+                'IF(RAND(2) < 0.1, NULL, CAST(FLOOR(RAND(3) * 20) AS FLOAT)) qty', "IF(id % 3 = 0, 'a', NULL) note",
+                "IF(id % 11 = 0, NULL, ELT(CAST(id % 6 AS INT) + 1, 'books', 'games', 'garden', 'toys', 'Zoë', '50% off')) cat")
                 .write().mode('overwrite').parquet(dir.resolve('t').toString())
         spark.read().parquet(dir.resolve('t').toString()).createOrReplaceTempView('t')
     }
@@ -59,6 +60,27 @@ class SparkIntegrationTest {
     @Test
     void filterCompactsStringsAndNulls() {
         same('SELECT id, note, price * 2 AS d FROM t WHERE qty IS NULL OR price > qty * 9')
+    }
+
+    /** string predicates: tested on the host (by code when Xolve is the scan) and combined in the kernel */
+    @Test
+    void stringFilters() {
+        [
+            "SELECT id, cat, price FROM t WHERE cat = 'books' AND price > 100",
+            "SELECT id FROM t WHERE cat IN ('games', 'toys', 'Zoë') OR qty IS NULL",
+            "SELECT id FROM t WHERE cat LIKE 'g%' AND note IS NOT NULL",
+            "SELECT id FROM t WHERE startswith(cat, '50%') OR endswith(cat, 'ë') OR contains(cat, 'arde')",
+            "SELECT id, cat FROM t WHERE cat > 'garden' AND NOT (cat <> 'toys' AND price < 50)",
+            "SELECT id FROM t WHERE cat IS NULL AND price > 150",
+            "SELECT id, CASE WHEN cat = 'toys' THEN price ELSE 0 END AS v FROM t WHERE price > 190",
+            // eleven values: Spark makes an InSet of them
+            "SELECT id FROM t WHERE cat IN ('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'books', 'Zoë', '50% off') AND qty > 15",
+        ].each { same(it) }
+        // the decision names the predicates as Spark wrote them
+        spark.conf().set('spark.xolve.scan', 'true')
+        XolvePlanning.decisions.clear()
+        rows("SELECT id FROM t WHERE cat = 'books' AND price > 100", true)
+        assert XolvePlanning.decisions.any { it.startsWith('offload') && it.contains("(cat == 'books')") }, "${XolvePlanning.decisions}"
     }
 
     @Test

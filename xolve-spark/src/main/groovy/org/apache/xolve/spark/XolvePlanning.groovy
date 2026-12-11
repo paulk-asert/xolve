@@ -97,7 +97,7 @@ class XolvePlanning {
                            boolean ansi, String backend, int minCost, boolean allowDrift = false) {
         try {
             def t = SparkTranslator.translate(projectList, condition, input, ansi)
-            def kernel = KernelGenerator.generate(t.deviceSchema(), t.filter, t.computed)
+            def kernel = KernelGenerator.generate(t.deviceSchema() + t.hostSchema(), t.filter, t.computed)
             if (backend == 'cpu') return accept(t, 'cpu', "cost/row ${kernel.costPerRow}")
             if (kernel.drift && !allowDrift) return refuse("the expression uses ${kernel.drift.toUpperCase()}, whose device result may differ from java.lang.Math in its last bits (spark.xolve.allowDrift=true accepts that; spark.xolve.backend=cpu is exact)")
             if (!TornadoBackend.available()) return refuse('no TornadoVM runtime in this JVM')

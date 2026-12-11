@@ -18,6 +18,7 @@ import org.apache.xolve.expr.Not as XNot
 import org.apache.xolve.expr.PredLit
 import org.apache.xolve.expr.Shape
 import org.apache.xolve.expr.Spatial
+import org.apache.xolve.expr.StrPred
 import org.apache.xolve.memory.DeviceColumn
 import scala.jdk.javaapi.CollectionConverters
 
@@ -34,6 +35,11 @@ import scala.jdk.javaapi.CollectionConverters
  *   <li>a filter using a function whose device result may differ from java.lang.Math</li>
  * </ul>
  * Floating point comparisons use Spark's total order (NaN = NaN, NaN above everything).
+ * <p>
+ * String columns against constants (=, <>, <, <=, >, >=, IN, InSet, LIKE, StartsWith, EndsWith,
+ * Contains, IS [NOT] NULL) are string predicates: the executor tests them on the host, once per
+ * distinct string where Xolve is the scan (the scan's codes), and hands the kernel an INT input of
+ * 1, 0 or NULL (DESIGN.md §5zm). Spark compares strings by their UTF-8 bytes, as Xolve does.
  */
 @CompileStatic
 class SparkTranslator {
@@ -50,6 +56,11 @@ class SparkTranslator {
         List<Boolean> inputNullable = []
         List<String> inputNames = []
         Map<Integer, String> deviceInputs = new TreeMap<>()
+        /** string predicates the executor evaluates on the host: input name (s0, s1...) -> the predicate, over f<i> */
+        Map<String, StrPred> hostPredicates = new LinkedHashMap<>()
+
+        /** the input position a host predicate reads */
+        static int position(StrPred p) { p.column.substring(1) as int }
         Expr filter
         Map<String, Expr> computed = new LinkedHashMap<>()
         /** per output column: the input position passed through, or -1 if computed (name o<j>) */
@@ -62,8 +73,16 @@ class SparkTranslator {
             deviceInputs.collectEntries { Integer i, String type -> [col(i), DeviceColumn.ofKernelType(col(i), type, inputNullable[i])] } as Map<String, Field>
         }
 
+        /** the host predicates' INT inputs */
+        Map<String, Field> hostSchema() {
+            hostPredicates.keySet().collectEntries { String name -> [name, DeviceColumn.int32(name)] } as Map<String, Field>
+        }
+
         String toString() {
-            def names = { Expr e -> e.toString().replaceAll(/f(\d+)/) { List<String> m -> inputNames[m[1] as int] } }
+            def names = { Expr e ->
+                def s = e.toString().replaceAll(/\(s(\d+) == 1:int\)/) { List<String> m -> hostPredicates["s${m[1]}".toString()].toString() }
+                s.replaceAll(/\bf(\d+)\b/) { List<String> m -> inputNames[m[1] as int] }
+            }
             [filter ? "filter ${names(filter)}" : null, computed ? "compute ${computed.collect { k, v -> names(v) }}" : null].findAll().join(', ')
         }
     }
@@ -187,8 +206,35 @@ class SparkTranslator {
             case And: return new Typed(new Logic('and', predicate(((And) e).left()), predicate(((And) e).right())), 'bool')
             case Or: return new Typed(new Logic('or', predicate(((Or) e).left()), predicate(((Or) e).right())), 'bool')
             case Not: return new Typed(new XNot(predicate(((Not) e).child())), 'bool')
-            case IsNull: return new Typed(new XIsNull(expr(((IsNull) e).child()).expr, false), 'bool')
-            case IsNotNull: return new Typed(new XIsNull(expr(((IsNotNull) e).child()).expr, true), 'bool')
+            case IsNull:
+                if (stringColumn(((IsNull) e).child()) >= 0) return host(stringColumn(((IsNull) e).child()), 'isnull', [])
+                return new Typed(new XIsNull(expr(((IsNull) e).child()).expr, false), 'bool')
+            case IsNotNull:
+                if (stringColumn(((IsNotNull) e).child()) >= 0) return host(stringColumn(((IsNotNull) e).child()), 'isnotnull', [])
+                return new Typed(new XIsNull(expr(((IsNotNull) e).child()).expr, true), 'bool')
+            case In:
+                def in = (In) e
+                int c = stringColumn(in.value())
+                if (c < 0) throw new Refused('IN other than a string column against strings')
+                def values = CollectionConverters.asJava(in.list()).collect { Expression x -> stringLiteral(x) }
+                if (values.any { it == null }) throw new Refused('IN with a value other than a string')
+                return host(c, 'in', values)
+            case InSet:
+                def is = (InSet) e
+                int c = stringColumn(is.child())
+                if (c < 0) throw new Refused('IN other than a string column against strings')
+                def values = CollectionConverters.asJava(is.hset()).collect { it?.toString() }
+                if (values.any { it == null }) throw new Refused('IN with a NULL value')
+                return host(c, 'in', values)
+            case Like:
+                def l = (Like) e
+                int c = stringColumn(l.left())
+                String pattern = stringLiteral(l.right())
+                if (c < 0 || pattern == null) throw new Refused('LIKE other than a string column against a pattern')
+                return host(c, 'like', [likePattern(pattern, (char) l.escapeChar())])
+            case StartsWith: return stringFunction((StringPredicate) e, '', '%')
+            case EndsWith: return stringFunction((StringPredicate) e, '%', '')
+            case Contains: return stringFunction((StringPredicate) e, '%', '%')
             case If:
                 def i = (If) e
                 return caseOf([i.predicate()], [i.trueValue()], i.falseValue(), out)
@@ -336,7 +382,51 @@ class SparkTranslator {
     }
 
     private Typed cmp(String op, BinaryComparison c) {
+        int lc = stringColumn(c.left()), rc = stringColumn(c.right())
+        String lv = stringLiteral(c.left()), rv = stringLiteral(c.right())
+        if (lc >= 0 && rv != null) return host(lc, op, [rv])
+        if (rc >= 0 && lv != null) return host(rc, FLIP[op], [lv])
         new Typed(new Cmp(op, numeric(c.left()).expr, numeric(c.right()).expr, true), 'bool')
+    }
+
+    static final Map<String, String> FLIP = ['>': '<', '>=': '<=', '<': '>', '<=': '>=', '==': '==', '!=': '!=']
+
+    /** the input position of a string column, or -1 */
+    private int stringColumn(Expression e) {
+        e instanceof AttributeReference && e.dataType() instanceof StringType ? indexOf((AttributeReference) e) : -1
+    }
+
+    /** a string literal's value, or null */
+    private static String stringLiteral(Expression e) {
+        e instanceof Literal && e.dataType() instanceof StringType && ((Literal) e).value() != null ? ((Literal) e).value().toString() : null
+    }
+
+    /** a host predicate over input c: an INT input of 1, 0 or NULL, which the kernel compares with 1 */
+    private Typed host(int c, String op, List<String> values) {
+        String name = "s${t.hostPredicates.size()}".toString()
+        t.hostPredicates[name] = new StrPred(Translation.col(c), op, values)
+        new Typed(new Cmp('==', new Col(name), new Lit(1, 'int')), 'bool')
+    }
+
+    /** StartsWith, EndsWith, Contains against a literal: LIKE with the literal escaped */
+    private Typed stringFunction(StringPredicate p, String before, String after) {
+        int c = stringColumn(p.left())
+        String v = stringLiteral(p.right())
+        if (c < 0 || v == null) throw new Refused("${p.prettyName().toUpperCase()} other than a string column against a string")
+        host(c, 'like', [before + v.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + after])
+    }
+
+    /** Spark's LIKE pattern, with its escape character, as the matcher reads patterns (backslash escapes) */
+    static String likePattern(String pattern, char escape) {
+        if (escape == (char) '\\') return pattern
+        def p = new StringBuilder()
+        for (int i = 0; i < pattern.length(); i++) {
+            char ch = pattern.charAt(i)
+            if (ch == escape && i + 1 < pattern.length()) p.append('\\').append(pattern.charAt(++i))
+            else if (ch == (char) '\\') p.append('\\\\')
+            else p.append(ch)
+        }
+        p.toString()
     }
 
     private Typed fn(String name, Expression e, String out) {
