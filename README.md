@@ -18,6 +18,16 @@ it, and [PITCH.md](PITCH.md) says why other Apache projects might care.
 Doris, Flink, Fluss, Gluten, Groovy, Hamilton, Hop, Iceberg, Kafka, Kyuubi, OpenDAL, ORC, Paimon, Parquet, Pinot, Sedona, Spark,
 Superset and Wayang; and LangChain4j, Spring AI, the Model Context Protocol (MCP), jitLLM, jitNN and TornadoVM.
 
+<picture>
+  <source srcset="docs/img/xolve-overview.svg" media="(prefers-color-scheme: light)">
+  <img src="docs/img/xolve-overview-dark.svg" alt="Xolve under Spark, Flink, Beam, Wayang, its own SQL front end, Groovy, Python and AI agents (through its MCP server), with models in the query">
+</picture>
+
+The same Xolve brick sits under every stack, as Velox does under Presto, Spark (Gluten) and
+PyTorch, and models run inside it: a trained fraud-scoring network compiles into the same fused
+kernel as the analytics around it, under every engine (DESIGN.md §5o). Solid shapes are built and
+tested in this repo; dashed ones are on the roadmap (Apache Ossie, a Groovy dataflow DAG,
+agents on Burr, Embabel and Spring AI Agent, and Velox as a peer engine).
 ## How is it done?
 
 * **GPU Acceleration**: Automatic GPU Offloading, Cost-Based Placement
@@ -133,17 +143,6 @@ Query.parquet('build/sales')
      .aggregate(['region'], sum('revenue'), count())
      .execute()
 ```
-
-<picture>
-  <source srcset="docs/img/xolve-overview.svg" media="(prefers-color-scheme: light)">
-  <img src="docs/img/xolve-overview-dark.svg" alt="Xolve under Spark, Flink, Beam, Wayang, its own SQL front end, Groovy, Python and AI agents (through its MCP server), with models in the query">
-</picture>
-
-The same Xolve brick sits under every stack, as Velox does under Presto, Spark (Gluten) and
-PyTorch, and models run inside it: a trained fraud-scoring network compiles into the same fused
-kernel as the analytics around it, under every engine (DESIGN.md §5o). Solid shapes are built and
-tested in this repo; dashed ones are on the roadmap (Apache Ossie, a Groovy dataflow DAG,
-agents on Burr, Embabel and Spring AI Agent, and Velox as a peer engine).
 
 <!-- To regenerate the overview: python3 docs/img/make-overview.py docs/img/xolve-overview.svg, and the
      version for dark pages: python3 docs/img/make-overview.py docs/img/xolve-overview-dark.svg --dark
