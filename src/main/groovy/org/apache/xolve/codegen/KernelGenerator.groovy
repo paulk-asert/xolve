@@ -87,7 +87,7 @@ class KernelGenerator {
             def f = schema[name]
             if (f == null) throw new IllegalArgumentException("Unknown column '$name', have ${schema.keySet()}")
             boolean vector = DeviceColumn.isVector(f)
-            if (!DeviceColumn.supports(f.type) && !vector) throw new UnsupportedOperationException("Column '$name' of type ${f.type} can't be used in a kernel")
+            if (!DeviceColumn.supports(f.type) && !vector && !DeviceColumn.isInt64(f)) throw new UnsupportedOperationException("Column '$name' of type ${f.type} can't be used in a kernel")
             int k = inputIndex.size()
             inputIndex[name] = k
             params << new GeneratedKernel.Param("in$k", vector ? 'FloatArray' : arrayType(DeviceColumn.kernelType(f.type)), GeneratedKernel.Role.IN_VALUES, name)
@@ -501,7 +501,7 @@ $hostPlan}
     private static class Val {
         final String value   // a variable or expression of the Java type below
         final String valid   // "1", "0" or an int variable
-        final String type    // 'bool' (int 0/1), 'int', 'float' or 'double'
+        final String type    // 'bool' (int 0/1), 'int', 'long', 'float' or 'double'
         Val(String value, String valid, String type) {
             this.value = value; this.valid = valid; this.type = type
         }
@@ -510,9 +510,10 @@ $hostPlan}
 
     private final Map<String, Val> columnVals = [:]
     private final List<String> consts = []
+    private int literals
 
     private static String arrayType(String type) {
-        type == 'double' ? 'DoubleArray' : type == 'int' ? 'IntArray' : 'FloatArray'
+        type == 'double' ? 'DoubleArray' : type == 'int' ? 'IntArray' : type == 'long' ? 'LongArray' : 'FloatArray'
     }
 
     private static String javaType(String type) { type == 'bool' ? 'int' : type }
@@ -528,7 +529,7 @@ $hostPlan}
         from == target ? v.value : "(${target}) ${v.value}"
     }
 
-    private static String zero(String type) { type == 'double' ? '0.0d' : type == 'int' ? '0' : '0.0f' }
+    private static String zero(String type) { type == 'double' ? '0.0d' : type == 'int' ? '0' : type == 'long' ? '0L' : '0.0f' }
 
     private void line(String s) {
         row << '                    ' << s << '\n'
@@ -606,11 +607,12 @@ $hostPlan}
             case Cmp:
                 def c = (Cmp) e
                 def l = emit(c.left), r = emit(c.right)
-                // int with int compares exactly; anything else in the wider floating type
-                String type = l.type in ['int', 'bool'] && r.type in ['int', 'bool'] ? 'int' : wider(l.type, r.type)
+                // integers compare exactly (in 64 bits if either has them); anything else in the wider floating type
+                boolean integers = l.type in ['int', 'bool', 'long'] && r.type in ['int', 'bool', 'long']
+                String type = integers ? (l.type == 'long' || r.type == 'long' ? 'long' : 'int') : wider(l.type, r.type)
                 String t = fresh()
                 line "int $t = 0"
-                if (c.totalOrder && type != 'int') {
+                if (c.totalOrder && !integers) {
                     // NaN = NaN and NaN > everything else; otherwise IEEE (where -0.0 = 0.0 already)
                     String lv = conv(l, type), rv = conv(r, type), ln = t + 'ln', rn = t + 'rn'
                     line "int $ln = 0"
@@ -669,7 +671,7 @@ $hostPlan}
     private Val literal(Lit l) {
         String type = l.type ?: 'float'
         if (l.value == null) return new Val(zero(type), '0', type)
-        String k = "k${consts.size()}"
+        String k = "k${literals++}"
         String text
         switch (type) {
             case 'double':
@@ -679,6 +681,13 @@ $hostPlan}
                 break
             case 'int':
                 text = Integer.toString(l.value.intValue())
+                break
+            case 'long':
+                // Groovy keeps a long literal in a static field, which TornadoVM can't compile: two ints instead
+                long v = l.value.longValue()
+                int low = (int) v, high = (int) ((v - low) >> 32)
+                consts << "            int ${k}h = $high\n            int ${k}l = $low\n".toString()
+                text = "(((long) ${k}h) << 32) + ((long) ${k}l)"
                 break
             default:
                 float f = l.value.floatValue()

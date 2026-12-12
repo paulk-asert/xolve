@@ -17,6 +17,7 @@ import uk.ac.manchester.tornado.api.types.arrays.ByteArray
 import uk.ac.manchester.tornado.api.types.arrays.DoubleArray
 import uk.ac.manchester.tornado.api.types.arrays.FloatArray
 import uk.ac.manchester.tornado.api.types.arrays.IntArray
+import uk.ac.manchester.tornado.api.types.arrays.LongArray
 import uk.ac.manchester.tornado.api.types.arrays.TornadoNativeArray
 
 import java.lang.foreign.MemorySegment
@@ -85,13 +86,25 @@ class DeviceColumn implements AutoCloseable {
                 [new Field('item', new FieldType(false, new ArrowType.FloatingPoint(FloatingPointPrecision.SINGLE), null), null)])
     }
 
+    private static final Map<String, String> KERNEL_INT64 = ['xolve.kernel': 'int64']
+
+    /**
+     * A BIGINT column kernels compare in 64 bits. Marked, because a plain BIGINT column stays on the
+     * host everywhere else: like a vector column, {@link #supports} is false for it.
+     */
+    static Field int64(String name, boolean nullable = true) {
+        new Field(name, new FieldType(nullable, new ArrowType.Int(64, true), null, KERNEL_INT64), null)
+    }
+
+    static boolean isInt64(Field field) { field.metadata?.get('xolve.kernel') == 'int64' }
+
     static boolean isFloat8(ArrowType type) {
         type instanceof ArrowType.FloatingPoint && ((ArrowType.FloatingPoint) type).precision == FloatingPointPrecision.DOUBLE
     }
 
     /** the kernel's type for a column of this Arrow type */
     static String kernelType(ArrowType type) {
-        isFloat4(type) ? 'float' : isFloat8(type) ? 'double' : 'int'
+        isFloat4(type) ? 'float' : isFloat8(type) ? 'double' : type instanceof ArrowType.Int && ((ArrowType.Int) type).bitWidth == 64 ? 'long' : 'int'
     }
 
     static Field float8(String name, boolean nullable = true) {
@@ -99,7 +112,7 @@ class DeviceColumn implements AutoCloseable {
     }
 
     static Field ofKernelType(String name, String type, boolean nullable = true) {
-        type == 'double' ? float8(name, nullable) : type == 'int' ? int32(name, nullable) : float4(name, nullable)
+        type == 'double' ? float8(name, nullable) : type == 'long' ? int64(name, nullable) : type == 'int' ? int32(name, nullable) : float4(name, nullable)
     }
 
     static boolean isFloat4(ArrowType type) {
@@ -120,12 +133,13 @@ class DeviceColumn implements AutoCloseable {
 
     DeviceColumn(BufferAllocator allocator, Field field, int capacity) {
         boolean vectorColumn = isVector(field)
-        if (!supports(field.type) && !vectorColumn) throw new IllegalArgumentException("Not a device-capable type: $field")
+        boolean int64 = isInt64(field)
+        if (!supports(field.type) && !vectorColumn && !int64) throw new IllegalArgumentException("Not a device-capable type: $field")
         if (capacity % 8 != 0) throw new IllegalArgumentException('capacity must be a multiple of 8')
         this.field = field
         this.capacity = capacity
         this.dim = vectorColumn ? dimension(field) : 1
-        long dataBytes = capacity * (long) dim * (isFloat8(field.type) ? 8L : 4L)
+        long dataBytes = capacity * (long) dim * (isFloat8(field.type) || int64 ? 8L : 4L)
         long bitmapBytes = capacity.intdiv(8) as long
         dataAlloc = allocator.buffer(HEADER + dataBytes)
         validityAlloc = allocator.buffer(HEADER + bitmapBytes)
@@ -152,7 +166,8 @@ class DeviceColumn implements AutoCloseable {
         // exact sizes: the allocator may round capacity() up, and TornadoVM derives the length from it
         def dataSeg = MemorySegment.ofAddress(dataAlloc.memoryAddress()).reinterpret(HEADER + dataBytes)
         values = vectorColumn || isFloat4(field.type) ? FloatArray.fromSegmentShallow(dataSeg)
-                : isFloat8(field.type) ? DoubleArray.fromSegmentShallow(dataSeg) : IntArray.fromSegmentShallow(dataSeg)
+                : isFloat8(field.type) ? DoubleArray.fromSegmentShallow(dataSeg)
+                : int64 ? LongArray.fromSegmentShallow(dataSeg) : IntArray.fromSegmentShallow(dataSeg)
         validity = ByteArray.fromSegmentShallow(MemorySegment.ofAddress(validityAlloc.memoryAddress()).reinterpret(HEADER + bitmapBytes))
         if (!vectorColumn) assert vector.dataBuffer.memoryAddress() == dataAlloc.memoryAddress() + HEADER
         assert vector.validityBuffer.memoryAddress() == validityAlloc.memoryAddress() + HEADER
@@ -185,7 +200,7 @@ class DeviceColumn implements AutoCloseable {
 
     boolean isDouble() { isFloat8(field.type) }
 
-    /** 'float', 'double' or 'int' */
+    /** 'float', 'double', 'int' or 'long' */
     String getKernelType() { kernelType(field.type) }
 
     FloatArray getFloats() { (FloatArray) values }

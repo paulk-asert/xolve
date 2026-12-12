@@ -42,7 +42,7 @@ class Simplifier {
                 def c = (Cast) e
                 def x = simplify(c.operand)
                 if (isNullLit(x)) return new Lit(null, c.type)
-                if (x instanceof Lit && c.type != 'int') {
+                if (x instanceof Lit && !(c.type in ['int', 'long'])) {
                     double v = value((Lit) x)
                     return new Lit(c.type == 'double' ? (Number) v : (Number) (float) v, c.type)
                 }
@@ -90,7 +90,7 @@ class Simplifier {
 
     private static Expr cmp(String op, Expr l, Expr r) {
         if (isNullLit(l) || isNullLit(r)) return new PredLit(null)
-        if (l instanceof Lit && r instanceof Lit) {
+        if (l instanceof Lit && r instanceof Lit && ((Lit) l).type != 'long' && ((Lit) r).type != 'long') {
             // every int and float value is exact in double, so compare there
             double x = value((Lit) l), y = value((Lit) r)
             switch (op) {
@@ -152,7 +152,7 @@ class Simplifier {
 
     /** the literal's value as its own type would hold it, widened (exactly) to double */
     private static double value(Lit l) {
-        l.type == 'double' ? l.value.doubleValue() : l.type == 'int' ? (double) l.value.intValue() : (double) l.value.floatValue()
+        l.type in ['double', 'long'] ? l.value.doubleValue() : l.type == 'int' ? (double) l.value.intValue() : (double) l.value.floatValue()
     }
 
     private static boolean isNullLit(Expr e) { e instanceof Lit && ((Lit) e).value == null }

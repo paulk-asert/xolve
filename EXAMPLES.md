@@ -517,6 +517,15 @@ for the fastest equivalent we could write by hand. The questions must be the sid
 under 10 MB by default, and best kept in a table of their own.
 [§5zx](DESIGN.md#5zx-built-spark-43s-nearest-by-join)
 
+To see what Xolve would take of a Spark workload, and why it leaves the rest, read its `[xolve]` log lines.
+`sparkTpch` does that for the 22 TPC-H queries and counts the reasons:
+
+```
+./gradlew :xolve-spark:sparkTpch -Pargs="dir=/path/for/data sf=1 types=decimal"
+```
+
+[§5zy](DESIGN.md#5zy-built-tpc-h-under-the-spark-rule-and-the-types-it-asked-for)
+
 ### Semantic filters: a model's yes/no per row, after the cheap work
 
 ```groovy

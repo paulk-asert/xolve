@@ -37,6 +37,8 @@ dependencies {
     // Apache Sedona, for its ST_ functions under Spark: the rule recognises them by class name, so only tests need it
     // (its newest build is for Spark 4.1; Xolve's Spark is 4.3)
     testImplementation 'org.apache.sedona:sedona-spark-shaded-4.1_2.13:1.9.1'
+    // TPC-H data and queries, generated in the JVM (SparkTpch)
+    testImplementation 'io.trino.tpch:tpch:1.4'
     testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
@@ -71,6 +73,7 @@ def extra = providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse
 tasks.named('test') {
     useJUnitPlatform()
     jvmArgs jvmFlags
+    maxHeapSize = '2g'                         // TPC-H's generator draws its comments from a 300 MB text
     exclude '**/CelebornShuffleManager*'      // celebornDemo's only: Celeborn's client isn't on the tests' class path
 }
 
@@ -90,6 +93,15 @@ tasks.register('sparkVectorGpu', JavaExec) {
     group = 'verification'
     description = "Checks Spark's vector similarities on TornadoVM against Spark alone"
     mainClass = 'org.apache.xolve.spark.SparkVectorTest'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = java21
+    jvmArgs(jvmFlags + extra)
+}
+
+tasks.register('sparkTypesGpu', JavaExec) {
+    group = 'verification'
+    description = 'Checks DATE and BIGINT filters and NULL tests on TornadoVM against Spark alone'
+    mainClass = 'org.apache.xolve.spark.SparkTypesTest'
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(jvmFlags + extra)
@@ -122,6 +134,16 @@ tasks.register('sparkNearestBench', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = java21
     jvmArgs(jvmFlags + extra + ['-Xmx6g'])
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}
+
+tasks.register('sparkTpch', JavaExec) {
+    group = 'application'
+    description = "The TPC-H queries with and without Xolve: the same answers, what Xolve takes, and why it refuses the rest"
+    mainClass = 'org.apache.xolve.spark.SparkTpch'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = java21
+    jvmArgs(jvmFlags + extra + ['-Xmx8g'])
     args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
 }
 

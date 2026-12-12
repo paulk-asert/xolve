@@ -66,6 +66,8 @@ class SparkTranslator {
         Map<Integer, String> deviceInputs = new TreeMap<>()
         /** vector inputs (ARRAY<FLOAT> columns a similarity reads): position -> the constant's dimensions */
         Map<Integer, Integer> vectorDims = new TreeMap<>()
+        /** INT inputs standing for a column of any type of which only IS [NOT] NULL is asked: just its validity is staged */
+        Set<Integer> nullTests = new TreeSet<>()
         /** string predicates the executor evaluates on the host: input name (s0, s1...) -> the predicate, over f<i> */
         Map<String, StrPred> hostPredicates = new LinkedHashMap<>()
 
@@ -143,11 +145,12 @@ class SparkTranslator {
     static boolean compactable(DataType t) {
         t instanceof BooleanType || t instanceof ByteType || t instanceof ShortType || t instanceof IntegerType ||
                 t instanceof LongType || t instanceof FloatType || t instanceof DoubleType || t instanceof StringType ||
-                t instanceof DateType || t instanceof TimestampType || t instanceof TimestampNTZType
+                t instanceof DateType || t instanceof TimestampType || t instanceof TimestampNTZType || t instanceof DecimalType
     }
 
     static String kernelType(DataType t) {
-        t instanceof FloatType ? 'float' : t instanceof DoubleType ? 'double' : t instanceof IntegerType ? 'int' : t instanceof BooleanType ? 'bool' : null
+        t instanceof FloatType ? 'float' : t instanceof DoubleType ? 'double' : t instanceof IntegerType || t instanceof DateType ? 'int' :
+                t instanceof LongType ? 'long' : t instanceof BooleanType ? 'bool' : null
     }
 
     // ---- expressions ----
@@ -201,6 +204,7 @@ class SparkTranslator {
                 int i = indexOf((AttributeReference) e)
                 if (out == null || out == 'bool') throw new Refused("column ${((AttributeReference) e).name()} of type ${e.dataType().simpleString()} can't be read on the device")
                 t.deviceInputs[i] = out
+                t.nullTests.remove(i)
                 return new Typed(new Col(Translation.col(i)), out)
             case Literal:
                 def value = ((Literal) e).value()
@@ -215,7 +219,7 @@ class SparkTranslator {
                 return arith('/', (BinaryArithmetic) e, out)   // Spark outside ANSI: x / 0 is NULL, as Xolve's '/'
             case UnaryMinus:
                 def v = numeric(((UnaryMinus) e).child())
-                if (v.type == 'int') throw new Refused('integer negation')
+                if (v.type in ['int', 'long']) throw new Refused('integer negation')
                 return new Typed(new Arith('*', v.expr, new Lit(-1, v.type)), v.type)
             case EqualTo: return cmp('==', (BinaryComparison) e)
             case LessThan: return cmp('<', (BinaryComparison) e)
@@ -226,24 +230,26 @@ class SparkTranslator {
             case Or: return new Typed(new Logic('or', predicate(((Or) e).left()), predicate(((Or) e).right())), 'bool')
             case Not: return new Typed(new XNot(predicate(((Not) e).child())), 'bool')
             case IsNull:
+                if (nullTest(((IsNull) e).child())) return validity(((IsNull) e).child(), false)
                 if (stringColumn(((IsNull) e).child()) >= 0) return host(stringColumn(((IsNull) e).child()), 'isnull', [])
                 if (vectorColumn(((IsNull) e).child()) >= 0) return vectorIsNull(((IsNull) e).child(), false)
                 return new Typed(new XIsNull(expr(((IsNull) e).child()).expr, false), 'bool')
             case IsNotNull:
+                if (nullTest(((IsNotNull) e).child())) return validity(((IsNotNull) e).child(), true)
                 if (stringColumn(((IsNotNull) e).child()) >= 0) return host(stringColumn(((IsNotNull) e).child()), 'isnotnull', [])
                 if (vectorColumn(((IsNotNull) e).child()) >= 0) return vectorIsNull(((IsNotNull) e).child(), true)
                 return new Typed(new XIsNull(expr(((IsNotNull) e).child()).expr, true), 'bool')
             case In:
                 def in = (In) e
                 int c = stringColumn(in.value())
-                if (c < 0) throw new Refused('IN other than a string column against strings')
+                if (c < 0) return oneOf(in.value(), CollectionConverters.asJava(in.list()).collect { Expression x -> literalValue(x) })
                 def values = CollectionConverters.asJava(in.list()).collect { Expression x -> stringLiteral(x) }
                 if (values.any { it == null }) throw new Refused('IN with a value other than a string')
                 return host(c, 'in', values)
             case InSet:
                 def is = (InSet) e
                 int c = stringColumn(is.child())
-                if (c < 0) throw new Refused('IN other than a string column against strings')
+                if (c < 0) return oneOf(is.child(), CollectionConverters.asJava(is.hset()).toList())
                 def values = CollectionConverters.asJava(is.hset()).collect { it?.toString() }
                 if (values.any { it == null }) throw new Refused('IN with a NULL value')
                 return host(c, 'in', values)
@@ -265,8 +271,9 @@ class SparkTranslator {
                 return caseOf(branches.collect { it._1() }, branches.collect { it._2() }, cw.elseValue().isDefined() ? cw.elseValue().get() : null, out)
             case org.apache.spark.sql.catalyst.expressions.Cast:
                 def c = (org.apache.spark.sql.catalyst.expressions.Cast) e
-                if (!(out in ['float', 'double'])) throw new Refused("CAST to ${e.dataType().simpleString()}")
                 def from = c.child()
+                if (e.dataType() instanceof LongType && from.dataType() instanceof IntegerType) return fit(expr(from), 'long')
+                if (!(out in ['float', 'double'])) throw new Refused("CAST to ${e.dataType().simpleString()}")
                 if (from instanceof Literal && from.dataType() instanceof DecimalType) {
                     def d = ((Literal) from).value()
                     return new Typed(new Lit(d == null ? null : (Number) ((Decimal) d).toDouble(), out), out)
@@ -384,6 +391,34 @@ class SparkTranslator {
             for (int j = 0; j < v.length; j++) boxed[j] = v[j]
             new org.apache.spark.sql.catalyst.util.GenericArrayData(boxed)
         }
+    }
+
+    /** a column whose values the kernel may never need: anything but a string or vector column, which have their own tests */
+    private boolean nullTest(Expression e) { e instanceof AttributeReference && stringColumn(e) < 0 && vectorColumn(e) < 0 }
+
+    /** IS [NOT] NULL of a column: its validity alone, unless something else in the node reads its values */
+    private Typed validity(Expression column, boolean negated) {
+        int i = indexOf((AttributeReference) column)
+        if (!t.deviceInputs.containsKey(i)) { t.deviceInputs[i] = 'int'; t.nullTests << i }
+        new Typed(new XIsNull(new Col(Translation.col(i)), negated), 'bool')
+    }
+
+    private static Object literalValue(Expression e) {
+        if (!(e instanceof Literal)) throw new Refused("IN with a value that isn't a literal: ${e.sql()}")
+        ((Literal) e).value()
+    }
+
+    /** a longer IN is left to Spark, which looks values up in a set */
+    private static final int MAX_IN = 16
+
+    /** value IN (constants), for whole numbers and dates: equal to one of them */
+    private Typed oneOf(Expression value, List<?> constants) {
+        String type = kernelType(value.dataType())
+        if (!(type in ['int', 'long'])) throw new Refused("IN over ${value.dataType().simpleString()}")
+        if (constants.any { it == null }) throw new Refused('IN with a NULL value')
+        if (constants.empty || constants.size() > MAX_IN) throw new Refused("IN with ${constants.size()} values")
+        def v = expr(value).expr
+        new Typed(constants.collect { (Expr) new Cmp('==', v, new Lit((Number) it, type)) }.inject { Expr a, Expr b -> (Expr) new Logic('or', a, b) }, 'bool')
     }
 
     /** the input position of an ARRAY<FLOAT> column, or -1 */

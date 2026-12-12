@@ -13,6 +13,9 @@ import java.util.regex.Pattern
 @CompileStatic
 final class StringMatcher {
     final StrPred pred
+    /** the operators; {@link #test} runs per row, so it switches on the position of its own */
+    private static final List<String> OPS = ['==', '!=', '<', '<=', '>', '>=', 'in', 'like', 'isnull', 'isnotnull']
+    private final int op
     private final byte[][] values
     private final Pattern like
 
@@ -20,27 +23,28 @@ final class StringMatcher {
         this.pred = pred
         values = pred.values.collect { it.getBytes(StandardCharsets.UTF_8) } as byte[][]
         like = pred.op == 'like' ? likePattern(pred.values[0]) : null
-        if (!(pred.op in ['==', '!=', '<', '<=', '>', '>=', 'in', 'like', 'isnull', 'isnotnull'])) {
+        op = OPS.indexOf(pred.op)
+        if (op < 0) {
             throw new IllegalArgumentException("not a string predicate: $pred.op")
         }
     }
 
     /** the predicate for these bytes (null: a NULL value): TRUE, FALSE or (null) NULL */
     Boolean test(byte[] b) {
-        if (pred.op == 'isnull') return b == null
-        if (pred.op == 'isnotnull') return b != null
+        if (op == 8) return b == null
+        if (op == 9) return b != null
         if (b == null) return null
-        switch (pred.op) {
-            case '==': return Arrays.equals(b, values[0])
-            case '!=': return !Arrays.equals(b, values[0])
-            case '<': return compare(b, values[0]) < 0
-            case '<=': return compare(b, values[0]) <= 0
-            case '>': return compare(b, values[0]) > 0
-            case '>=': return compare(b, values[0]) >= 0
-            case 'in':
+        switch (op) {
+            case 0: return Arrays.equals(b, values[0])
+            case 1: return !Arrays.equals(b, values[0])
+            case 2: return compare(b, values[0]) < 0
+            case 3: return compare(b, values[0]) <= 0
+            case 4: return compare(b, values[0]) > 0
+            case 5: return compare(b, values[0]) >= 0
+            case 6:   // in
                 for (byte[] v : values) if (Arrays.equals(b, v)) return true
                 return false
-            case 'like': return like.matcher(new String(b, StandardCharsets.UTF_8)).matches()
+            case 7: return like.matcher(new String(b, StandardCharsets.UTF_8)).matches()
         }
         throw new IllegalStateException(pred.op)
     }

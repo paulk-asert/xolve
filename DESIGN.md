@@ -3826,6 +3826,65 @@ makes a test fail.
   scores where drift is allowed;
 * several queries scored at a time in one loop, which should use the CPU's vector units better.
 
+## 5zy. Built: TPC-H under the Spark rule, and the types it asked for
+
+How much of an ordinary workload does Xolve take? `gradle :xolve-spark:sparkTpch` runs the 22 TPC-H
+queries with and without Xolve, compares the answers, and counts the reasons Xolve logs for what it
+leaves to Spark. The data comes from Trino's Java port of the generator, with TPC-H's types: BIGINT keys,
+DECIMAL(12,2) amounts, DATEs. `types=double` makes the amounts DOUBLE, to see past the decimals. These
+are development runs, not TPC-H results.
+
+**The first answer was: almost none of it.** Xolve took part in 4 of the 22 queries. BIGINT keys and DATE
+columns blocked nearly every filter, often only for the `IS NOT NULL` that Spark adds to a join key, and
+a filter left to Spark keeps the joins and aggregates above it there too.
+
+**Types, under the Spark rule:**
+* **DATE** is an INT day count in the kernel, as in Xolve's own queries (§5zm).
+* **`IS [NOT] NULL` of a column of any type** stages its validity bits and nothing else.
+* **BIGINT comparisons** are done in 64 bits, on the CPU and the GPU. (Groovy keeps a `long` literal in a
+  static field, which TornadoVM can't compile, so a constant is put together from two ints.)
+* **`IN` over INT, BIGINT and DATE**, up to 16 values.
+* **DECIMAL columns are carried** through a filter; computing with them is still Spark's.
+* **Strings in Spark's dictionaries** are tested once per distinct string in a batch, not once per row.
+
+**Then the joins.** With the filters taken, Xolve's broadcast join (§5e) ran in more queries, and was 3 to
+6 times slower than Spark's: each task built its own table, through a Java map per row. Now:
+* one table per executor, shared by its tasks and dropped with Spark's broadcast, built from typed columns;
+* whole-number keys are looked up in primitive arrays, with no object per row;
+* columns are read from Spark a batch at a time, and build columns are copied in typed loops;
+* DATE columns can be carried by either side.
+
+`Query.join` uses the same table, so it gains too.
+
+**Measured** (scale 1, local[4], CPU backend, Apple M4 Pro, best of 5 after a warm-up, all 22 queries,
+every answer the same as Spark's):
+
+| amounts | queries Xolve takes part in | Spark alone | with Xolve |
+|---|---|---|---|
+| DECIMAL | 20 (was 4) | 8,348 ms | 8,450 ms |
+| DOUBLE | 21 (was 4) | 6,891 ms | 7,118 ms |
+
+* **This is coverage, not speed.** Xolve is level with Spark overall: up to a third faster on q17, and
+  slower by up to 65% on short queries such as q6, q11 and q14. Cheap filters are what Spark's own code
+  generation is best at.
+* **By default nothing changes for these queries.** `spark.xolve.backend=gpu` leaves expressions below
+  `spark.xolve.minCost` to Spark, and these are far below it.
+* **DECIMAL sums are where the time is.** q1 takes Spark 1,161 ms with DECIMAL amounts and 264 ms with
+  DOUBLE.
+
+**Tested:**
+* **`SparkTpchTest`:** all 22 queries at scale 0.01, with both kinds of amount.
+* **`SparkTypesTest`:** each type in filters and joins, with NULLs, values either side of 2^53, the ends of
+  64 bits, decimals of 7, 15 and 38 digits, dictionaries that change between files, and repeated,
+  missing and NULL join keys. Breaking each part on purpose makes a test fail.
+* **`sparkTypesGpu`:** seven of the filters on this Mac's GPU, with Spark's rows.
+
+**Not yet:**
+* DECIMAL arithmetic, comparisons, sums and averages: the reason given most often now;
+* joins that carry DECIMAL columns, or have a condition besides the keys;
+* GROUP BY a DOUBLE or DECIMAL, `YEAR(date)`, and `SUBSTRING`;
+* joins over the output of other joins that stayed with Spark, whose rows are no longer columnar.
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -3865,7 +3924,7 @@ makes a test fail.
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zx; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zy; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -3877,14 +3936,17 @@ builds on.
 3. **Drivers per split:** whole pipelines in parallel, Velox-style, rather than parallel decoding
    under one pipeline (§5f).
 4. **A Vector API CPU backend** for the generated kernels (jitNN's CPU backend is the model).
-5. **Types:** string predicates and DATE columns are built (§5zm). Next:
-   * over Spark's own scan, reading Spark's dictionary-encoded string vectors by code rather than
-     row by row (§5zm: 372 ms against Spark alone's 261 ms, where Xolve's scan takes 176 ms);
+5. **Types:** string predicates and DATE columns are built (§5zm), and under the Spark rule BIGINT, DATE,
+   NULL tests of any type and Spark's string dictionaries (§5zy, with what TPC-H still asks for). Next:
+   * DECIMAL under the Spark rule, on the CPU: comparisons, arithmetic, SUM and AVG with Spark's
+     precision and overflow rules, and join columns. It blocks the most in TPC-H, and Spark's own
+     decimal sums are slow;
    * string-filtered GROUP BYs fused with the aggregate (§5d), with the codes' answers on the device;
    * functions of strings (`UPPER`, `SUBSTRING`, `LENGTH`) and string-to-string comparisons;
    * date arithmetic and `EXTRACT`, then TIMESTAMP with int64 on the device, which Superset's time
      grains (item 23) need;
-   * int64 and double on the device (with the fp64 check), and decimals on the CPU.
+   * int64 in Xolve's own queries (the Spark rule has its comparisons), and double on the device (with
+     the fp64 check).
 6. **Drift-aware placement** is built (§4): drift-sensitive functions stay off the GPU unless drift
    is allowed, except in a model's expressions. Still to do: a way to mark a model that arrives as
    SQL (a hint or a registered function, so the Beam demo needn't allow all drift), and `EXPLAIN`

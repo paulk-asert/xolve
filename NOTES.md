@@ -293,6 +293,16 @@ roadmap item 11 has what Xolve would need.
   of heap. A partial result can drop its rows as long as it keeps what later rows must beat.
 * *§5zx: with one partition, Spark 4.3 merges the partial and final aggregate* into one (Complete), so a
   rule that looks for a partial aggregate doesn't see it. Other Xolve rules (§5zg) may miss it too.
+* *[§5zy](DESIGN.md#5zy-built-tpc-h-under-the-spark-rule-and-the-types-it-asked-for): count refusals on a whole workload* before choosing what to build. Hand-picked
+  demos hid that Xolve took part in 4 of TPC-H's 22 queries, and that one reason (a BIGINT key's NULL
+  test) blocked most of them. Taking more then exposed the join, 3 to 6 times slower than Spark's: coverage
+  without a timing beside it would have looked like progress.
+* *§5zy: closures and boxing per row* were every one of the join's problems: `each` over a map, a
+  closure as an `IntFunction`, `HashMap<Object, Integer>`, a string `==` in a per-row test. Under
+  `@CompileStatic` they still cost a call through a method handle each.
+* *§5zy: TornadoVM and long literals:* Groovy puts a `long` constant in a static field (`$const$0`),
+  which the kernel compiler refuses (TC-E1003), and the query quietly falls back to the CPU. Check where a
+  kernel ran, not only what it answered.
 * *§5zv: staging isn't the cost of a vector query under Spark, reading is*: about 85 ms of task time
   against 13 ms staging and 20 ms in the kernel. A bulk copy and Xolve's own scan were both measured
   before building anything, and neither would have helped.

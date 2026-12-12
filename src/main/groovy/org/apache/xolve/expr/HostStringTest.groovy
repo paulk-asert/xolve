@@ -56,6 +56,29 @@ final class HostStringTest {
         out.valueCount = n
     }
 
+    /**
+     * Rows of a dictionary that lasts for this batch: {@code codes[r]} is a row's entry (negative for
+     * NULL), and an entry is decoded and tested once, however many rows have it.
+     */
+    void fillCoded(int[] codes, java.util.function.IntFunction<byte[]> entry, DeviceColumn out, int n) {
+        Arrays.fill(known, (byte) 0)
+        Boolean ofNull = matcher.test(null)
+        for (int r = 0; r < n; r++) {
+            int code = codes[r]
+            if (code < 0) { set(out, r, ofNull); continue }
+            if (code >= known.length) known = Arrays.copyOf(known, Math.max(code + 1, known.length * 2))
+            byte a = known[code]
+            if (a == (byte) 0) {
+                Boolean b = matcher.test(entry.apply(r))
+                a = (byte) (b == null ? 3 : b ? 2 : 1)
+                known[code] = a
+            }
+            if (a == (byte) 3) out.setNull(r) else out.setInt(r, a == (byte) 2 ? 1 : 0)
+        }
+        byCode += n
+        out.valueCount = n
+    }
+
     private static void set(DeviceColumn dc, int r, Boolean b) {
         if (b == null) dc.setNull(r) else dc.setInt(r, b ? 1 : 0)
     }

@@ -49,6 +49,31 @@ class JoinTable {
             this.name = name; this.type = type; this.values = values; this.valid = valid; this.host = host
         }
 
+        private volatile long[] longs
+        private volatile byte[][] bytes
+
+        /** a BIGINT column's values (0 for NULL), worked out once: the table is shared by its probes */
+        long[] getLongValues() {
+            long[] v = longs
+            if (v == null) {
+                v = new long[host.size()]
+                for (int r = 0; r < v.length; r++) { Object x = host.get(r); v[r] = x == null ? 0L : ((Number) x).longValue() }
+                longs = v
+            }
+            v
+        }
+
+        /** a string column's values as UTF-8 (null for NULL), worked out once */
+        byte[][] getUtf8Values() {
+            byte[][] v = bytes
+            if (v == null) {
+                v = new byte[host.size()][]
+                for (int r = 0; r < v.length; r++) { Object x = host.get(r); v[r] = x == null ? (byte[]) null : x.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8) }
+                bytes = v
+            }
+            v
+        }
+
         boolean isKernelType() { type in ['int', 'float', 'double'] }
     }
 
@@ -60,6 +85,8 @@ class JoinTable {
      * when the table is keyed by its INT column directly.
      */
     Map<Object, Integer> ids
+    /** the same for one integer key column, with no object per key */
+    LongIds longIds
     /** the build key columns, when mapped */
     List<String> keyColumns
     final int rows
@@ -117,70 +144,148 @@ class JoinTable {
      */
     static JoinTable fromRows(String name, List<Map<String, Object>> rows, Map<String, Field> fields, List<String> keyColumns,
                               Map<String, String> wanted, boolean direct) {
-        keyColumns.each { String k ->
+        Map<String, Object[]> columns = new LinkedHashMap<>()
+        int n = rows.size()
+        for (String c : fields.keySet()) columns.put(c, new Object[n])
+        int r = 0
+        for (Map<String, Object> row : rows) {
+            for (Map.Entry<String, Object[]> c : columns.entrySet()) c.value[r] = row.get(c.key)
+            r++
+        }
+        fromColumns(name, n, columns, fields, keyColumns, wanted, direct)
+    }
+
+    /**
+     * The same from columns ({@code n} values each, as Java objects): no object per row, and loops
+     * that stay typed, since an engine's broadcast side can have a row for every customer.
+     */
+    static JoinTable fromColumns(String name, int n, Map<String, Object[]> data, Map<String, Field> fields, List<String> keyColumns,
+                                 Map<String, String> wanted, boolean direct) {
+        for (String k : keyColumns) {
             if (!fields.containsKey(k)) throw new IllegalArgumentException("join: the build side has no column '$k', it has ${fields.keySet()}")
             def t = fields[k].type
             if (!(t instanceof ArrowType.Int || t instanceof ArrowType.Utf8)) {
                 throw new UnsupportedOperationException("join: the key '$k' must be an integer or a string, it is $t")
             }
         }
-        wanted.values().each { String c ->
+        for (String c : wanted.values()) {
             if (!fields.containsKey(c)) throw new IllegalArgumentException("join: the build side has no column '$c', it has ${fields.keySet()}")
         }
         boolean mapped = !(direct && keyColumns.size() == 1 && DeviceColumn.isInt32(fields[keyColumns[0]].type))
         String key = mapped ? '#id' : keyColumns[0]
-        // rows with a NULL in the key never match: leave them out
-        List<Map<String, Object>> data = rows.findAll { Map<String, Object> row -> keyColumns.every { row[it] != null } }
-        if (data.size() > MAX_ROWS) {
-            throw new UnsupportedOperationException("join: the build side has ${data.size()} rows, more than xolve.join.maxBuildRows (${MAX_ROWS})")
+        int parts = keyColumns.size()
+        Object[][] keyParts = new Object[parts][]
+        for (int k = 0; k < parts; k++) keyParts[k] = data.get(keyColumns.get(k))
+        // rows with a NULL in the key never match: leave them out. source[i]: the row behind row i of the table
+        int[] source = new int[n]
+        int kept = 0
+        for (int r = 0; r < n; r++) {
+            boolean all = true
+            for (int k = 0; k < parts; k++) if (keyParts[k][r] == null) all = false
+            if (all) source[kept++] = r
         }
-        Map<Object, Integer> ids = null
-        if (mapped) {
-            ids = new HashMap<>()
-            Map<Object, Integer> seen = ids
-            data = (List<Map<String, Object>>) data.collect { Map<String, Object> row ->
-                def k = keyOf(keyColumns.collect { row[it] })
-                Integer id = seen.get(k)
-                if (id == null) { id = seen.size(); seen.put(k, id) }
-                Map<String, Object> copy = new LinkedHashMap<>(row)
-                copy['#id'] = id
-                (Map<String, Object>) copy
-            }
+        n = kept
+        if (n > MAX_ROWS) {
+            throw new UnsupportedOperationException("join: the build side has $n rows, more than xolve.join.maxBuildRows (${MAX_ROWS})")
         }
-        int n = data.size()
+        LongIds longIds = mapped && parts == 1 && fields[keyColumns[0]].type instanceof ArrowType.Int ? new LongIds(n) : null
+        Map<Object, Integer> ids = mapped && longIds == null ? new HashMap<Object, Integer>(Math.max(16, n * 2)) : null
         int[] keys = new int[n]
-        for (int r = 0; r < n; r++) keys[r] = ((Number) data[r][key]).intValue()
-        int[] sorted = keys.clone()
-        Arrays.sort(sorted)
-        boolean unique = true
-        for (int r = 1; r < n && unique; r++) unique = sorted[r] != sorted[r - 1]
+        for (int i = 0; i < n; i++) {
+            int r = source[i]
+            if (!mapped) { keys[i] = ((Number) keyParts[0][r]).intValue(); continue }
+            if (longIds != null) { keys[i] = longIds.add(((Number) keyParts[0][r]).longValue()); continue }
+            Object k
+            if (parts == 1) k = keyPart(keyParts[0][r])
+            else {
+                List<Object> several = new ArrayList<>(parts)
+                for (int j = 0; j < parts; j++) several.add(keyPart(keyParts[j][r]))
+                k = several
+            }
+            Integer id = ids.get(k)
+            if (id == null) { id = ids.size(); ids.put(k, id) }
+            keys[i] = id.intValue()
+        }
+        // by key, then build order: shows whether keys repeat, and puts the rows of one together
+        long[] order = new long[n]
+        for (int i = 0; i < n; i++) order[i] = (((long) keys[i]) << 32) | (long) i
+        Arrays.sort(order)
+        int groups = 0
+        for (int i = 0; i < n; i++) if (i == 0 || (int) (order[i] >> 32) != (int) (order[i - 1] >> 32)) groups++
         int[] firstRows, distinct, counts = null
-        if (unique) {
+        if (groups == n) {
             distinct = keys
             firstRows = new int[n]
             for (int r = 0; r < n; r++) firstRows[r] = r
         } else {
             // one-to-many: the rows of a key together (in build order), each key pointing at its first
-            List<Map<String, Object>> ordered = new ArrayList<>(data)
-            ordered.sort(Comparator.comparingInt { Map<String, Object> m -> ((Number) m[key]).intValue() })   // stable
-            data = ordered
-            for (int r = 0; r < n; r++) keys[r] = ((Number) data[r][key]).intValue()
+            int[] together = new int[n]
             counts = new int[n]
-            List<Integer> starts = []
-            for (int r = 0; r < n; r++) {
-                if (r == 0 || keys[r] != keys[r - 1]) starts << r
-                counts[starts.last()]++
+            firstRows = new int[groups]
+            distinct = new int[groups]
+            int g = -1
+            for (int i = 0; i < n; i++) {
+                int k = (int) (order[i] >> 32)
+                together[i] = source[(int) order[i]]
+                if (i == 0 || k != (int) (order[i - 1] >> 32)) { g++; firstRows[g] = i; distinct[g] = k }
+                counts[firstRows[g]]++
             }
-            firstRows = starts as int[]
-            distinct = new int[firstRows.length]
-            for (int i = 0; i < firstRows.length; i++) distinct[i] = keys[firstRows[i]]
+            source = together
         }
         Map<String, Column> columns = [:]
-        wanted.each { String out, String c -> columns[out] = column(out, fields[c].type, data.collect { it[c] }) }
+        for (Map.Entry<String, String> w : wanted.entrySet()) {
+            Object[] from = data.get(w.value), values = new Object[n]
+            for (int i = 0; i < n; i++) values[i] = from[source[i]]
+            columns.put(w.key, column(w.key, fields.get(w.value).type, values))
+        }
         def table = layout(name, key, distinct, firstRows, n, counts, columns)
         table.ids = ids
+        table.longIds = longIds
         table.keyColumns = mapped ? keyColumns : null
         table
+    }
+
+    /** distinct whole numbers -> dense ids in order of arrival: open addressing over primitive arrays */
+    @CompileStatic
+    static final class LongIds {
+        private static final long MIX = -7046029254386353131L   // 2^64 / the golden ratio
+        private final long[] keys
+        private final int[] ids
+        private final int shift
+        private int size
+
+        long bytes() { keys.length * 12L }
+
+        LongIds(int most) {
+            int capacity = Integer.highestOneBit(Math.max(8, most) * 2 - 1) * 2
+            keys = new long[capacity]
+            ids = new int[capacity]
+            Arrays.fill(ids, -1)
+            shift = Long.numberOfLeadingZeros((long) capacity) + 1
+        }
+
+        int add(long key) {
+            int mask = ids.length - 1, s = (int) ((key * MIX) >>> shift)
+            while (ids[s] >= 0) {
+                if (keys[s] == key) return ids[s]
+                s = (s + 1) & mask
+            }
+            keys[s] = key
+            ids[s] = size
+            size++
+        }
+
+        /** the key's id, or -1 */
+        int get(long key) {
+            long[] keys = this.keys
+            int[] ids = this.ids
+            int mask = ids.length - 1, s = (int) ((key * MIX) >>> shift)
+            while (ids[s] >= 0) {
+                if (keys[s] == key) return ids[s]
+                s = (s + 1) & mask
+            }
+            -1
+        }
     }
 
     /**
@@ -198,10 +303,11 @@ class JoinTable {
         throw new UnsupportedOperationException("join: a key value of type ${v.getClass().simpleName}; keys are integers or strings")
     }
 
-    boolean isMapped() { ids != null }
+    boolean isMapped() { ids != null || longIds != null }
 
     /** a mapped key's id, or -1 (no build row has it) */
     int idOf(Object key) {
+        if (longIds != null) return key instanceof Number ? longIds.get(((Number) key).longValue()) : -1
         Integer id = ids.get(key)
         id == null ? -1 : id
     }
@@ -249,9 +355,10 @@ class JoinTable {
         h & mask
     }
 
-    private static Column column(String name, ArrowType type, List<Object> values) {
-        int n = values.size()
-        boolean nulls = values.any { it == null }
+    private static Column column(String name, ArrowType type, Object[] values) {
+        int n = values.length
+        boolean nulls = false
+        for (int r = 0; r < n && !nulls; r++) nulls = values[r] == null
         ByteArray valid = null
         if (nulls) {
             valid = new ByteArray(Math.max(1, n))
@@ -276,16 +383,19 @@ class JoinTable {
                     for (int r = 0; r < n; r++) a.set(r, values[r] == null ? 0f : ((Number) values[r]).floatValue())
                     array = a
             }
-            return new Column(name, kt, array, valid, values)
+            return new Column(name, kt, array, valid, Arrays.asList(values))
         }
         String host = type instanceof ArrowType.Utf8 ? 'string' : type instanceof ArrowType.Int ? 'long' : 'other'
-        new Column(name, host, null, null, values)
+        new Column(name, host, null, null, Arrays.asList(values))
     }
 
     /** the build row of a key, or -1: the host-side probe, for row-at-a-time evaluation */
     int rowOf(Object key) {
-        if (key == null) return -1
-        int k = ((Number) key).intValue()
+        key == null ? -1 : rowOfInt(((Number) key).intValue())
+    }
+
+    /** the same for an INT key (or a mapped key's id) */
+    int rowOfInt(int k) {
         if (mode == 'array') {
             long i = (long) k - minKey
             return i >= 0 && i < range ? hostTable[(int) i] : -1
@@ -319,10 +429,18 @@ class JoinTable {
      * the host keeps it (a boxed number, or a string's characters).
      */
     long estimatedBytes() {
+        if (estimated < 0) estimated = estimate()
+        estimated
+    }
+
+    private volatile long estimated = -1L
+
+    private long estimate() {
         long bytes = hostTable.length * 8L                        // IntArray and int[]
         if (ids != null) bytes += ids.size() * 64L                // the key map: entries, boxed keys
         if (counts != null) bytes += counts.length * 4L
-        columns.values().each { Column c ->
+        if (longIds != null) bytes += longIds.bytes()
+        for (Column c : columns.values()) {
             if (c.kernelType) bytes += rows * (c.type == 'double' ? 8L : 4L)
             if (c.valid != null) bytes += rows
             for (Object v : c.host) bytes += v instanceof CharSequence ? 40L + 2L * ((CharSequence) v).length() : 16L

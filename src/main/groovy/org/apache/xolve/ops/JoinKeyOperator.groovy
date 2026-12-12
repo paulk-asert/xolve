@@ -67,7 +67,9 @@ class JoinKeyOperator implements Operator {
         if (in !== boundTo) bind(in)
         List<FieldVector> vectors = keys.collect { in.vector(it) }
         int n = in.rowCount
-        for (int r = 0; r < n; r++) {
+        boolean whole = table.longIds != null && (vectors[0] instanceof IntVector || vectors[0] instanceof BigIntVector)
+        if (whole) lookUp(vectors[0], in, n)
+        else for (int r = 0; r < n; r++) {
             if (!in.isSelected(r)) { ids.setNull(r); continue }
             Object key
             if (vectors.size() == 1) {
@@ -89,6 +91,24 @@ class JoinKeyOperator implements Operator {
         stats.detail = String.format('%,d keys found', found)
         stats.nanos += System.nanoTime() - start
         out
+    }
+
+    /** one INT or BIGINT key: read on raw memory, looked up without an object */
+    private void lookUp(FieldVector v, DeviceBatch in, int n) {
+        if (n == 0) return
+        def table = this.table.longIds
+        boolean wide = v instanceof BigIntVector, nulls = v.nullCount > 0, all = in.selection == null
+        def values = java.lang.foreign.MemorySegment.ofAddress(v.dataBuffer.memoryAddress()).reinterpret(n * (wide ? 8L : 4L))
+        long hits = 0L
+        for (int r = 0; r < n; r++) {
+            int id = -1
+            if ((all || in.isSelected(r)) && !(nulls && v.isNull(r))) {
+                id = table.get(wide ? values.getAtIndex(java.lang.foreign.ValueLayout.JAVA_LONG, r) : (long) values.getAtIndex(java.lang.foreign.ValueLayout.JAVA_INT, r))
+            }
+            if (id < 0) ids.setNull(r)
+            else { ids.setInt(r, id); hits++ }
+        }
+        found += hits
     }
 
     /** one key column's value, as the table's map holds it (see JoinTable.keyPart) */

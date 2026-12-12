@@ -292,8 +292,8 @@ case class XolveJoinExec(output: Seq[Attribute], spec: SparkJoin.Spec, backend: 
     val s = spec
     val b = backend
     streamed.executeColumnar().mapPartitions { batches =>
-      val rows = XolveBroadcastRows.rows(broadcast.value, types, v => SparkJoin.value(v))
-      val it = new SparkJoin.Partition(batches.asJava, rows, s, b)
+      val table = SparkJoin.table(broadcast.value, s, () => XolveBroadcastRows.columns(broadcast.value, types, v => SparkJoin.value(v)))
+      val it = new SparkJoin.Partition(batches.asJava, table, s, b)
       Option(TaskContext.get()).foreach(_.addTaskCompletionListener[Unit](_ => it.close()))
       it.asScala
     }

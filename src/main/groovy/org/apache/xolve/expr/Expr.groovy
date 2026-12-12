@@ -74,7 +74,7 @@ class Col extends Expr {
 @EqualsAndHashCode
 class Lit extends Expr {
     Number value
-    /** 'int', 'float' or 'double'; null means float */
+    /** 'int', 'long', 'float' or 'double'; null means float */
     String type
     boolean isPredicate() { false }
     void collectColumns(Set<String> into) {}

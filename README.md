@@ -183,7 +183,7 @@ are in its header comment).
 | `xolve-ginq/` | GINQ's SQL backend (GEP-26, a Groovy 7 preview) over Xolve's Flight SQL service and Apache Doris; only built when the Groovy 7 snapshot is in `~/.m2`, see DESIGN.md §5zk |
 | `xolve-airflow/` | the demo query as an Airflow 3.4 Dag (Java SDK, declared in Groovy), see its README |
 | `xolve-hop/` | Apache Hop (a spike): a Xolve query as a transform of a Hop pipeline, against Hop's own transforms, see DESIGN.md §5zs |
-| `xolve-spark/` | Xolve under Spark SQL: a `ColumnarRule` extension (Scala glue, Groovy translator and runtime) with partial aggregates inside Xolve's node, Spark's vector functions in Spark's arithmetic, a head start on `ORDER BY ... LIMIT`, Spark 4.3's nearest-by join, the same behind Apache Kyuubi and with Apache Celeborn's shuffle, see DESIGN.md §5e, §5zg, §5zh, §5zj, §5zv, §5zw, §5zx |
+| `xolve-spark/` | Xolve under Spark SQL: a `ColumnarRule` extension (Scala glue, Groovy translator and runtime) with partial aggregates inside Xolve's node, Spark's vector functions in Spark's arithmetic, a head start on `ORDER BY ... LIMIT`, Spark 4.3's nearest-by join, the same behind Apache Kyuubi and with Apache Celeborn's shuffle, see DESIGN.md §5e, §5zg, §5zh, §5zj, §5zv, §5zw, §5zx, §5zy |
 | `xolve-jitnn/` | jitNN models inside queries: zero-copy tensors over Arrow columns, k-means demo (needs jitNN installed locally and JDK 25, see DESIGN.md §5c) |
 
 ## Running
@@ -239,6 +239,7 @@ Spark SQL through the extension, and through Apache Gluten:
 ./gradlew :xolve-spark:sparkVectorBench -Pargs="/path/for/data 100000"   # vector_cosine_similarity: Spark alone, Xolve CPU and GPU
 ./gradlew :xolve-spark:sparkTopKBench -Pargs="/path/for/data 20000000 100000"   # ORDER BY ... LIMIT: Spark alone, Xolve without and with top k
 ./gradlew :xolve-spark:sparkNearestBench -Pargs="/path/for/data 100000"   # nearest-by join: Spark alone, written by hand, and Xolve
+./gradlew :xolve-spark:sparkTpch -Pargs="dir=/path/for/data sf=1"   # the TPC-H queries: the same answers, what Xolve takes and why it leaves the rest
 ./gradlew :xolve-spark:sparkVectorGpu                            # Spark's vector functions on the device against Spark alone
 ./gradlew :xolve-spark:kyuubiDemo   # Spark through Apache Kyuubi (downloads Kyuubi and Spark, ~0.85 GB, once; macOS/Linux)
 ./gradlew :xolve-spark:celebornDemo # Spark's shuffle through Apache Celeborn (downloads Celeborn, ~0.43 GB, once; macOS/Linux)

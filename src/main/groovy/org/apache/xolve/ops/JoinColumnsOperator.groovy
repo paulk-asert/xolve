@@ -4,10 +4,12 @@ import groovy.transform.CompileStatic
 import org.apache.arrow.memory.BufferAllocator
 import org.apache.arrow.vector.BigIntVector
 import org.apache.arrow.vector.FieldVector
+import org.apache.arrow.vector.IntVector
 import org.apache.arrow.vector.VarCharVector
 import org.apache.arrow.vector.types.pojo.ArrowType
 import org.apache.arrow.vector.types.pojo.Field
 import org.apache.arrow.vector.types.pojo.FieldType
+import org.apache.xolve.expr.Col
 import org.apache.xolve.expr.JoinValue
 import org.apache.xolve.expr.RowEvaluator
 import org.apache.xolve.memory.DeviceBatch
@@ -55,6 +57,14 @@ class JoinColumnsOperator implements Operator {
         if (in == null) return null
         long start = System.nanoTime()
         if (in !== boundTo) bind(in)
+        if (copy(in)) {
+            out.selection = in.selection
+            out.rowCount = in.rowCount
+            stats.batches++
+            stats.rowsOut += in.selectedCount()
+            stats.nanos += System.nanoTime() - start
+            return out
+        }
         def row = { String c ->
             def o = in.vector(c).getObject(currentRow)
             o instanceof org.apache.arrow.vector.util.Text ? o.toString() : o
@@ -79,6 +89,59 @@ class JoinColumnsOperator implements Operator {
         stats.rowsOut += selected
         stats.nanos += System.nanoTime() - start
         out
+    }
+
+    /**
+     * The usual case, every column looked up by one INT column (a key, or a mapped key's id): the build
+     * row of each row first, then a typed loop per column. False if a key is something else.
+     */
+    private boolean copy(DeviceBatch in) {
+        for (JoinValue v : values.values()) if (!(v.key instanceof Col) || !(in.vector(((Col) v.key).name) instanceof IntVector)) return false
+        int n = in.rowCount
+        if (rows.length < n) rows = new int[Math.max(n, in.capacity)]
+        JoinTable table = null
+        String key = null
+        for (Map.Entry<String, JoinValue> e : values.entrySet()) {
+            def v = e.value
+            if (!v.table.is(table) || ((Col) v.key).name != key) {
+                table = v.table
+                key = ((Col) v.key).name
+                find(table, (IntVector) in.vector(key), in, n)
+            }
+            def vec = outVecs.get(e.key)
+            def column = table.column(v.column)
+            vec.reset()
+            if (vec instanceof VarCharVector) strings((VarCharVector) vec, column.utf8Values, n)
+            else longs((BigIntVector) vec, column, n)
+        }
+        true
+    }
+
+    /** by row: its build row, or -1 */
+    private int[] rows = new int[0]
+
+    private void find(JoinTable table, IntVector keys, DeviceBatch in, int n) {
+        boolean all = in.selection == null, nulls = keys.nullCount > 0
+        int[] rows = this.rows
+        for (int r = 0; r < n; r++) rows[r] = (all || in.isSelected(r)) && !(nulls && keys.isNull(r)) ? table.rowOfInt(keys.get(r)) : -1
+    }
+
+    private void longs(BigIntVector to, JoinTable.Column from, int n) {
+        long[] values = from.longValues
+        List<Object> host = from.host
+        int[] rows = this.rows
+        for (int r = 0; r < n; r++) {
+            int b = rows[r]
+            if (b < 0 || host.get(b) == null) to.setNull(r) else to.setSafe(r, values[b])
+        }
+    }
+
+    private void strings(VarCharVector to, byte[][] from, int n) {
+        int[] rows = this.rows
+        for (int r = 0; r < n; r++) {
+            byte[] b = rows[r] < 0 ? (byte[]) null : from[rows[r]]
+            if (b == null) to.setNull(r) else to.setSafe(r, b)
+        }
     }
 
     private int currentRow

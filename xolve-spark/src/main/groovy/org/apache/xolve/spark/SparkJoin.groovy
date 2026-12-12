@@ -29,6 +29,8 @@ import org.apache.xolve.memory.DeviceColumn
 import org.apache.xolve.ops.JoinTable
 import org.apache.xolve.ops.Operator
 
+import java.lang.foreign.MemorySegment
+import java.lang.foreign.ValueLayout
 import java.nio.charset.StandardCharsets
 
 /**
@@ -62,6 +64,7 @@ class SparkJoin {
     /** the Arrow field Xolve holds a Spark column in, or null if it can't */
     static Field field(String name, DataType t) {
         if (t instanceof IntegerType) return DeviceColumn.int32(name)
+        if (t instanceof DateType) return DeviceColumn.date32(name)
         if (t instanceof FloatType) return DeviceColumn.float4(name)
         if (t instanceof DoubleType) return DeviceColumn.float8(name)
         if (t instanceof LongType) return new Field(name, FieldType.nullable(new ArrowType.Int(64, true)), null)
@@ -139,6 +142,40 @@ class SparkJoin {
 
     // ---- executors
 
+    private static Map<String, String> wanted(Spec spec) {
+        spec.outputs.findAll { it.startsWith('b') }.collectEntries { [it, it] } as Map<String, String>
+    }
+
+    /** each broadcast relation's join tables, by the join's spec: one build for an executor's tasks, gone with the relation */
+    private static final Map<Object, Map<String, JoinTable>> TABLES = Collections.synchronizedMap(new WeakHashMap<Object, Map<String, JoinTable>>())
+    /** tables built, for the tests */
+    static final java.util.concurrent.atomic.AtomicLong tablesBuilt = new java.util.concurrent.atomic.AtomicLong()
+
+    /** the join table of a broadcast relation; {@code columns} reads it, by build column, as Java values */
+    static JoinTable table(Object relation, Spec spec, java.util.function.Supplier<Object[][]> columns) {
+        Map<String, JoinTable> tables = TABLES.computeIfAbsent(relation) { new HashMap<String, JoinTable>() }
+        String id = "$spec.buildKeys $spec.buildTypes $spec.direct ${wanted(spec).keySet()}"
+        synchronized (tables) {
+            def t = tables.get(id)
+            if (t == null) {
+                tablesBuilt.incrementAndGet()
+                t = build(spec, columns.get())
+                tables.put(id, t)
+            }
+            t
+        }
+    }
+
+    private static JoinTable build(Spec spec, Object[][] data) {
+        Map<String, Field> fields = new LinkedHashMap<>()
+        Map<String, Object[]> columns = new LinkedHashMap<>()
+        spec.buildTypes.eachWithIndex { DataType t, int j ->
+            def f = field(build(j), t)
+            if (f != null) { fields[build(j)] = f; columns[build(j)] = data[j] }
+        }
+        JoinTable.fromColumns('broadcast', data.length == 0 ? 0 : data[0].length, columns, fields, spec.buildKeys.collect { build(it) }, wanted(spec), spec.direct)
+    }
+
     /** Spark's columnar batches as Xolve batches: numeric columns in device columns, BIGINTs and strings in Arrow vectors */
     @CompileStatic
     static class BatchSource implements Operator {
@@ -198,18 +235,16 @@ class SparkJoin {
                 def v = (VarCharVector) to
                 v.reset()
                 for (int r = 0; r < n; r++) if (from.isNullAt(r)) v.setNull(r) else v.setSafe(r, from.getUTF8String(r).getBytes())
-            } else if (to instanceof IntVector) {
-                def v = (IntVector) to
-                for (int r = 0; r < n; r++) if (from.isNullAt(r)) v.setNull(r) else v.set(r, from.getInt(r))
-            } else if (to instanceof Float4Vector) {
-                def v = (Float4Vector) to
-                for (int r = 0; r < n; r++) if (from.isNullAt(r)) v.setNull(r) else v.set(r, from.getFloat(r))
-            } else if (to instanceof Float8Vector) {
-                def v = (Float8Vector) to
-                for (int r = 0; r < n; r++) if (from.isNullAt(r)) v.setNull(r) else v.set(r, from.getDouble(r))
             } else {
-                def v = (BigIntVector) to
-                for (int r = 0; r < n; r++) if (from.isNullAt(r)) v.setNull(r) else v.setSafe(r, from.getLong(r))
+                // Spark's vectors hand out a range as an array; NULL rows have some value there, hidden by the validity
+                def data = MemorySegment.ofAddress(to.dataBuffer.memoryAddress()).reinterpret(to.dataBuffer.capacity())
+                if (to instanceof BigIntVector) MemorySegment.copy(from.getLongs(0, n), 0, data, ValueLayout.JAVA_LONG, 0L, n)
+                else if (to instanceof Float4Vector) MemorySegment.copy(from.getFloats(0, n), 0, data, ValueLayout.JAVA_FLOAT, 0L, n)
+                else if (to instanceof Float8Vector) MemorySegment.copy(from.getDoubles(0, n), 0, data, ValueLayout.JAVA_DOUBLE, 0L, n)
+                else MemorySegment.copy(from.getInts(0, n), 0, data, ValueLayout.JAVA_INT, 0L, n)
+                to.validityBuffer.setOne(0, (n + 7) >> 3)
+                if (from.hasNull()) for (int r = 0; r < n; r++) if (from.isNullAt(r)) to.setNull(r)
+                to.valueCount = n
             }
         }
 
@@ -217,9 +252,8 @@ class SparkJoin {
     }
 
     /**
-     * One partition of the streamed side, joined: the table is built from the broadcast rows
-     * (by build column position, values as Java objects: Integer, Long, Float, Double, String), then
-     * Xolve's join pipeline runs over the partition's batches, and each result goes back to Spark
+     * One partition of the streamed side, joined: Xolve's join pipeline runs over the partition's
+     * batches, against the table its executor built once from the broadcast rows ({@link #table}), and each result goes back to Spark
      * compacted (Spark batches have no selection vector) into Arrow vectors.
      */
     @CompileStatic
@@ -233,18 +267,9 @@ class SparkJoin {
         private boolean done
         private final List<FieldVector> outVectors = []
 
-        Partition(java.util.Iterator<ColumnarBatch> batches, List<Object[]> buildRows, Spec spec, String backendName) {
+        Partition(java.util.Iterator<ColumnarBatch> batches, JoinTable table, Spec spec, String backendName) {
             this.spec = spec
-            Map<String, Field> buildFields = new LinkedHashMap<>()
-            spec.buildTypes.eachWithIndex { DataType t, int j -> def f = field(build(j), t); if (f != null) buildFields[build(j)] = f }
-            List<Map<String, Object>> rows = new ArrayList<>(buildRows.size())
-            for (Object[] r : buildRows) {
-                Map<String, Object> m = new LinkedHashMap<>()
-                for (int j = 0; j < r.length; j++) m[build(j)] = r[j]
-                rows << m
-            }
-            Map<String, String> wanted = spec.outputs.findAll { it.startsWith('b') }.collectEntries { [it, it] } as Map<String, String>
-            def table = JoinTable.fromRows('broadcast', rows, buildFields, spec.buildKeys.collect { build(it) }, wanted, spec.direct)
+            Map<String, String> wanted = wanted(spec)
             def on = (0..<spec.probeKeys.size()).collect { int k -> [(probe(spec.probeKeys[k])): build(spec.buildKeys[k])] }
             Backend backend = backendName == 'cpu' || !TornadoBackend.available() ? new CpuBackend() : new TornadoBackend()
             def source = new BatchSource(batches, spec.probeTypes, allocator)

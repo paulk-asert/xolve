@@ -22,7 +22,8 @@ import java.lang.foreign.ValueLayout
 @CompileStatic
 class Compaction {
     static boolean supports(FieldVector v) {
-        v instanceof Float4Vector || v instanceof Float8Vector || v instanceof IntVector || v instanceof BigIntVector || v instanceof VarCharVector
+        v instanceof Float4Vector || v instanceof Float8Vector || v instanceof IntVector || v instanceof BigIntVector ||
+                v instanceof org.apache.arrow.vector.DateDayVector || v instanceof VarCharVector
     }
 
     /** an empty vector for compacting {@code src} into; {@code asBoolean}: an int 0/1 column becomes a BitVector */

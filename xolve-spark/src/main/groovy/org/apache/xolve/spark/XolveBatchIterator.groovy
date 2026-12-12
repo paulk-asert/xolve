@@ -23,6 +23,7 @@ import org.apache.xolve.ops.ParquetScan
 import uk.ac.manchester.tornado.api.types.arrays.DoubleArray
 import uk.ac.manchester.tornado.api.types.arrays.FloatArray
 import uk.ac.manchester.tornado.api.types.arrays.IntArray
+import uk.ac.manchester.tornado.api.types.arrays.LongArray
 
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
@@ -254,6 +255,7 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
             patchCount = 0
             deviceCols.each { Integer idx, DeviceColumn dc ->
                 if (DeviceColumn.isVector(dc.field)) stageVectors(batch.column(idx), dc, n)
+                else if (idx in t.nullTests) stageValidity(batch.column(idx), dc, n)
                 else stage(batch.column(idx), dc, n)
             }
             hostTests.each { String name, org.apache.xolve.expr.HostStringTest test ->
@@ -261,7 +263,13 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
                 def arrow = cv instanceof org.apache.spark.sql.vectorized.ArrowColumnVector ? ((org.apache.spark.sql.vectorized.ArrowColumnVector) cv).valueVector : null
                 // an Arrow string column (Spark's Arrow cache): its bytes read in place, no UTF8String per row
                 if (arrow instanceof org.apache.arrow.vector.VarCharVector) test.fill((org.apache.arrow.vector.VarCharVector) arrow, null, null, hostCols[name], n)
-                else test.fill({ int r -> cv.isNullAt(r) ? (byte[]) null : cv.getUTF8String(r).getBytes() } as java.util.function.IntFunction<byte[]>, hostCols[name], n)
+                else if (cv instanceof WritableColumnVector && ((WritableColumnVector) cv).hasDictionary()) {
+                    // Spark's Parquet reader leaves a dictionary page's strings as codes: each distinct one is tested once a batch
+                    int[] codes = ((WritableColumnVector) cv).dictionaryIds.getInts(0, n)
+                    if (cv.hasNull()) for (int r = 0; r < n; r++) if (cv.isNullAt(r)) codes[r] = -1
+                    test.fillCoded(codes, new Utf8Bytes(cv), hostCols[name], n)
+                }
+                else test.fill(new Utf8Bytes(cv), hostCols[name], n)
             }
             this.batch.rowCount = n
             stageNanos.addAndGet(System.nanoTime() - staging)
@@ -288,6 +296,16 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
         batches.incrementAndGet()
         rowsIn.addAndGet(n)
         stepIn = in; stepOut = out; stepN = n
+    }
+
+    /** a string column's bytes by row, null for NULL: a class, as a Groovy closure costs more than the test it feeds */
+    @CompileStatic
+    private static final class Utf8Bytes implements java.util.function.IntFunction<byte[]> {
+        private final ColumnVector cv
+
+        Utf8Bytes(ColumnVector cv) { this.cv = cv }
+
+        byte[] apply(int r) { cv.isNullAt(r) ? (byte[]) null : cv.getUTF8String(r).getBytes() }
     }
 
     static final AtomicLong scanNanos = new AtomicLong(), outputNanos = new AtomicLong()
@@ -368,7 +386,7 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
     private static void stage(ColumnVector cv, DeviceColumn dc, int n) {
         if (cv instanceof org.apache.spark.sql.vectorized.ArrowColumnVector) {
             def av = ((org.apache.spark.sql.vectorized.ArrowColumnVector) cv).valueVector
-            if (av instanceof org.apache.arrow.vector.BaseFixedWidthVector && ((org.apache.arrow.vector.BaseFixedWidthVector) av).typeWidth == (dc.kernelType == 'double' ? 8 : 4)) {
+            if (av instanceof org.apache.arrow.vector.BaseFixedWidthVector && ((org.apache.arrow.vector.BaseFixedWidthVector) av).typeWidth == (dc.kernelType in ['double', 'long'] ? 8 : 4)) {
                 def src = (org.apache.arrow.vector.BaseFixedWidthVector) av
                 dc.vector.dataBuffer.setBytes(0, src.dataBuffer, 0, (long) n * src.typeWidth)
                 dc.vector.validityBuffer.setBytes(0, src.validityBuffer, 0, (long) ((n + 7) >> 3))
@@ -380,8 +398,14 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
         switch (dc.kernelType) {
             case 'float': MemorySegment.copy(cv.getFloats(0, n), 0, ((FloatArray) dc.values).segment, ValueLayout.JAVA_FLOAT, 0, n); break
             case 'double': MemorySegment.copy(cv.getDoubles(0, n), 0, ((DoubleArray) dc.values).segment, ValueLayout.JAVA_DOUBLE, 0, n); break
+            case 'long': MemorySegment.copy(cv.getLongs(0, n), 0, ((LongArray) dc.values).segment, ValueLayout.JAVA_LONG, 0, n); break
             default: MemorySegment.copy(cv.getInts(0, n), 0, ((IntArray) dc.values).segment, ValueLayout.JAVA_INT, 0, n)
         }
+        stageValidity(cv, dc, n)
+    }
+
+    /** the validity bits alone: all a column needs when only IS [NOT] NULL is asked of it */
+    private static void stageValidity(ColumnVector cv, DeviceColumn dc, int n) {
         dc.vector.validityBuffer.setOne(0, (n + 7) >> 3)
         if (cv.hasNull()) for (int i = 0; i < n; i++) if (cv.isNullAt(i)) dc.setNull(i)
         dc.valueCount = n
@@ -540,6 +564,17 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
             case TimestampType:
             case TimestampNTZType:
                 for (int i = 0; i < k; i++) { int r = sel[i]; if (nulls && src.isNullAt(r)) dst.putNull(i) else dst.putLong(i, src.getLong(r)) }
+                break
+            case DecimalType:
+                // Spark's own vectors hold a decimal of up to 18 digits unscaled, as an int or a long
+                int digits = ((DecimalType) dt).precision(), scale = ((DecimalType) dt).scale()
+                if (src instanceof WritableColumnVector && digits <= Decimal.MAX_INT_DIGITS()) {
+                    for (int i = 0; i < k; i++) { int r = sel[i]; if (nulls && src.isNullAt(r)) dst.putNull(i) else dst.putInt(i, src.getInt(r)) }
+                } else if (src instanceof WritableColumnVector && digits <= Decimal.MAX_LONG_DIGITS()) {
+                    for (int i = 0; i < k; i++) { int r = sel[i]; if (nulls && src.isNullAt(r)) dst.putNull(i) else dst.putLong(i, src.getLong(r)) }
+                } else {
+                    for (int i = 0; i < k; i++) { int r = sel[i]; if (src.isNullAt(r)) dst.putNull(i) else dst.putDecimal(i, src.getDecimal(r, digits, scale), digits) }
+                }
                 break
             default:
                 for (int i = 0; i < k; i++) copy(src, sel[i], dst, i, dt, computed)
