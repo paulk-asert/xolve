@@ -403,6 +403,28 @@ class Query {
         fused(scan, filter, key, range, aggs, projections, backend, allocator, i)
     }
 
+    /** how far from 0 an INTEGER expression's values can be, by the scan's statistics (infinite if they don't say); null if it isn't an INTEGER */
+    private static Double magnitude(Expr e, Scan scan) {
+        if (e instanceof JoinValue) return ((JoinValue) e).table.column(((JoinValue) e).column).type == 'int' ? Double.POSITIVE_INFINITY : null
+        if (e instanceof org.apache.xolve.expr.Lit) {
+            def v = ((org.apache.xolve.expr.Lit) e).value
+            return v instanceof Integer || (v instanceof Number && ((org.apache.xolve.expr.Lit) e).type == 'int') ? Math.abs(((Number) v).doubleValue()) : null
+        }
+        if (e instanceof org.apache.xolve.expr.Col) {
+            String name = ((org.apache.xolve.expr.Col) e).name
+            def field = scan.outputFields[name]
+            if (field == null || !org.apache.xolve.memory.DeviceColumn.isInt32(field.type)) return null
+            def range = scan.intRange(name)
+            return range == null ? Double.POSITIVE_INFINITY : Math.max(Math.abs((double) range[0]), Math.abs((double) range[1]))
+        }
+        if (e instanceof org.apache.xolve.expr.Case) {
+            def c = (org.apache.xolve.expr.Case) e
+            def known = (c.values + [c.otherwise]).collect { Expr v -> v == null ? null : magnitude(v, scan) }.findAll { it != null }
+            return known ? known.max() : null
+        }
+        null
+    }
+
     /** the fused operator, or null if the kernel can't do it (DOUBLE values, a non-device column...) */
     private List fused(Scan scan, Expr filter, String key, int[] range, List<HashAggregate.Agg> aggs,
                        Map<String, Expr> projections, Backend backend, BufferAllocator allocator, int i) {
@@ -410,6 +432,12 @@ class Query {
         List<Expr> values = aggs.collect { HashAggregate.Agg a ->
             a.column == null ? (Expr) null : projections != null && projections.containsKey(a.column) ? projections[a.column]
                     : (Expr) new org.apache.xolve.expr.Col(a.column)
+        }
+        // the kernel adds up a batch in float: integers only where that is exact (else HashAggregate, in double)
+        for (int k = 0; k < values.size(); k++) {
+            if (aggs[k].fn == HashAggregate.Fn.COUNT) continue
+            Double most = magnitude(values[k], scan)
+            if (most != null && most * (aggs[k].fn in [HashAggregate.Fn.SUM, HashAggregate.Fn.AVG] ? batchSize : 1) > (1 << 24)) return null
         }
         try {
             [new FusedAggregate(scan, filter, key, range, aggs, values, backend, allocator, batchSize), i + 1]

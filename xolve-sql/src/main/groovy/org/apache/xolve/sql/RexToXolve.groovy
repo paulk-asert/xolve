@@ -380,12 +380,18 @@ class RexToXolve {
     private Typed caseWhen(RexCall c, String type) {
         List<Expr> conditions = [], values = []
         int n = c.operands.size()
+        // a kernel's computed INTEGERs are floats, exact to 2^24: one that can be larger is computed in double
+        if (type == 'int' && (0..<n).any { int i -> (i % 2 == 1 || i == n - 1) && !smallInteger(c.operands[i]) }) type = 'double'
         for (int i = 0; i + 1 < n; i += 2) {
             conditions << predicate(c.operands[i])
             values << value(translate(c.operands[i + 1]), type, c)
         }
         Expr otherwise = n % 2 == 1 ? value(translate(c.operands[n - 1]), type, c) : null
         new Typed(new Case(conditions, values, otherwise), type)
+    }
+
+    private static boolean smallInteger(RexNode e) {
+        e instanceof RexLiteral && (((RexLiteral) e).isNull() || Math.abs(((RexLiteral) e).getValueAs(BigDecimal).doubleValue()) <= (1 << 24))
     }
 
     private Expr value(Typed t, String type, RexCall c) {

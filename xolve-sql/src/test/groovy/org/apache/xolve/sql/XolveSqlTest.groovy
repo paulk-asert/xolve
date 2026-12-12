@@ -122,6 +122,40 @@ class XolveSqlTest {
                 .table('places', dir.resolve('places.parquet')).table('orders', dir.resolve('orders.parquet'))
     }
 
+    @Test
+    void aSumOfIntegersIsABigintAndNeverClamped() {
+        write(dir.resolve('big.parquet'), 'message big { required int32 i; required int64 l; }',
+                (0..<10).collect { int n -> [i: 2_000_000_000 + n, l: (Object) (1L << 50) + n] })
+        def sql = new XolveSql().table('big', dir.resolve('big.parquet'))
+        def r = sql.execute('SELECT SUM(i) AS s, COUNT(*) AS n FROM big', new CpuBackend())
+        assert r.rows == [[20_000_000_045L, 10L]] && r.plan.types[0] == SqlTypeName.BIGINT
+        // a total past 2^53, which a double may not hold
+        def e = org.junit.jupiter.api.Assertions.assertThrows(RexToXolve.Refused) { sql.execute('SELECT SUM(l) AS s FROM big', new CpuBackend()) }
+        assert e.message.contains('past what Xolve computes exactly')
+    }
+
+    @Test
+    void integersPastAFloatsPrecisionAggregateExactly() {
+        List<Map<String, Object>> rows = (0..<5000).collect { int n -> [g: n % 3, i: n % 11 == 0 ? null : (Object) (2_000_000_000 - 7 * n), small: n % 5, mid: 16_000_000 + n] }
+        write(dir.resolve('ints.parquet'), 'message ints { required int32 g; optional int32 i; required int32 small; required int32 mid; }', rows)
+        def sql = new XolveSql().table('ints', dir.resolve('ints.parquet'))
+        ['i', 'small', 'mid'].each { String c ->
+            ['1 = 1': { true }, 'g <> 1': { it.g != 1 }].each { String where, Closure<Boolean> keep ->
+                def r = sql.execute("SELECT g, SUM($c) AS s, MIN($c) AS lo, MAX($c) AS hi, SUM(CASE WHEN small > 2 THEN $c END) AS part, COUNT(*) AS n FROM ints WHERE $where GROUP BY g ORDER BY g", new CpuBackend())
+                def expected = rows.findAll(keep).groupBy { it.g }.sort { it.key }.collect { g, rs ->
+                    def v = rs*.get(c).findAll { it != null }
+                    [g, v.sum { it as long }, v.min(), v.max(), rs.findAll { it.small > 2 && it[c] != null }.sum { it[c] as long }, rs.size() as long]
+                }
+                assert r.rows == expected
+            }
+        }
+        assert sql.execute("SELECT CASE WHEN g = 1 THEN i ELSE mid END AS v FROM ints WHERE mid < 16000006", new CpuBackend()).rows ==
+                rows.take(6).collect { [it.g == 1 ? it.i : it.mid] }
+        // small ones still go through the fused kernel
+        def fused = { String c -> sql.execute("SELECT g, SUM($c) AS s, MAX($c) AS hi FROM ints GROUP BY g", new CpuBackend()).profile.any { it.contains('FusedAggregate') } }
+        assert fused('small') && !fused('mid') && !fused('i')
+    }
+
     static void write(Path path, String schema, List<Map<String, Object>> rows) {
         def type = org.apache.parquet.schema.MessageTypeParser.parseMessageType(schema)
         def factory = new org.apache.parquet.example.data.simple.SimpleGroupFactory(type)

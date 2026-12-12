@@ -22,6 +22,8 @@ import org.apache.calcite.rel.core.TableScan
 import org.apache.calcite.rel.core.Values
 import org.apache.calcite.rel.rules.CoreRules
 import org.apache.calcite.rel.type.RelDataType
+import org.apache.calcite.rel.type.RelDataTypeFactory
+import org.apache.calcite.rel.type.RelDataTypeSystemImpl
 import org.apache.calcite.rex.RexCall
 import org.apache.calcite.rex.RexLiteral
 import org.apache.calcite.rex.RexUtil
@@ -253,10 +255,20 @@ class XolveSql {
         String toString() { text }
     }
 
+    /** a SUM of integers is a BIGINT, as in most engines: Calcite's default is the column's own type, which a total soon outgrows */
+    private static final RelDataTypeSystemImpl TYPES = new RelDataTypeSystemImpl() {
+        @Override
+        RelDataType deriveSumType(RelDataTypeFactory types, RelDataType argument) {
+            argument.sqlTypeName in SqlTypeName.INT_TYPES ?
+                    types.createTypeWithNullability(types.createSqlType(SqlTypeName.BIGINT), argument.nullable) : super.deriveSumType(types, argument)
+        }
+    }
+
     /** Calcite's logical plan for a query, after the rules that line it up for fusion */
     RelNode rel(String sql) {
         def config = Frameworks.newConfigBuilder()
                 .defaultSchema(schema)
+                .typeSystem(TYPES)
                 // identifiers as written, matched case-insensitively; double quotes for quoting
                 .parserConfig(SqlParser.config().withLex(Lex.JAVA).withQuoting(org.apache.calcite.avatica.util.Quoting.DOUBLE_QUOTE)
                         .withCaseSensitive(false))
@@ -873,16 +885,23 @@ class XolveSql {
     /**
      * Values in their SQL type's Java form. Integer types are exact (an INTEGER AVG truncates, as
      * in Calcite); floating point keeps Xolve's precision (a SUM over REAL is accumulated in double).
+     * Sums are accumulated in double, so an integer one past 2^53 might not be exact, and is refused.
      */
     static Object coerce(Object v, SqlTypeName type) {
         if (v == null) return null
         switch (type) {
             case SqlTypeName.BOOLEAN: return v instanceof Number ? ((Number) v).intValue() != 0 : v
-            case SqlTypeName.INTEGER: return ((Number) v).intValue()
-            case SqlTypeName.BIGINT: return ((Number) v).longValue()
+            case SqlTypeName.INTEGER: return integer((Number) v, Integer.MAX_VALUE, type).intValue()
+            case SqlTypeName.BIGINT: return integer((Number) v, 1L << 53, type).longValue()
             case SqlTypeName.DOUBLE:
             case SqlTypeName.FLOAT: return ((Number) v).doubleValue()
             default: return v
         }
+    }
+
+    /** a value computed in floating point, if an integer type can hold it exactly */
+    private static Number integer(Number v, long most, SqlTypeName type) {
+        if (v instanceof Double && !(Math.abs((double) v) <= most)) throw new RexToXolve.Refused("$v as $type: past what Xolve computes exactly")
+        v
     }
 }

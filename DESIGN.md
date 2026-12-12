@@ -287,6 +287,10 @@ is an INT column and the Parquet footers' statistics bound its range (up to 4096
 NULL group). Otherwise it plans FilterProject + HashAggregate. `-Dxolve.fuse=false`
 compares the two.
 
+The kernel adds up each batch in float, so a SUM, AVG, MIN or MAX of an INTEGER column is fused only when the
+footers' statistics show that this is exact: no value, and no batch's total, past 2^24. Otherwise
+HashAggregate does it, in double. In Xolve SQL a SUM of integers is a BIGINT, refused past 2^53.
+
 **Global aggregates** (no GROUP BY) fuse too. The kernel reads no key column and folds every
 selected row into a single group. As SQL requires, both paths return exactly one row even over no
 input: COUNT 0, the other aggregates NULL. For `SELECT

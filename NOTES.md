@@ -342,6 +342,10 @@ roadmap item 11 has what Xolve would need.
   hour that way; with a local and a plain loop the whole demo takes 4 minutes.
 * *Gradle says the directory "does not contain a Gradle build"* when `settings.gradle` is there: seen once, on a
   very busy machine, from a daemon with a stale view of the files. `--no-daemon --no-watch-fs` got past it.
+* *INTEGER aggregates were wrong past 2^24 until December 2026.* The fused kernel folds in float, and nothing kept
+  large INTEGERs out of it: `MAX(i)` gave 2,000,000,000 for 2,000,000,009. Xolve SQL then gave a SUM the column's
+  type, so a total past 2^31 came out as 2,147,483,647. The existing tests compared with Calcite, but over small
+  integers. Writing Ossie's tests (§5zzb) found both; see §5d for what is fused now.
 
 ## Upstream asks
 
