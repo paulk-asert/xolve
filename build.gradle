@@ -5,7 +5,7 @@ plugins {
 group = 'org.apache.xolve'
 version = '0.1.0-SNAPSHOT'
 
-// TornadoVM 8.2.0 comes from Maven Central as ordinary jars: API, runtime and one driver (no SDK,
+// TornadoVM 8.3.0 comes from Maven Central as ordinary jars: API, runtime and one driver (no SDK,
 // no launcher). -PtornadoDriver=metal|opencl|cuda picks the driver (metal on macOS, else opencl).
 // The SDK route is still there: -PtornadoHome=/path/to/sdk adds runGpuSdk/testGpuSdk.
 def tornadoDriver = providers.gradleProperty('tornadoDriver')

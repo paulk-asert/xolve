@@ -85,7 +85,7 @@ Query.parquet('build/sales')
   matches the CPU **bit for bit**: 306,103 rows over 200 random expressions using `+ - * /`,
   comparisons, `abs`, `least` and `greatest`. With `-Dxolve.fastMath=true` the rows agree within
   1e-5 relative. Transcendental functions are not in the random set; see §4.
-* **Runtime.** TornadoVM 8.2.0 from Maven Central (`tornado-runtime` plus
+* **Runtime.** TornadoVM 8.3.0 from Maven Central (`tornado-runtime` plus
   `tornado-drivers-metal|opencl|cuda`) on a plain JVM: no SDK, no launcher. The SDK route remains
   as `runGpuSdk`/`testGpuSdk`.
 * **End to end, 4M rows, query above.** 55 ms warm: the scan (§5f) takes 30 ms of that and the
@@ -4066,8 +4066,12 @@ builds on.
    On NVIDIA, cuDF through TornadoVM's cuDF tasks is a working route:
    [apache/paimon#11211](https://github.com/apache/paimon/pull/11211) reads, sorts and writes
    Parquet with cuDF around a TornadoVM kernel (Paimon's primary-key compaction: 3.78 s on an RTX
-   4090 against 6.58 s for the fastest CPU setup), and the TornadoVM fixes it needed are in 8.2.0,
-   Xolve's version. Xolve's own decoder stays the portable path (Metal, OpenCL); cuDF would be an
+   4090 against 6.58 s for the fastest CPU setup), and the TornadoVM fixes it needed have been in
+   since 8.2.0. TornadoVM 8.3.0 (Xolve's version) adds a reader of its own that decodes pages on the device,
+   without cuDF, on CUDA and HIP ([#1365](https://github.com/beehive-lab/TornadoVM/pull/1365)): flat INT32,
+   INT64, FLOAT and DOUBLE columns, plain or dictionary, with the host decompressing. That is the nearest thing
+   to what this item asks for, and worth trying first on an NVIDIA machine; it has no Metal or OpenCL
+   version. Xolve's own decoder stays the portable path (Metal, OpenCL); cuDF would be an
    option for CUDA devices, tested on an NVIDIA machine (a Colab T4 with CUDA 13 also works, as for
    [groovy-tornadovm](https://groovy.apache.org/blog/groovy-tornadovm), though its two CPU cores
    make CPU timings meaningless). libcudf writes a zero DOUBLE minimum as `-0.0`, which row-group

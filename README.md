@@ -8,7 +8,13 @@ Parquet + Groovy + TornadoVM + jitLLM.
 
 Use your existing platforms, existing analytics tools, existing storage, and existing APIs if you want. Or optionally use a Groovy API for Python-level simplicity but with improved compile-time type checking for your queries.
 
-Support for: Apache Airflow, Arrow (including Flight SQL), Beam, Calcite, Celeborn, DataFusion, DataSketches, DolphinScheduler,
+[EXAMPLES.md](EXAMPLES.md) is a tour of the features, one runnable example each;
+[DESIGN.md](DESIGN.md) has the design and the measurements, [NOTES.md](NOTES.md) the history behind
+it, and [PITCH.md](PITCH.md) says why other Apache projects might care.
+
+**Status:** Xolve is an experimental prototype, exploring a Velox-style shared execution layer for the JVM. It is not production hardened.
+
+**Currently supported**: Apache Airflow, Arrow (including Flight SQL), Beam, Calcite, Celeborn, DataFusion, DataSketches, DolphinScheduler,
 Doris, Flink, Fluss, Gluten, Groovy, Hamilton, Hop, Iceberg, Kafka, Kyuubi, OpenDAL, ORC, Paimon, Parquet, Pinot, Sedona, Spark,
 Superset and Wayang; and LangChain4j, Spring AI, the Model Context Protocol (MCP), jitLLM, jitNN and TornadoVM.
 
@@ -17,14 +23,6 @@ Superset and Wayang; and LangChain4j, Spring AI, the Model Context Protocol (MCP
 * **GPU Acceleration**: Automatic GPU Offloading, Cost-Based Placement
 * **Core JVM & Execution Tricks**: Single Fused Kernels, Zero-Copy Memory Layout, Compile-Time Simplification
 * **I/O, Indexing, and Startup Optimizations**: Aggressive Data Skipping, Custom Parallel Page Decoding, Algorithmic Shortcuts, AOT & Kernel Caching
-
-
-[EXAMPLES.md](EXAMPLES.md) is a tour of the features, one runnable example each;
-[DESIGN.md](DESIGN.md) has the design and the measurements, [NOTES.md](NOTES.md) the history behind
-it, and [PITCH.md](PITCH.md) says why other Apache projects might care.
-
-**Status:** an experimental prototype, exploring a Velox-style shared execution layer for the JVM.
-It is not production hardened.
 
 <!-- IntelliJ's Markdown preview resolves <img src> to the local file but not <source srcset>, so a
      source that matches there shows nothing: the img is the dark version (a dark IDE falls through to
@@ -206,7 +204,7 @@ are in its header comment).
 
 ## Running
 
-JDK 21 (Gradle toolchain). TornadoVM 8.2.0 comes from Maven Central: no SDK needed. The driver
+JDK 21 (Gradle toolchain). TornadoVM 8.3.0 comes from Maven Central: no SDK needed. The driver
 is `metal` on macOS and `opencl` elsewhere; override with `-PtornadoDriver=cuda|opencl|metal`.
 
 ```
