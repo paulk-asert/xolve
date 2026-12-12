@@ -3,6 +3,7 @@ package org.apache.xolve.ossie
 import groovy.json.JsonSlurper
 import groovy.transform.CompileStatic
 import org.antlr.v4.runtime.tree.ParseTree
+import org.apache.calcite.sql.type.SqlTypeName
 import org.apache.calcite.tools.ValidationException
 import org.apache.xolve.Query
 import org.apache.xolve.exec.Backend
@@ -16,6 +17,7 @@ import org.apache.xolve.sql.RexToXolve
 import org.apache.xolve.sql.XolveSql
 
 import java.nio.file.Path
+import java.util.function.Function
 
 /**
  * Questions of an Apache Ossie (incubating) semantic model, answered by Xolve: Ossie's Wide Table Query
@@ -25,8 +27,9 @@ import java.nio.file.Path
  *   def ossie = new XolveOssie(OssieModel.load(path)).table('retail.orders', orders).table('retail.customers', customers)
  *   ossie.query(dimensions: ['customers.region'], metrics: ['orders.total_revenue'], filters: ['orders.amount &gt; 100'])
  * </pre>
- * A spike: the metrics of one query must all come from one dataset. The query becomes one Xolve SQL
- * query, that dataset left joined to those of the dimensions and the filter. What the specification
+ * A spike. Each dataset that the metrics aggregate becomes one Xolve SQL query: it, left joined to those of the
+ * dimensions and the filter. With several, or a COUNT(DISTINCT ...), the queries' groups are then matched
+ * here, in memory, and the metrics evaluated from their parts ({@link Combine}). What the specification
  * rejects is rejected with its error code; what it allows and Xolve can't compute is declined with
  * E_UNSUPPORTED_QUERY and the reason.
  */
@@ -70,8 +73,58 @@ class XolveOssie {
         def lowered = lower(q)
         declining {
             lowered.joins.each { checkCardinality(it) }
-            new Answer(columns: lowered.columns, rows: sql.execute(lowered.sql, backend).rows, lowering: lowered.sql)
+            new Answer(columns: lowered.columns, rows: lowered.metrics == null ? sql.execute(lowered.sql, backend).rows : combine(lowered), lowering: lowered.sql)
         }
+    }
+
+    /** section 5.5: the groups of every query, each metric from its parts, a part with no rows for a group having its value for none */
+    private List<List<Object>> combine(Lowered lowered) {
+        int n = lowered.dimensions
+        Map<List<Object>, List<Object>> keys = new LinkedHashMap<>()
+        Map<String, Map<List<Object>, Object>> values = [:]
+        Map<String, SqlTypeName> types = new LinkedHashMap<>()
+        lowered.parts.each { Part p ->
+            if (p.distinct) return
+            def r = sql.execute(p.sql, backend)
+            p.names.eachWithIndex { String name, int i ->
+                types[name] = r.plan.types[n + i]
+                values[name] = [:]
+            }
+            Set<List<Object>> seen = new HashSet<>()
+            r.rows.each { List<Object> row ->
+                def key = normal(row.take(n))
+                if (!seen.add(key)) throw OssieException.declined("two groups that compare equal: $key")
+                keys.putIfAbsent(key, row.take(n))
+                p.names.eachWithIndex { String name, int i -> values[name][key] = row[n + i] }
+            }
+        }
+        lowered.parts.each { Part p ->
+            if (!p.distinct) return
+            def r = sql.execute(p.sql, backend)
+            Map<List<Object>, Set<Object>> found = [:]
+            r.rows.each { List<Object> row ->
+                if (row[n] != null) found.computeIfAbsent(normal(row.take(n))) { new HashSet<Object>() } << normal([row[n]])[0]
+            }
+            boolean whole = r.plan.types[n] in SqlTypeName.INT_TYPES
+            types[p.names[0]] = p.distinct == 'COUNT' || whole ? SqlTypeName.BIGINT : SqlTypeName.DOUBLE
+            values[p.names[0]] = found.collectEntries { List<Object> key, Set<Object> v ->
+                [(key): p.distinct == 'COUNT' ? (Object) (long) v.size() : whole ? (Object) v.inject(0L) { long a, Object b -> Math.addExact(a, ((Number) b).longValue()) }
+                        : (Object) v.inject(0d) { double a, Object b -> a + ((Number) b).doubleValue() }]
+            } as Map<List<Object>, Object>
+        }
+        def metrics = new Combine(types, lowered.metrics)
+        keys.collect { List<Object> key, List<Object> dimensions ->
+            def row = types.keySet().collectEntries { String name ->
+                def v = values[name]
+                [name, v.containsKey(key) ? v[key] : name in lowered.counts ? 0L : null]
+            } as Map<String, Object>
+            dimensions + metrics.evaluate(row)
+        }
+    }
+
+    /** values to compare as SQL does, NULLs equal and 0.0 the same as -0.0 */
+    private static List<Object> normal(List<Object> values) {
+        values.collect { Object v -> v instanceof Double ? (Object) ((double) v + 0d) : v instanceof Float ? (Object) (((Float) v).floatValue() + 0f) : v }
     }
 
     /** what Xolve refuses, as Ossie's way to say so */
@@ -111,7 +164,20 @@ class XolveOssie {
     static class Lowered {
         List<String> columns
         List<Step> joins
+        /** everything that is run */
         String sql
+        /** when one query isn't enough: the queries, the metrics in SQL over their parts, and the parts that are 0 for no rows, not NULL */
+        List<Part> parts
+        List<String> metrics
+        Set<String> counts
+        int dimensions
+    }
+
+    /** one of several queries: a row for each group, of the dimensions and then the parts named; or for a DISTINCT, of a value to count or sum */
+    @CompileStatic
+    static class Part {
+        String home, sql, distinct
+        List<String> names = []
     }
 
     private static OssieException invalid(String message) { new OssieException('E_INVALID_QUERY', message) }
@@ -209,20 +275,27 @@ class XolveOssie {
             }
         }
         if (!wanted && from.size() > 1) throw new OssieException('E_AMBIGUOUS_PATH', "each of ${from.join(', ')} reaches the others")
-        List<Step> joins = []
-        from.each { String h ->
-            (sets + filterSets).unique(false).each { String to ->
+        Map<String, List<Step>> joins = from.collectEntries { String h ->
+            [h, (sets + filterSets).unique(false).collectMany { String to ->
                 def paths = model.paths(h, to)
                 if (paths.size() > 1) throw new OssieException('E_AMBIGUOUS_PATH', "${paths.size()} paths lead from $h to $to")
-                joins.addAll(paths[0])
-            }
-        }
-        joins.unique()
+                paths[0]
+            }.unique()]
+        } as Map<String, List<Step>>
 
         // what is right, but more than this does
-        if (from.size() != 1) throw OssieException.declined(from ? "metrics of more than one dataset (${from.join(', ')})" : 'a metric with no aggregate')
-        wanted.each { if (model.resolveMetric(it.ref).expression == null) throw OssieException.declined("metric ${it.text} has no portable expression") }
-        select(dimensions, wanted, filter, from[0], joins)
+        wanted.each { if (!homes[it]) throw OssieException.declined(model.resolveMetric(it.ref).expression == null ? "metric ${it.text} has no portable expression" : "metric ${it.text} has no aggregate") }
+        def distinct = wanted.any { Entry e -> aggregates(e.ref).any { it.DISTINCT() } }
+        from.size() == 1 && !distinct ? whole(dimensions, wanted, filter, from[0], joins[from[0]]) : parts(dimensions, wanted, filter, joins)
+    }
+
+    /** a metric's aggregates, those of the dataset's metrics it evaluates among them */
+    private List<FunctionCallContext> aggregates(List<String> metric) {
+        def e = model.resolveMetric(metric).expression
+        if (e == null) throw OssieException.declined("metric ${metric.join('.')} has no portable expression")
+        e.aggregates.collectMany { FunctionCallContext c ->
+            Expression.name(c) == 'AGG' && metric.size() == 1 ? aggregates(Expression.references(c)[0]) : [c]
+        }
     }
 
     /** the dataset an aggregate of a model's metric belongs to */
@@ -254,29 +327,18 @@ class XolveOssie {
         "(SELECT ${columns ? columns.join(', ') : '*'} FROM ${Expression.quote(d.source)}) AS ${Expression.quote(d.name)}"
     }
 
-    private Lowered select(List<Entry> dimensions, List<Entry> wanted, Expression filter, String home, List<Step> joins) {
+    /** one query: a dataset, the joins from it, and what {@code items} selects besides the dimensions, all reading fields through the function given */
+    private String select(List<Entry> dimensions, Expression filter, String home, List<Step> joins, Closure<List<String>> items, Closure<String> also = null, Closure<String> by = null) {
         Map<String, Set<String>> needed = [:].withDefault { new LinkedHashSet<String>() }
         def field = { List<String> ref ->
             needed[ref[0]] << ref[1]
             "${Expression.quote(ref[0])}.${Expression.quote(ref[1])}".toString()
         }
-        // a dataset's metric names its fields alone, and its source's columns as source.column
-        def ofDataset = { List<String> ref ->
-            def d = model.datasets[ref[0]]
-            '(' + d.metrics[ref[1]].expression.with { Expression e ->
-                if (e == null) throw OssieException.declined("metric ${ref.join('.')} has no portable expression")
-                if (e.windows) throw OssieException.declined("metric ${ref.join('.')} has a window function")
-                if (e.aggregates.any { Expression.name(it) == 'AGG' }) throw OssieException.declined("metric ${ref.join('.')} evaluates a measure of its source")
-                e.toSql { List<String> r -> field([d.name, r.size() == 1 ? r[0] : 'SOURCE.' + r[1]]) }
-            } + ')'
-        }
-        List<String> select = [], groups = dimensions.collect { field(it.ref) }.unique(false)
-        dimensions.eachWithIndex { Entry d, int i -> select << "${field(d.ref)} AS d$i".toString() }
-        wanted.eachWithIndex { Entry m, int i ->
-            String e = m.ref.size() == 2 ? ofDataset(m.ref) : model.metrics[m.ref[0]].expression.toSql { List<String> ref -> model.resolveField(ref) ? field(ref) : ofDataset(ref) }
-            select << "$e AS m$i".toString()
-        }
-        String where = filter ? "\nWHERE ${filter.toSql { List<String> ref -> field(ref) }}" : ''
+        List<String> select = dimensions.withIndex().collect { Entry d, int i -> "${field(d.ref)} AS d$i".toString() } + items.call(field)
+        List<String> groups = dimensions.collect { field(it.ref) } + (by ? [by.call(field)] : (List<String>) [])
+        List<String> where = []
+        if (filter) where << filter.toSql { List<String> ref -> field(ref) }
+        if (also) where << also.call(field)
         joins.each { Step s ->
             s.fromFields.each { needed[s.from] << it }
             s.toFields.each { needed[s.to] << it }
@@ -286,8 +348,73 @@ class XolveOssie {
             def on = (0..<s.fromFields.size()).collect { int i -> "${Expression.quote(s.from)}.${Expression.quote(s.fromFields[i])} = ${Expression.quote(s.to)}.${Expression.quote(s.toFields[i])}" }
             text << "\nLEFT JOIN ${relation(model.datasets[s.to], needed[s.to])} ON ${on.join(' AND ')}"
         }
-        text << where
-        if (groups) text << "\nGROUP BY ${groups.join(', ')}"
-        new Lowered(columns: (dimensions + wanted).collect { Entry e -> e.column }, joins: joins, sql: text.toString())
+        if (where) text << "\nWHERE ${where.join(' AND ')}"
+        if (groups) text << "\nGROUP BY ${groups.unique().join(', ')}"
+        text.toString()
+    }
+
+    /** a name in a dataset's own metric: a field, or a column of the source as source.column */
+    private static List<String> inDataset(String dataset, List<String> ref) { [dataset, ref.size() == 1 ? ref[0] : 'SOURCE.' + ref[1]] }
+
+    /** a metric in SQL: {@code aggregate} gives that of an aggregate, with the dataset whose metric it is in (null for the model's) */
+    private String metric(List<String> ref, Closure<String> aggregate) {
+        String set = ref.size() == 2 ? ref[0] : null
+        def e = model.resolveMetric(ref).expression
+        if (e == null) throw OssieException.declined("metric ${ref.join('.')} has no portable expression")
+        if (set && e.windows) throw OssieException.declined("metric ${ref.join('.')} has a window function")
+        if (set && e.aggregates.any { Expression.name(it) == 'AGG' }) throw OssieException.declined("metric ${ref.join('.')} evaluates a measure of its source")
+        Expression.toSql(e.tree, { List<String> r ->
+            if (set || r.size() != 2 || !model.resolveMetric(r)) throw OssieException.declined("metric ${ref.join('.')} has ${r.join('.')} outside every aggregate")
+            '(' + metric(r, aggregate) + ')'
+        } as Function<List<String>, String>, { FunctionCallContext c -> aggregate.call(c, set) } as Function<FunctionCallContext, String>)
+    }
+
+    /** everything in one query */
+    private Lowered whole(List<Entry> dimensions, List<Entry> wanted, Expression filter, String home, List<Step> joins) {
+        String text = select(dimensions, filter, home, joins, { Closure<String> field ->
+            wanted.withIndex().collect { Entry m, int i ->
+                "${metric(m.ref) { FunctionCallContext c, String set -> Expression.toSql(c, reading(field, set), null) }} AS m$i".toString()
+            }
+        })
+        new Lowered(columns: (dimensions + wanted).collect { Entry e -> e.column }, joins: joins, sql: text)
+    }
+
+    private static Function<List<String>, String> reading(Closure<String> field, String set) {
+        { List<String> r -> field.call(set ? inDataset(set, r) : r) } as Function<List<String>, String>
+    }
+
+    /** a query for each dataset aggregated, and one for each DISTINCT, which are grouped by the value too */
+    private Lowered parts(List<Entry> dimensions, List<Entry> wanted, Expression filter, Map<String, List<Step>> joins) {
+        Map<String, String> names = new LinkedHashMap<>()        // an aggregate, with its dataset, to its part's name
+        Map<String, List> found = new LinkedHashMap<>()
+        Set<String> counts = []
+        def metrics = wanted.collect { Entry m ->
+            metric(m.ref) { FunctionCallContext c, String set ->
+                String home = set ?: home(m, c)
+                String name = names.computeIfAbsent("$set|${Expression.source(c)}".toString()) { "p${names.size()}".toString() }
+                found[name] = [home, c, set]
+                if (Expression.name(c) == 'COUNT') counts << name
+                name
+            }
+        }
+        List<Part> parts = joins.collect { String home, List<Step> steps ->
+            def mine = found.findAll { it.value[0] == home && !((FunctionCallContext) it.value[1]).DISTINCT() }
+            String text = select(dimensions, filter, home, steps, { Closure<String> field ->
+                // a DISTINCT's groups come from here too, so there is always something to select
+                (mine.collect { String name, List p -> "${Expression.toSql((FunctionCallContext) p[1], reading(field, (String) p[2]), null)} AS $name".toString() } ?: ['COUNT(*) AS n']) as List<String>
+            })
+            new Part(home: home, sql: text, names: mine.keySet().toList())
+        }
+        found.findAll { ((FunctionCallContext) it.value[1]).DISTINCT() }.each { String name, List p ->
+            def c = (FunctionCallContext) p[1]
+            String fn = Expression.name(c)
+            if (!(fn in ['COUNT', 'SUM']) || c.expr().size() != 1) throw OssieException.declined("Xolve doesn't translate ${Expression.source(c)}")
+            def value = { Closure<String> field -> Expression.toSql(c.expr(0), reading(field, (String) p[2]), null) }
+            def keep = c.filterClause() ? { Closure<String> field -> Expression.toSql(c.filterClause().expr(), reading(field, (String) p[2]), null) } : null
+            parts << new Part(home: (String) p[0], distinct: fn, names: [name],
+                    sql: select(dimensions, filter, (String) p[0], joins[(String) p[0]], { Closure<String> field -> ["${value(field)} AS v".toString()] }, keep, value))
+        }
+        new Lowered(columns: (dimensions + wanted).collect { Entry e -> e.column }, joins: joins.values().flatten().unique() as List<Step>, parts: parts, metrics: metrics, counts: counts,
+                dimensions: dimensions.size(), sql: (parts*.sql + ["-- then, for each group: ${metrics.join(', ')}".toString()]).join(';\n'))
     }
 }

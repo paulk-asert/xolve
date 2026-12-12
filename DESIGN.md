@@ -4087,33 +4087,45 @@ ossie.query(dimensions: ['customers.region'], metrics: ['orders.total_revenue'],
 ```
 
 **Why this layer.** Ossie's Layer 2 puts measures into general SQL, with CTEs, correlated subqueries and
-many-to-many joins. A Layer 3 question with metrics of one dataset is that dataset left joined to those of its
-dimensions and filter, then one GROUP BY: the query Xolve already fuses. The specification also lets
+many-to-many joins. In a Layer 3 question each dataset that has metrics is left joined to those of the
+dimensions and the filter, then grouped: the query Xolve already fuses. The specification also lets
 an engine decline a question (`E_UNSUPPORTED_QUERY`), but never "answer the query differently", which is Xolve's own rule.
 
 **How.** Expressions are parsed by Ossie's own ANTLR grammar. The model's names are resolved when it is read. A
 query goes through the specification's checks in their order, and the first that fails gives its error code.
-What is left becomes one Xolve SQL query. Only what means the same in both languages is translated:
+What is left becomes Xolve SQL. Only what means the same in both languages is translated:
 Ossie's `/` keeps the fraction of integers, so it becomes a division in double, and an unknown function is declined.
 A dataset's computed fields are evaluated before the join, so that a row with no match has NULL for them.
+
+**Several datasets.** Revenue and refunds by region are two queries, one over each dataset: joining both to
+customers at once would repeat the rows of each for every row of the other. Their groups are matched in memory, NULLs
+equal. A group that only one query has keeps its row, with 0 for the other's counts and NULL for its sums. A metric
+of both, such as a refund rate, is then evaluated for each group by `RowEvaluator`, as Xolve SQL evaluates what follows a
+GROUP BY, with Calcite giving its type.
+
+**FILTER and DISTINCT.** Xolve SQL refuses both, and Ossie requires them. `FILTER (WHERE p)` becomes the CASE
+that the specification gives as its equal. `COUNT(DISTINCT x)` is a query of its own, grouped by `x` as well, with the
+values counted here, 0.0 and -0.0 as one. So it is exact, and holds every distinct value in memory.
 
 A relationship's cardinality is only the model's claim. If the customers table has a key twice, a plain join
 counts that customer's orders twice. So each joined dataset's keys are checked first, at the cost of a GROUP
 BY for each join, and a repeated one is declined.
 
 **Checked.** `WideTableComplianceTest` runs Ossie's own suite, unchanged, at commit `ba526df` (13 December 2026,
-version 0.3.0.dev0). Of 53 cases, **44 pass, 9 are declined and none is wrong**. All 9 have metrics of more
-than one dataset. Of the 44, 27 are questions that must be rejected with the right code, and 17 return rows.
-The suite's tables have a few rows each, so `XolveOssieTest` (11 tests) compares with plain Groovy over 20,000: a chain
-of datasets, a composite key, computed fields, sums past an INTEGER, repeated keys. That found two wrong
+version 0.3.0.dev0). **All 53 cases pass**: 26 return rows, and 27 are questions that must be rejected with the right
+code. That is the whole suite for this layer, but not the whole language: any function below is still declined.
+The suite's tables have a few rows each, so `XolveOssieTest` (15 tests) compares with plain Groovy over 20,000: a chain
+of datasets, a composite key, computed fields, sums past an INTEGER, repeated keys, two datasets with groups the other
+lacks. Leaving out any of five of the steps above makes a test fail. That found two wrong
 answers in Xolve itself, for large integers (§5d). Ossie's lists of valid and invalid expressions parse as they say.
 
 **Not done.**
-* Metrics of several datasets in one query; `FILTER (WHERE ...)`, `COUNT(DISTINCT ...)` and most functions.
+* Much of the expression language that Ossie requires: MEDIAN and percentiles, STDDEV and VARIANCE, dates,
+  `||` and the other string functions, `ROUND`, window functions.
 * Layer 2, ontologies, and metrics over a source that has measures of its own.
 * Tests of NULL on a string field of a joined dataset, which Xolve's kernels refuse.
 * Sources are matched by name to tables given in code. Ossie has no way to name a Parquet file yet (its issue 104).
-* No speed has been measured.
+* No speed has been measured, and the queries of one question run one after another.
 
 ## 6. Orchestration (the Hamilton / Airflow question)
 
@@ -4285,9 +4297,7 @@ builds on.
      when not), then summaries and free completion, whose text can't be checked and would be
      marked as generated in the plan.
 23. **Superset:** time columns (Superset's time grains) and joins (§5s).
-24. **Apache Ossie (incubating)** (§5zzb answers metrics of one dataset, a spike): next, metrics of several
-    datasets in one query, which is most of what is left of Ossie's suite; `FILTER (WHERE ...)` and
-    `COUNT(DISTINCT ...)`, which Ossie requires and Xolve SQL refuses; then the metrics as an MCP tool,
+24. **Apache Ossie (incubating)** (§5zzb passes Ossie's wide table suite, a spike): next, the metrics as an MCP tool,
     with the model's `ai_context`, so that an agent picks a governed metric rather than writing SQL. The fraud
     demo's outputs (expected frauds, amount at risk) would make a model to show it with. Superset
     needs a design of its own: in Ossie a model isn't a SQL table. Ossie has no release yet, so each

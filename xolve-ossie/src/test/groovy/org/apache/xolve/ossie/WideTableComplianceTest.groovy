@@ -11,10 +11,8 @@ import java.nio.file.Path
  * or error; one that returns rows may be declined (the specification's section 9); anything else is wrong.
  */
 class WideTableComplianceTest {
-    /** metrics of more than one dataset in a query, which this spike doesn't do yet; listed so that a change either way shows */
-    static final Set<String> DECLINED = ['a01_shared_dimension', 'a02_count_empty_input', 'a03_three_branches', 'a04_filter_on_dimension',
-            'a08_model_metric_components', 'a09_aliases', 'a15_unconnected_filter_false', 'a16_shared_dimensions_stores',
-            'a26_duplicate_names_across_branches'] as Set
+    /** cases that Xolve declines: none now, so that a change shows */
+    static final Set<String> DECLINED = [] as Set
 
     @Test
     void theSuite(@TempDir Path dir) {

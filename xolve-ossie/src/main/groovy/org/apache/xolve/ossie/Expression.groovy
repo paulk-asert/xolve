@@ -117,13 +117,23 @@ class Expression {
     static String source(ParserRuleContext c) { c.start.inputStream.getText(Interval.of(c.start.startIndex, c.stop.stopIndex)) }
 
     /** this expression in Xolve SQL; {@code names} gives the SQL of a reference (of AGG's argument too) */
-    String toSql(Function<List<String>, String> names) { new Translator(names).sql(tree) }
+    String toSql(Function<List<String>, String> names) { toSql(tree, names, null) }
+
+    /** a part of an expression in Xolve SQL; {@code aggregates}, if given, gives the SQL of each aggregate but AGG */
+    static String toSql(ParseTree part, Function<List<String>, String> names, Function<FunctionCallContext, String> aggregates) {
+        new Translator(names, aggregates).sql(part)
+    }
 
     @CompileStatic
     private static class Translator {
         final Function<List<String>, String> names
 
-        Translator(Function<List<String>, String> names) { this.names = names }
+        final Function<FunctionCallContext, String> aggregates
+
+        Translator(Function<List<String>, String> names, Function<FunctionCallContext, String> aggregates) {
+            this.names = names
+            this.aggregates = aggregates
+        }
 
         private static OssieException unknown(ParserRuleContext c) { OssieException.declined("Xolve doesn't translate ${source(c)}".toString()) }
 
@@ -179,6 +189,7 @@ class Expression {
                     if (cast.TRY_CAST() || !(cast.dataType().text.toUpperCase(Locale.ROOT) in ['DOUBLE', 'FLOAT'])) throw unknown(cast)
                     return "CAST(${sql(cast.expr())} AS DOUBLE)"
                 case FunctionPrimaryContext: return call(((FunctionPrimaryContext) t).functionCall())
+                case FunctionCallContext: return call((FunctionCallContext) t)
                 default: throw unknown((ParserRuleContext) t)
             }
         }
@@ -187,10 +198,26 @@ class Expression {
             "CASE ${c.operand ? sql(c.operand) + ' ' : ''}${c.whenClause().collect { "WHEN ${sql(it.condition)} THEN ${sql(it.result)}" }.join(' ')}${c.elseResult ? " ELSE ${sql(c.elseResult)}" : ''} END"
         }
 
+        /** FILTER as the specification says it can be evaluated: the rows it leaves out are NULL to the aggregate */
+        private String filtered(FunctionCallContext c, String fn, List<ExprContext> given) {
+            String keep = sql(c.filterClause().expr())
+            if (fn == 'COUNT' && c.STAR()) return "COUNT(CASE WHEN $keep THEN 1 END)"
+            if (c.STAR() || given.size() != 1) throw unknown(c)
+            String x = sql(given[0])
+            switch (fn) {
+                case 'COUNT': return "COUNT(CASE WHEN ($keep AND $x IS NOT NULL) THEN 1 END)"       // x can be a string
+                case 'SUM': case 'MIN': case 'MAX': return "$fn(CASE WHEN $keep THEN $x END)"
+                case 'AVG': return "AVG(CASE WHEN $keep THEN CAST($x AS DOUBLE) END)"
+                default: throw unknown(c)
+            }
+        }
+
         private String call(FunctionCallContext c) {
-            if (c.DISTINCT() || c.withinGroup() || c.filterClause() || c.overClause()) throw unknown(c)
-            List<ExprContext> given = c.expr()
             String fn = name(c)
+            if (aggregates != null && fn != 'AGG' && isAggregate(c)) return aggregates.apply(c)
+            if (c.DISTINCT() || c.withinGroup() || c.overClause()) throw unknown(c)
+            List<ExprContext> given = c.expr()
+            if (c.filterClause()) return filtered(c, fn, given)
             if (fn == 'COUNT' && c.STAR()) return 'COUNT(*)'
             if (c.STAR()) throw unknown(c)
             if (fn == 'AGG') return names.apply(references(given[0])[0])

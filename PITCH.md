@@ -122,8 +122,8 @@ filters, on the CPU or the GPU. They aren't called per row over the network.
   explain a query, run SQL. An agent gets the plan and the refusal reason as readily as the rows.
   Claude Code or any other MCP client launches it with one command.
 - **Governed metrics (a spike),** through Apache Ossie (incubating), the semantic layer: ask for a metric by
-  name, and Xolve answers it as one query, or declines. On Ossie's own compliance suite, 44 of 53 cases
-  pass, 9 are declined and none is wrong. Offering the metrics to agents comes next.
+  name, and Xolve answers it exactly, or declines. All 53 cases of Ossie's own wide table compliance
+  suite pass. Offering the metrics to agents comes next.
 
 **What Xolve leaves to others:**
 - **Storage and serving:** full-text search, BM25, approximate nearest-neighbour indexes and
