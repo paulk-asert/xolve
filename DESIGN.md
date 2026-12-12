@@ -3960,10 +3960,22 @@ join does (§5zx): they are partial results, which the final aggregate merges.
 * sums past 38 digits, for good and only for a while, with and without ANSI mode;
 * joins, and each refusal;
 * the default settings: which sums are taken, and which stay;
+* a subquery used twice, computed once, and two that differ by a constant or a function, computed separately;
 * 200,000 groups in a Spark with 38 MB of execution memory (`SparkMemoryTest`), put out early many times.
 
 Dropping the overflow test, the carry between the two halves of a sum, the 38-digit limit or the mark for an
 empty sum each makes a test fail. `sparkDecimalGpu` checks four queries on this Mac's GPU, which has no fp64.
+
+**Sums straight over a table** (`SELECT k, sum(amount) FROM t GROUP BY k`) were refused at first, as there is
+nothing to compute below the aggregate. Their columns now go to it as they are, with no kernel. That is q18's
+large aggregate, 6M rows into 1.5M groups: 443 ms on Spark, 287 ms on Xolve.
+
+**Repeated subqueries.** q18 has that aggregate twice, and with it on Xolve the whole query was 14% slower, not
+faster. Spark computes a repeated subquery once, having compared the plans, and Xolve's nodes never compared
+equal, so any subquery they took part in was computed every time. They now do: a node's translation and its
+specs are equal when they do the same work over the same columns. q18 went from 965 and 984 ms on Spark alone,
+and 1,106 and 1,128 ms with Xolve before this, to 835 and 842 ms. All 22 queries took 7,023 and 7,006 ms
+against Spark's 8,297 and 8,302 in that session.
 
 **Measured, and not worth building: sums above Spark's joins.** 18 of the 22 queries still have a partial
 aggregate Xolve refuses, most of them because a Spark join feeds it rows. Few rows get that far: 319,000 at
@@ -3971,9 +3983,6 @@ most (q9), under 160,000 in every other query but q18 and q13, which at about 10
 is some 8 ms on four cores. Counting refusals overstated it; counting rows didn't.
 
 **Not yet:**
-* a DECIMAL sum straight over a table, with no filter or expression. Xolve refuses it as having nothing to
-  compute. It is q18's large aggregate (6M rows into 1.5M groups), which took 471 ms on Spark and 336 ms on
-  Xolve once given a filter that keeps every row;
 * division and `ROUND`; DECIMAL in Xolve's own queries and scan.
 
 ## 6. Orchestration (the Hamilton / Airflow question)
@@ -4029,8 +4038,8 @@ builds on.
 4. **A Vector API CPU backend** for the generated kernels (jitNN's CPU backend is the model).
 5. **Types:** string predicates and DATE columns are built (§5zm), and under the Spark rule BIGINT, DATE,
    NULL tests of any type and Spark's string dictionaries (§5zy, with what TPC-H still asks for). Next:
-   * DECIMAL is built under the Spark rule (§5zz). Next for it: sums straight over a table, with nothing
-     else to compute; and DECIMAL in Xolve's own queries;
+   * DECIMAL is built under the Spark rule (§5zz). Next for it: division and `ROUND`, and DECIMAL in
+     Xolve's own queries;
    * string-filtered GROUP BYs fused with the aggregate (§5d), with the codes' answers on the device;
    * functions of strings (`UPPER`, `SUBSTRING`, `LENGTH`) and string-to-string comparisons;
    * date arithmetic and `EXTRACT`, then TIMESTAMP with int64 on the device, which Superset's time

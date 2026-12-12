@@ -1,6 +1,7 @@
 package org.apache.xolve.spark
 
 import groovy.transform.CompileStatic
+import groovy.transform.EqualsAndHashCode
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.expressions.Alias
 import org.apache.spark.sql.catalyst.expressions.Attribute
@@ -61,10 +62,12 @@ import scala.jdk.javaapi.CollectionConverters
  * Anything else, or a buffer laid out differently from what this expects, keeps Spark's operator.
  */
 @CompileStatic
+@EqualsAndHashCode
 class SparkPartialAgg implements Serializable {
     enum Kind { SUM_DOUBLE, SUM_LONG, COUNT, AVG, MIN, MAX, SUM_DECIMAL, AVG_DECIMAL, MIN_DECIMAL, MAX_DECIMAL }
 
     @CompileStatic
+    @EqualsAndHashCode
     static class Agg implements Serializable {
         Kind kind
         /** the value column (child output position), or for COUNT the columns that must be non-null */

@@ -134,6 +134,58 @@ class SparkDecimalTest {
     }
 
     @Test
+    void sumsStraightOverATable() {
+        // nothing to filter or compute: the columns go to the aggregate as they are, by default too
+        ['cpu', 'gpu'].each { String backend ->
+            spark.conf().set('spark.xolve.backend', backend)
+            try {
+                same('SELECT g, sum(price) AS s, avg(wide) AS a, count(tiny) AS n FROM t GROUP BY g', AGG)
+                same('SELECT k, tiny, sum(price) AS s FROM t GROUP BY k, tiny', AGG)
+                same('SELECT sum(price) AS s, max(mixed) AS m FROM (SELECT price, mixed, k FROM t)', AGG)
+                // what Spark is quick at stays with it: a BIGINT sum, a MAX
+                ['SELECT g, sum(id) AS s FROM t GROUP BY g', 'SELECT g, max(price) AS m FROM t GROUP BY g'].each {
+                    XolvePlanning.decisions.clear()
+                    def actual = rows(it, true)
+                    assertFalse(XolvePlanning.decisions.any { it.startsWith('offload') }, "$it: ${XolvePlanning.decisions}")
+                    assertEquals(rows(it, false), actual)
+                }
+            } finally { spark.conf().set('spark.xolve.backend', 'cpu') }
+        }
+    }
+
+    @Test
+    void aRepeatedSubqueryIsComputedOnce() {
+        def reused = { String sql, boolean xolve ->
+            spark.conf().set('spark.xolve.enabled', xolve.toString())
+            def ds = spark.sql(sql)
+            ds.collectAsList()
+            String plan = ds.queryExecution().executedPlan().toString().split('== Initial Plan ==')[0]
+            assertEquals(xolve, plan.contains('Xolve'), plan)
+            plan.contains('ReusedExchange')
+        }
+        // the same aggregate twice: over the table, over an expression, over a filter with a string test
+        ["SELECT g, sum(price) AS s FROM t GROUP BY g", "SELECT g, sum(price * (1 - discount)) AS s FROM t WHERE id > 5 GROUP BY g",
+         "SELECT g, avg(price) AS s FROM t WHERE k = 'k1' AND price > 10 GROUP BY g"].each { String sub ->
+            ['true', 'false'].each { String adaptive ->
+                spark.conf().set('spark.sql.adaptive.enabled', adaptive)
+                try {
+                    String twice = "SELECT a.g, a.s, b.s AS t FROM ($sub) a JOIN ($sub) b ON a.g = b.g"
+                    same(twice, AGG)
+                    assertTrue(reused(twice, false), "Spark alone: $twice")
+                    assertTrue(reused(twice, true), "with Xolve: $twice (adaptive $adaptive)")
+                    // nearly the same is not the same
+                    ['id > 5': 'id > 6', "'k1'": "'k2'", 'price * (1 - discount)': 'price * (1 + discount)', 'sum(price) AS': 'sum(tiny * 1.00) AS', 'avg(price)': 'sum(price)'].each { String x, String y ->
+                        if (!sub.contains(x)) return
+                        String other = "SELECT a.g, a.s, b.s AS t FROM ($sub) a JOIN (${sub.replace(x, y)}) b ON a.g = b.g"
+                        same(other, AGG)
+                        assertFalse(reused(other, true), other)
+                    }
+                } finally { spark.conf().unset('spark.sql.adaptive.enabled') }
+            }
+        }
+    }
+
+    @Test
     void sumsPast38Digits() {
         String sql = 'SELECT k, sum(x) AS s, count(x) AS n FROM huge WHERE id > 0 GROUP BY k', avg = 'SELECT k, avg(x) AS a, max(x) AS m, min(x) AS l FROM huge WHERE id > 0 GROUP BY k'
         spark.conf().set('spark.sql.ansi.enabled', 'false')

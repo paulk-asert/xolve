@@ -1,7 +1,6 @@
 package org.apache.xolve.expr
 
 import groovy.transform.CompileStatic
-import groovy.transform.EqualsAndHashCode
 
 /**
  * Similarity between a vector column (an embedding per row) and a constant query vector, in a
@@ -114,7 +113,6 @@ class Vectors {
  * float arithmetic: a device without fp64, when drift is allowed).
  */
 @CompileStatic
-@EqualsAndHashCode
 class VectorSimilarity extends Expr {
     static final String SPARK = 'spark', SPARK_FLOAT = 'spark-float'
 
@@ -134,6 +132,15 @@ class VectorSimilarity extends Expr {
     }
 
     boolean isPredicate() { false }
+
+    /** the query by its bits, so 0.0 is not -0.0 */
+    boolean equals(Object o) {
+        if (!(o instanceof VectorSimilarity)) return false
+        def v = (VectorSimilarity) o
+        metric == v.metric && dialect == v.dialect && column == v.column && Arrays.equals(query, v.query)
+    }
+
+    int hashCode() { Objects.hash(metric, dialect, column) * 31 + Arrays.hashCode(query) }
 
     void collectColumns(Set<String> into) { column.collectColumns(into) }
 

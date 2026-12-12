@@ -314,6 +314,10 @@ roadmap item 11 has what Xolve would need.
 * *§5zz: count rows, not refusals.* Aggregates above Spark's joins were the most common thing Xolve refused in
   TPC-H, and looked like the next thing to build. Spark's own row counts showed they hold almost no time.
   A profile that mixes runs with and without Xolve misleads as well: record one mode at a time.
+* *§5zz: a plan node needs equality.* Spark reuses the shuffle of a repeated subquery by comparing canonical
+  plans. A node holding an object without `equals`, or expressions inside an object Spark doesn't look into
+  (their ids differ in each repeat), silently turns that off. Timing the aggregate alone showed a gain where
+  the query lost: measure the query.
 * *§5zv: staging isn't the cost of a vector query under Spark, reading is*: about 85 ms of task time
   against 13 ms staging and 20 ms in the kernel. A bulk copy and Xolve's own scan were both measured
   before building anything, and neither would have helped.

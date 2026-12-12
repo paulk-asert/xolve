@@ -534,6 +534,8 @@ SELECT l_returnflag, l_linestatus, sum(l_extendedprice * (1 - l_discount)) AS su
 FROM lineitem WHERE l_shipdate <= DATE '1998-09-02' GROUP BY l_returnflag, l_linestatus
 ```
 
+A plain `SELECT k, sum(amount) FROM t GROUP BY k` is taken too.
+
 [§5zz](DESIGN.md#5zz-built-decimal-under-the-spark-rule)
 
 ### Semantic filters: a model's yes/no per row, after the cheap work

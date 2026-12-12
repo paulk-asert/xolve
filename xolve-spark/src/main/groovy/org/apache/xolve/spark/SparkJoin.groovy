@@ -1,6 +1,7 @@
 package org.apache.xolve.spark
 
 import groovy.transform.CompileStatic
+import groovy.transform.EqualsAndHashCode
 import org.apache.arrow.memory.BufferAllocator
 import org.apache.arrow.memory.RootAllocator
 import org.apache.arrow.vector.BigIntVector
@@ -43,6 +44,7 @@ import java.nio.charset.StandardCharsets
 class SparkJoin {
     /** what an accepted join needs on the executors (serializable, it travels with the plan) */
     @CompileStatic
+    @EqualsAndHashCode
     static class Spec implements Serializable {
         List<DataType> probeTypes = [], buildTypes = []
         List<Integer> probeKeys = [], buildKeys = []

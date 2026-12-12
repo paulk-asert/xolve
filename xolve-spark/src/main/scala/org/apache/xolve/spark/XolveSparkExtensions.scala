@@ -155,6 +155,17 @@ case class XolveOverrides(session: SparkSession) extends Rule[SparkPlan] {
     def partial(h: HashAggregateExec): Boolean =
       h.aggregateExpressions.nonEmpty && h.aggregateExpressions.forall(_.mode == Partial) &&
         h.requiredChildDistributionExpressions.isEmpty && h.initialInputBufferOffset == 0
+    // SELECT k, sum(x) FROM t GROUP BY k: nothing to compute below the aggregate, whose columns are read as they are
+    def plain(columns: Seq[Expression], child: SparkPlan): Option[SparkPlan] = child match {
+      case ProjectExec(list, below) if list.forall(_.isInstanceOf[Attribute]) => plain(columns, below)
+      case c if c.supportsColumnar && columns.forall(_.isInstanceOf[Attribute]) =>
+        val attributes = columns.map(_.asInstanceOf[Attribute])
+        Option(SparkTranslator.plain(attributes.asJava, c.output.asJava)).map { t =>
+          XolvePlanning.record(s"offload to cpu: $t (as it is, for the aggregate)")
+          XolveCalcExec(attributes, t, "cpu", c)
+        }
+      case _ => None
+    }
     def replaceAgg(h: HashAggregateExec): SparkPlan = {
       val keys = h.groupingExpressions.map { case a: Alias => a.child; case e => e }
       val values = h.aggregateExpressions.flatMap(_.aggregateFunction.children).filterNot(_.foldable)
@@ -170,10 +181,13 @@ case class XolveOverrides(session: SparkSession) extends Rule[SparkPlan] {
       val input = ProjectExec(list, h.child)
       val first = input.transformDown(calcRule)
       // too cheap for the GPU, or no GPU: still worth it on the CPU for the DECIMAL sums Spark is slow at
-      val calc = if (taken(first) || backend == "cpu" || !spec.isSlowInSpark) first
+      val calc = if (taken(first) || !spec.isSlowInSpark) first
         else {
           XolvePlanning.record("...but Spark is slow at these DECIMAL sums: on the CPU then")
-          input.transformDown(calcRuleOn("cpu"))
+          input.transformDown(calcRuleOn("cpu")) match {
+            case x if taken(x) => x
+            case x => plain(inputs, h.child).getOrElse(x)
+          }
         }
       calc match {
         case x if taken(x) =>
@@ -395,6 +409,10 @@ case class XolveCalcExec(output: Seq[Attribute], translation: SparkTranslator.Tr
   }
 
   override protected def withNewChildInternal(newChild: SparkPlan): XolveCalcExec = copy(child = newChild)
+
+  // for Spark's comparison of plans, so that it computes a repeated subquery once: the translation says
+  // what the node does, and Spark's form of the same expressions has ids of its own in each repeat
+  override protected def doCanonicalize(): SparkPlan = super.doCanonicalize().asInstanceOf[XolveCalcExec].copy(rowEval = None)
 
   override def simpleString(maxFields: Int): String = s"XolveCalc[$backend] $translation"
 }

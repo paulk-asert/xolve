@@ -1,6 +1,7 @@
 package org.apache.xolve.spark
 
 import groovy.transform.CompileStatic
+import groovy.transform.EqualsAndHashCode
 import org.apache.spark.TaskContext
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.expressions.Attribute
@@ -41,6 +42,7 @@ import java.util.concurrent.atomic.AtomicLong
  * scores keep the same rows; Spark doesn't define which of them it keeps.
  */
 @CompileStatic
+@EqualsAndHashCode
 class SparkNearest implements Serializable {
     /** how many pairs were scored here and by Spark's expression, and the rows kept at some point, for the tests and demos */
     static final AtomicLong pairs = new AtomicLong(), pairsBySpark = new AtomicLong(), rowsKept = new AtomicLong()

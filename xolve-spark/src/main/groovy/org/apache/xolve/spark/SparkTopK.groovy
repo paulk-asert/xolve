@@ -1,6 +1,7 @@
 package org.apache.xolve.spark
 
 import groovy.transform.CompileStatic
+import groovy.transform.EqualsAndHashCode
 import org.apache.arrow.vector.BigIntVector
 import org.apache.arrow.vector.FieldVector
 import org.apache.arrow.vector.Float4Vector
@@ -33,6 +34,7 @@ import java.lang.foreign.ValueLayout
  * them ties, and ties pass.
  */
 @CompileStatic
+@EqualsAndHashCode
 class SparkTopK implements Serializable {
     /** above this many rows the bar hardly helps, and Spark's own node is left alone */
     static final int MAX_LIMIT = 100_000

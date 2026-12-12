@@ -88,6 +88,22 @@ class SparkTranslator {
 
         static String col(int i) { "f$i" }
 
+        /**
+         * The same work over the same columns by position. Spark compares plans to compute a repeated
+         * subquery once, and this is what Xolve's nodes hold. The text as well as the expressions,
+         * since it tells 0.0 from -0.0.
+         */
+        boolean equals(Object o) {
+            if (!(o instanceof Translation)) return false
+            def t = (Translation) o
+            inputTypes == t.inputTypes && inputNullable == t.inputNullable && inputNames == t.inputNames && deviceInputs == t.deviceInputs &&
+                    vectorDims == t.vectorDims && nullTests == t.nullTests && hostPredicates == t.hostPredicates && exact == t.exact &&
+                    passthrough == t.passthrough && outputTypes == t.outputTypes && filter == t.filter && computed == t.computed &&
+                    String.valueOf(filter) == String.valueOf(t.filter) && computed.toString() == t.computed.toString()
+        }
+
+        int hashCode() { Objects.hash(inputNames, passthrough, String.valueOf(filter), computed.toString()) }
+
         Map<String, Field> deviceSchema() {
             // a vector input is always nullable: the rows Spark evaluates itself are NULL to the kernel
             deviceInputs.collectEntries { Integer i, String type ->
@@ -105,7 +121,7 @@ class SparkTranslator {
                 def s = e.toString().replaceAll(/\(s(\d+) == 1:int\)/) { List<String> m -> hostPredicates["s${m[1]}".toString()].toString() }
                 s.replaceAll(/\bf(\d+)\b/) { List<String> m -> inputNames[m[1] as int] }
             }
-            [filter ? "filter ${names(filter)}" : null, computed ? "compute ${computed.collect { k, v -> names(v) }}" : null].findAll().join(', ')
+            [filter ? "filter ${names(filter)}" : null, computed ? "compute ${computed.collect { k, v -> names(v) }}" : null].findAll().join(', ') ?: "read ${passthrough.collect { int i -> inputNames[i] }}"
         }
     }
 
@@ -155,6 +171,19 @@ class SparkTranslator {
             if (unsupported) throw new Refused("compacting a filtered column of type ${unsupported.simpleString()}")
         }
         t
+    }
+
+    /** columns passed through as they are, with no kernel: the input of an aggregate that needs nothing computed */
+    static Translation plain(List<Attribute> columns, List<Attribute> input) {
+        def t = new Translation()
+        input.each { Attribute a -> t.inputTypes << a.dataType(); t.inputNullable << a.nullable(); t.inputNames << a.name() }
+        columns.each { Attribute c ->
+            int i = input.findIndexOf { Attribute a -> a.exprId() == c.exprId() }
+            if (i < 0) return
+            t.passthrough << i
+            t.outputTypes << c.dataType()
+        }
+        t.passthrough.size() == columns.size() ? t : null
     }
 
     static boolean compactable(DataType t) {
