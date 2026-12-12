@@ -3880,10 +3880,11 @@ every answer the same as Spark's):
 * **`sparkTypesGpu`:** seven of the filters on this Mac's GPU, with Spark's rows.
 
 **Not yet:**
-* DECIMAL arithmetic, comparisons, sums and averages: the reason given most often now;
+* DECIMAL arithmetic, comparisons, sums and averages, which keep nearly every aggregate with Spark;
 * joins that carry DECIMAL columns, or have a condition besides the keys;
 * GROUP BY a DOUBLE or DECIMAL, `YEAR(date)`, and `SUBSTRING`;
-* joins over the output of other joins that stayed with Spark, whose rows are no longer columnar.
+* joins above something Spark kept, whose rows are no longer columnar: the reason given most often now
+  (16 queries), though mostly a consequence of the others.
 
 ## 6. Orchestration (the Hamilton / Airflow question)
 
@@ -3939,7 +3940,7 @@ builds on.
 5. **Types:** string predicates and DATE columns are built (§5zm), and under the Spark rule BIGINT, DATE,
    NULL tests of any type and Spark's string dictionaries (§5zy, with what TPC-H still asks for). Next:
    * DECIMAL under the Spark rule, on the CPU: comparisons, arithmetic, SUM and AVG with Spark's
-     precision and overflow rules, and join columns. It blocks the most in TPC-H, and Spark's own
+     precision and overflow rules, and join columns. It keeps nearly every aggregate in TPC-H with Spark, and Spark's own
      decimal sums are slow;
    * string-filtered GROUP BYs fused with the aggregate (§5d), with the codes' answers on the device;
    * functions of strings (`UPPER`, `SUBSTRING`, `LENGTH`) and string-to-string comparisons;
