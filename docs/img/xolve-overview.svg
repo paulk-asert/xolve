@@ -231,10 +231,10 @@
 <text x="974.6" y="870.0" text-anchor="middle" font-size="13.5" font-weight="700" fill="#44403c">APACHE PAIMON tables</text>
 <rect x="1086.8" y="850" width="216.4" height="30" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
 <text x="1195.0" y="870.0" text-anchor="middle" font-size="13.5" font-weight="700" fill="#44403c">APACHE FLUSS log tables</text>
-<rect x="1317.2" y="850" width="203.8" height="30" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
-<text x="1419.1000000000001" y="870.0" text-anchor="middle" font-size="13.5" font-weight="700" fill="#44403c">APACHE IGNITE (spike)</text>
-<rect x="1535.0" y="850" width="298.4" height="30" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
-<text x="1684.2" y="870.0" text-anchor="middle" font-size="13.5" font-weight="700" fill="#44403c">APACHE OPENDAL: S3 · GCS · Azure</text>
+<rect x="1317.2" y="850" width="144.6" height="30" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
+<text x="1389.5" y="870.0" text-anchor="middle" font-size="13.5" font-weight="700" fill="#44403c">APACHE IGNITE</text>
+<rect x="1475.8" y="850" width="298.4" height="30" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
+<text x="1625.0" y="870.0" text-anchor="middle" font-size="13.5" font-weight="700" fill="#44403c">APACHE OPENDAL: S3 · GCS · Azure</text>
 <rect x="40" y="918" width="34" height="20" fill="#0f766e"/>
 <text x="84" y="933" text-anchor="start" font-size="14" font-weight="600" fill="#334155">built in this repo</text>
 <rect x="230" y="918" width="34" height="20" fill="#ffffff" stroke="#0f766e" stroke-width="1.6" stroke-dasharray="6 4"/>
