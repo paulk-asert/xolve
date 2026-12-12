@@ -143,10 +143,12 @@ The same Xolve brick sits under every stack, as Velox does under Presto, Spark (
 PyTorch, and models run inside it: a trained fraud-scoring network compiles into the same fused
 kernel as the analytics around it, under every engine (DESIGN.md §5o). Solid shapes are built and
 tested in this repo; dashed ones are on the roadmap (Apache Ossie, a Groovy dataflow DAG,
-agents on Burr, Embabel and Spring AI Agent, embeddings through jitLLM, and Velox as a peer engine). `python3 docs/img/make-overview.py docs/img/xolve-overview.svg`
-regenerates it (add `--dark` for `xolve-overview-dark.svg`, the version for dark pages; as for
-the figure below, the dark one is the `<img>` and the light one a `<source>`, so IntelliJ's preview
-shows it too).
+agents on Burr, Embabel and Spring AI Agent, and Velox as a peer engine).
+
+<!-- To regenerate the overview: python3 docs/img/make-overview.py docs/img/xolve-overview.svg, and the
+     version for dark pages: python3 docs/img/make-overview.py docs/img/xolve-overview-dark.svg --dark
+     As for the figure below, the dark one is the img and the light one a source, so IntelliJ's
+     preview shows it too. -->
 
 <picture>
   <source srcset="docs/img/query-path-still.png" media="(prefers-color-scheme: light) and (prefers-reduced-motion: reduce)">
