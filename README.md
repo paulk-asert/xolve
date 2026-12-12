@@ -6,7 +6,7 @@ Parquet + Groovy + TornadoVM + jitLLM.
 * **In-kernel AI and vector inference**: Neural networks, vector similarity searches, and local LLM filters are compiled into the same execution kernel alongside standard analytics
 * **Drop-in acceleration with strict guarantees**: Sitting beneath existing engines like Spark, Flink, Beam, and Iceberg, Xolve delivers up to 1.8×–2.1× speedups.
 
-Use your existing platforms, existing analytics tools, existing storage, and existing APIs if you want. Or optionally use a Groovy API for Python-level simplicity but with improved compile-time type checking for your queries.
+Keep your existing platforms, analytics tools, storage and APIs if you want: Xolve plugs in underneath, through each platform's own extension point. Or optionally use a Groovy API for Python-level simplicity but with improved compile-time type checking for your queries.
 
 [EXAMPLES.md](EXAMPLES.md) is a tour of the features, one runnable example each;
 [DESIGN.md](DESIGN.md) has the design and the measurements, [NOTES.md](NOTES.md) the history behind
@@ -24,6 +24,10 @@ Superset and Wayang; and LangChain4j, Spring AI, the Model Context Protocol (MCP
 * **Core JVM & Execution Tricks**: Single Fused Kernels, Zero-Copy Memory Layout, Compile-Time Simplification
 * **I/O, Indexing, and Startup Optimizations**: Aggressive Data Skipping, Custom Parallel Page Decoding, Algorithmic Shortcuts, AOT & Kernel Caching
 
+**One engine under many.** You keep calling Spark, Calcite, Wayang, Sedona, Spring AI or LangChain4j as you do now. The
+translation step in the picture isn't another layer for you to call: it runs inside the plugin, when a query is
+planned or a search is made, not for every row.
+
 <!-- IntelliJ's Markdown preview resolves <img src> to the local file but not <source srcset>, so a
      source that matches there shows nothing: the img is the dark version (a dark IDE falls through to
      it) and only light-scheme or reduced-motion readers get a source (GitHub resolves both). -->
@@ -34,9 +38,7 @@ Superset and Wayang; and LangChain4j, Spring AI, the Model Context Protocol (MCP
   <img src="docs/img/engines-dark.gif" width="800" alt="Six engine cards along the top: Spark SQL, Calcite SQL, Wayang, Sedona, Spring AI and LangChain4j. One at a time, a plan node drops from an engine to a translator. Spark's BroadcastHashJoinExec becomes JoinMatch and JoinValue; Calcite's WHERE price > 20.1 becomes a comparison; Sedona's ST_Contains becomes a spatial predicate; Wayang's SpatialFilterOperator, Spring AI's similarity search with a filter, and LangChain4j's isNotIn filter are translated too. Each lands in one fused kernel box, CPU or GPU. Two are refused and go back to their engine with the reason: Spark's FULL OUTER JOIN (a FULL join) and Sedona's LINESTRING geometry (not a POINT or POLYGON). Counters show translated, in the kernel, and kept by its engine.">
 </picture>
 
-The same brick under six engines: a node Xolve can run as the engine would is translated into its
-expressions and lands in the one fused kernel; one it can't goes back to its engine with the reason
-(illustrative order; each translation and refusal is one the tests make).
+**Run it exactly, or hand it back.** A step that Xolve can accelerate with the same result it does, other steps stay with its original engine, and Xolve says why.
 
 ## Highlights
 
