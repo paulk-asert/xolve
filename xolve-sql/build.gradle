@@ -42,7 +42,7 @@ tasks.named('test') {
 tasks.register('sqlDemo', JavaExec) {
     group = 'application'
     description = 'Runs SQL queries through Calcite and Xolve'
-    mainClass = 'org.apache.xolve.sql.SqlDemo'
+    mainClass = 'xolve.sql.SqlDemo'
     // -Pcpu leaves TornadoVM out
     classpath = sourceSets.test.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }

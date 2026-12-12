@@ -63,7 +63,7 @@ sourceSets.main.output.dir(layout.buildDirectory.dir('jandex'), builtBy: indexCl
 tasks.register('hopDemo', JavaExec) {
     group = 'application'
     description = "Times a GROUP BY on Hop's local engine: Hop's own transforms against an XolveQuery transform"
-    mainClass = 'org.apache.xolve.hop.HopDemo'
+    mainClass = 'xolve.hop.HopDemo'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags + ['-Xmx4g']

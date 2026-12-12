@@ -46,7 +46,7 @@ tasks.register('dolphinDemo', JavaExec) {
     group = 'application'
     description = 'Runs the fraud-scoring workflow in DolphinScheduler (a standalone server in Docker)'
     dependsOn 'jobDist'
-    mainClass = 'org.apache.xolve.dolphinscheduler.DolphinSchedulerDemo'
+    mainClass = 'xolve.dolphinscheduler.DolphinSchedulerDemo'
     classpath = sourceSets.main.runtimeClasspath
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])

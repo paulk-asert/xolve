@@ -55,7 +55,7 @@ tasks.register('pythonEnv', Exec) {
 tasks.register('flightServer', JavaExec) {
     group = 'application'
     description = 'Runs the Xolve Arrow Flight service'
-    mainClass = 'org.apache.xolve.flight.XolveFlightServer'
+    mainClass = 'xolve.flight.XolveFlightServer'
     classpath = sourceSets.main.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags
@@ -67,7 +67,7 @@ tasks.register('pythonDemo', JavaExec) {
     group = 'application'
     description = 'Runs the Python side (Hamilton, pyarrow) against the Xolve Flight service'
     dependsOn 'pythonEnv'
-    mainClass = 'org.apache.xolve.flight.PythonDemo'
+    mainClass = 'xolve.flight.PythonDemo'
     classpath = sourceSets.test.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])
@@ -79,7 +79,7 @@ tasks.register('fraudPythonDemo', JavaExec) {
     group = 'application'
     description = 'Fraud scoring from Python against the Xolve Flight service'
     dependsOn 'pythonEnv'
-    mainClass = 'org.apache.xolve.flight.FraudPythonDemo'
+    mainClass = 'xolve.flight.FraudPythonDemo'
     classpath = sourceSets.test.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])
@@ -91,7 +91,7 @@ tasks.register('flightSqlPythonCheck', JavaExec) {
     group = 'verification'
     description = 'Xolve over Arrow Flight SQL from Python (ADBC, SQLAlchemy) against pandas'
     dependsOn 'pythonEnv'
-    mainClass = 'org.apache.xolve.flight.FlightSqlPythonCheck'
+    mainClass = 'xolve.flight.FlightSqlPythonCheck'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags
@@ -102,7 +102,7 @@ tasks.register('flightSqlPythonCheck', JavaExec) {
 tasks.register('flightSqlServer', JavaExec) {
     group = 'application'
     description = 'Runs the Xolve Arrow Flight SQL service'
-    mainClass = 'org.apache.xolve.flight.XolveFlightSqlServer'
+    mainClass = 'xolve.flight.XolveFlightSqlServer'
     classpath = sourceSets.main.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags
@@ -113,7 +113,7 @@ tasks.register('flightSqlServer', JavaExec) {
 tasks.register('supersetDemo', JavaExec) {
     group = 'application'
     description = 'Defines and checks a Superset dashboard over Xolve through Arrow Flight SQL'
-    mainClass = 'org.apache.xolve.flight.SupersetDemo'
+    mainClass = 'xolve.flight.SupersetDemo'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags

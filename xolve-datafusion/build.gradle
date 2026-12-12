@@ -47,7 +47,7 @@ dependencies {
 tasks.register('datafusionDemo', JavaExec) {
     group = 'application'
     description = 'DataFusion alone against DataFusion over Xolve tables'
-    mainClass = 'org.apache.xolve.datafusion.DataFusionDemo'
+    mainClass = 'xolve.datafusion.DataFusionDemo'
     classpath = sourceSets.test.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])
@@ -57,7 +57,7 @@ tasks.register('datafusionDemo', JavaExec) {
 // where the time goes when DataFusion reads a Xolve scan
 tasks.register('scanProfile', JavaExec) {
     group = 'application'
-    mainClass = 'org.apache.xolve.datafusion.ScanProfile'
+    mainClass = 'xolve.datafusion.ScanProfile'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])

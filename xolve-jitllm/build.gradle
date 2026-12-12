@@ -38,7 +38,7 @@ dependencies {
 tasks.register('judgeDemo', JavaExec) {
     group = 'application'
     description = 'Runs a semantic filter judged in-process by a GGUF model through jitLLM (gguf=PATH)'
-    mainClass = 'org.apache.xolve.ai.jitllm.JudgeDemo'
+    mainClass = 'xolve.ai.jitllm.JudgeDemo'
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     // jitLLM's CPU paths use the Vector API (an incubator module in JDK 21)

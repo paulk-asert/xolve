@@ -27,7 +27,7 @@ tasks.named('test') {
 tasks.register('ginqDemo', JavaExec) {
     group = 'application'
     description = 'Xolve aggregates the sales files; GINQ joins, filters, orders and limits the answer'
-    mainClass = 'org.apache.xolve.groovy.GinqExample'
+    mainClass = 'xolve.groovy.GinqExample'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs '--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED', '--enable-preview'

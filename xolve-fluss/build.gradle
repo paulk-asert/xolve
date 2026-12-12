@@ -49,7 +49,7 @@ tasks.named('test') {
 tasks.register('flussDemo', JavaExec) {
     group = 'application'
     description = 'A query over a Fluss log table with Xolve, against reading it row by row'
-    mainClass = 'org.apache.xolve.fluss.FlussDemo'
+    mainClass = 'xolve.fluss.FlussDemo'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs(jvmFlags + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([]))

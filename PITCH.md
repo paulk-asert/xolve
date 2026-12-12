@@ -1,6 +1,6 @@
 # Xolve: the pitch
 
-*For other Apache projects. [EXAMPLES.md](EXAMPLES.md) shows each feature in a runnable example;
+*For Apache projects that process data on the JVM. [EXAMPLES.md](EXAMPLES.md) shows each feature in a runnable example;
 the design and measurements behind each claim are in [DESIGN.md](DESIGN.md); how to run everything
 is in the [README](README.md).*
 

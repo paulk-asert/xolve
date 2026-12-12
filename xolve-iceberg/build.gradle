@@ -45,7 +45,7 @@ tasks.register('printClasspath') {
 tasks.register('icebergDemo', JavaExec) {
     group = 'application'
     description = 'SQL over an Iceberg table with Xolve, against Iceberg\'s generic reader'
-    mainClass = 'org.apache.xolve.iceberg.IcebergDemo'
+    mainClass = 'xolve.iceberg.IcebergDemo'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags

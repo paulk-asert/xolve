@@ -1,0 +1,285 @@
+package xolve.sql
+
+import org.apache.calcite.sql.type.SqlTypeName
+
+import org.apache.calcite.jdbc.CalciteConnection
+import xolve.exec.CpuBackend
+import xolve.io.SalesData
+import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+
+import java.nio.file.Path
+import java.sql.DriverManager
+
+/**
+ * Every query run twice, by Xolve (through this front end) and by Calcite's own row-at-a-time
+ * Enumerable engine over the same Parquet table, and the results compared: integers, strings and
+ * booleans exactly, floating point within a small relative error (sums are accumulated in
+ * different orders and precisions).
+ */
+class XolveSqlTest {
+    @TempDir
+    static Path dir
+    static XolveSql engine
+
+    static final List<String> QUERIES = [
+        // filters: NULLs, three-valued logic, BETWEEN and IN (Calcite's SEARCH), NOT, IS NULL
+        'SELECT id, price, qty FROM sales WHERE qty IS NULL AND price < 5',
+        'SELECT id, price FROM sales WHERE NOT (price > 10 OR qty IS NULL) AND region IN (1, 3, 5) AND price BETWEEN 2 AND 3',
+        'SELECT id, review, category FROM sales WHERE tax > 0.1 AND price < 2',
+        // projections: CASE, functions, casts, IEEE division by zero, DOUBLE from DECIMAL literals, booleans
+        'SELECT id, CASE WHEN qty >= 10 THEN price * qty ELSE price END AS v, ABS(tax - 0.1) AS a, FLOOR(price) AS f, CEIL(price / 3) AS c FROM sales WHERE id < 2000',
+        'SELECT id, SQRT(price) AS s, POWER(price, 2) AS p, EXP(tax) AS e, LN(price) AS l, price * 1.1 AS m FROM sales WHERE id < 2000',
+        'SELECT id, price / (qty - 5) AS r, CAST(region AS DOUBLE) / 3 AS d, qty > price AS b FROM sales WHERE id < 3000',
+        // aggregates: fused, unfused, global, NULL-skipping COUNT/AVG/MIN/MAX
+        'SELECT region, SUM(price * qty * (1 + tax)) AS s, AVG(price) AS a, COUNT(*) AS n, COUNT(qty) AS nq, MIN(qty) AS lo, MAX(price) AS hi FROM sales WHERE price > 20 GROUP BY region',
+        'SELECT COUNT(*) AS n, SUM(qty) AS s, AVG(price * 1.1) AS a FROM sales',
+        'SELECT COUNT(*) AS n, SUM(price * qty) AS s, MIN(tax) AS lo, MAX(price) AS hi, AVG(qty) AS a FROM sales WHERE price > 20',
+        'SELECT COUNT(*) AS n, COUNT(qty) AS nq, SUM(price) AS s, MAX(qty) AS hi FROM sales WHERE price > 1000000',
+        'SELECT region, AVG(region) AS ai FROM sales GROUP BY region',
+        // after the aggregate: HAVING, expressions over aggregates, ORDER BY, LIMIT
+        'SELECT region, SUM(price * qty) / COUNT(*) AS avg_sale FROM sales GROUP BY region HAVING COUNT(*) > 100 ORDER BY avg_sale DESC LIMIT 3',
+        'SELECT id, category, price * qty AS revenue FROM sales WHERE qty > 15 ORDER BY revenue DESC, id LIMIT 7',
+        // joins: a dimension (regions 0..6, one with a NULL weight; sales also have region 7), fused into the aggregate
+        'SELECT s.region, SUM(s.price * r.weight) AS w, COUNT(*) AS n FROM sales s JOIN regions r ON s.region = r.region WHERE r.weight > 0.5 AND s.qty > 3 GROUP BY s.region',
+        'SELECT r.name, COUNT(*) AS n, MAX(s.price) AS hi FROM sales s JOIN regions r ON s.region = r.region GROUP BY r.name',
+        'SELECT s.id, s.price, r.name, r.weight, r.region FROM sales s LEFT JOIN regions r ON s.region = r.region WHERE s.id < 3000',
+        // the small side named first: sales still probe
+        'SELECT r.name, s.id FROM regions r JOIN sales s ON r.region = s.region WHERE s.id < 500',
+        // a condition besides the key, across both sides
+        'SELECT COUNT(*) AS n, SUM(s.price) AS p FROM sales s JOIN regions r ON s.region = r.region AND s.price > r.weight * 40',
+        // one-to-many: several targets per region
+        'SELECT t.quarter, SUM(s.price) AS p, COUNT(*) AS n FROM sales s JOIN targets t ON s.region = t.region WHERE s.qty > 5 AND t.goal > 100 GROUP BY t.quarter',
+        // a right join keeps every region, each with its few sales (or none)
+        'SELECT r.region, r.name, s.id, s.price FROM sales s RIGHT JOIN regions r ON s.region = r.region AND s.id < 40',
+        // the build side an aggregate
+        'SELECT s.id, s.price, m.top FROM sales s JOIN (SELECT region, MAX(price) AS top FROM sales GROUP BY region) m ON s.region = m.region WHERE s.price >= m.top * 0.999',
+        // keys beyond one INT: two columns (one a string), a string, a BIGINT against an INT
+        'SELECT s.region, COUNT(*) AS n, SUM(s.price * p.discount) AS v FROM sales s JOIN promos p ON s.region = p.region AND s.category = p.category GROUP BY s.region',
+        'SELECT s.id, s.region, s.category, p.discount FROM sales s LEFT JOIN promos p ON s.region = p.region AND s.category = p.category WHERE s.id < 2000',
+        'SELECT c.shelf, COUNT(*) AS n FROM sales s JOIN cats c ON s.category = c.name GROUP BY c.shelf',
+        'SELECT COUNT(*) AS n, SUM(s.price) AS p FROM sales s JOIN ids64 b ON s.id = b.id WHERE b.flag = 1',
+        'SELECT b.id, b.flag FROM ids64 b WHERE b.id IN (SELECT id FROM sales WHERE price > 100)',
+        // spatial: points of two DOUBLE columns against constant geometries, Calcite (JTS) computing the same
+        "SELECT id FROM places WHERE ST_Contains(ST_GeomFromText('POLYGON ((0 0, 10 0, 10 10, 5 6, 0 10, 0 0), (2 2, 4 2, 4 4, 2 4, 2 2))'), ST_Point(x, y))",
+        "SELECT id FROM places WHERE ST_Touches(ST_Point(x, y), ST_GeomFromText('POLYGON ((1 1, 9 2.5, 3.25 8.75, 1 1))'))",
+        'SELECT COUNT(*) AS n FROM places WHERE ST_Intersects(ST_Point(x, y), ST_MakeEnvelope(2, 1, 8, 7))',
+        "SELECT id, ST_Within(ST_Point(x, y), ST_GeomFromText('MULTIPOLYGON (((0 0, 3 0, 3 3, 0 3, 0 0)), ((5 5, 9 5, 7 9, 5 5), (6 6, 8 6, 7 7.5, 6 6)))')) AS w FROM places WHERE id < 600",
+        'SELECT id, ST_Distance(ST_Point(x, y), ST_Point(5, 5)) AS d, ST_X(ST_Point(x, y)) AS px FROM places WHERE ST_DWithin(ST_Point(x, y), ST_Point(5, 5), 3)',
+        "SELECT COUNT(*) AS n FROM places WHERE ST_Disjoint(ST_Point(x, y), ST_GeomFromText('POLYGON ((1 1, 9 2.5, 3.25 8.75, 1 1))')) AND x > 2",
+        "SELECT COUNT(*) AS n FROM places WHERE ST_Equals(ST_Point(x, y), ST_Point(4, 2)) OR ST_Crosses(ST_Point(x, y), ST_MakeEnvelope(0, 0, 1, 1))",
+        // IN and EXISTS
+        'SELECT COUNT(*) AS n FROM sales WHERE region IN (SELECT region FROM regions WHERE weight > 1)',
+        'SELECT COUNT(*) AS n, SUM(price) AS p FROM sales s WHERE EXISTS (SELECT 1 FROM targets t WHERE t.region = s.region AND t.goal > 200)',
+        'SELECT COUNT(*) AS n FROM sales s WHERE NOT EXISTS (SELECT 1 FROM regions r WHERE r.region = s.region)',
+        // strings: compared with constants, IN, LIKE, NULLs, in a CASE, after a GROUP BY (the host's), with numbers
+        "SELECT id, category FROM sales WHERE category = 'books' AND price > 150",
+        "SELECT region, COUNT(*) AS n, SUM(price) AS p FROM sales WHERE category IN ('books', 'garden', 'toys') GROUP BY region",
+        "SELECT id FROM sales WHERE category LIKE 'g%' AND qty IS NOT NULL AND id < 5000",
+        "SELECT id FROM sales WHERE category NOT LIKE '%o%' AND id < 5000",
+        "SELECT id, review FROM sales WHERE review IS NOT NULL AND review <> 'Broke after a week'",
+        "SELECT COUNT(*) AS n FROM sales WHERE review IS NULL OR category = 'music'",
+        "SELECT id FROM sales WHERE category > 'kitchen' AND id < 3000",
+        "SELECT id, CASE WHEN category = 'toys' THEN price ELSE 0 END AS t FROM sales WHERE id < 2000",
+        "SELECT category, COUNT(*) AS n FROM sales GROUP BY category HAVING category <> 'music'",
+        "SELECT COUNT(*) AS n FROM sales WHERE 'garden' = category OR (category = 'books' AND price < 10)",
+        // dates: a day count to the kernels, a date out
+        "SELECT id, sold_on FROM orders WHERE sold_on >= DATE '2026-02-01' AND sold_on < DATE '2026-03-01'",
+        "SELECT sold_on, SUM(amount) AS s, COUNT(*) AS n FROM orders WHERE sold_on BETWEEN DATE '2026-01-10' AND DATE '2026-01-20' GROUP BY sold_on",
+        'SELECT COUNT(*) AS n FROM orders WHERE sold_on IS NULL',
+    ]
+
+    @BeforeAll
+    static void data() {
+        SalesData.write(dir.resolve('sales'), 50_000, 2)
+        write(dir.resolve('regions.parquet'), 'message regions { required int32 region; required binary name (UTF8); optional float weight; }',
+                (0..6).collect { int r -> [region: r, name: "region $r".toString(), weight: r == 4 ? null : (Object) (float) (r * 0.4f)] })
+        write(dir.resolve('targets.parquet'), 'message targets { required int32 region; required int32 quarter; required float goal; }',
+                (0..7).collectMany { int r -> (1..4).findAll { (r + it) % 5 != 0 }.collect { int q -> [region: r, quarter: q, goal: (Object) (float) (r * 30 + q * 10)] } })
+        write(dir.resolve('promos.parquet'), 'message promos { required int32 region; required binary category (UTF8); required float discount; }',
+                [(0..7), SalesData.CATEGORIES].combinations().findAll { r, c -> ((int) r + ((String) c).size()) % 3 != 0 }
+                        .collect { r, c -> [region: r, category: c, discount: (Object) (float) (0.5f + (int) r * 0.05f)] })
+        write(dir.resolve('cats.parquet'), 'message cats { required binary name (UTF8); required int32 shelf; }',
+                SalesData.CATEGORIES.withIndex().findAll { c, i -> i != 2 }.collect { c, i -> [name: c, shelf: (Object) (i % 3)] })
+        write(dir.resolve('ids64.parquet'), 'message ids64 { required int64 id; required int32 flag; }',
+                (0..<60_000).findAll { it % 7 == 0 }.collect { [id: (Object) ((long) it), flag: (Object) (it % 2)] })
+        def rnd = new Random(5)
+        List<Map<String, Object>> places = []
+        int pid = 0
+        for (double x = -1; x <= 11; x += 0.25) for (double y = -1; y <= 11; y += 0.25) places << [id: pid++, x: (Object) x, y: (Object) y]
+        2000.times { places << [id: pid++, x: (Object) (rnd.nextDouble() * 12 - 1), y: (Object) (rnd.nextDouble() * 12 - 1)] }
+        write(dir.resolve('places.parquet'), 'message places { required int32 id; required double x; required double y; }', places)
+        def start = java.time.LocalDate.of(2026, 1, 1)
+        write(dir.resolve('orders.parquet'), 'message orders { required int32 id; optional int32 sold_on (DATE); required float amount; }',
+                (0..<2000).collect { int i -> [id: i, sold_on: i % 13 == 0 ? null : (Object) (int) start.plusDays(i % 75).toEpochDay(), amount: (Object) (float) (i % 40)] })
+        engine = tables(new XolveSql())
+    }
+
+    static XolveSql tables(XolveSql sql) {
+        sql.table('sales', dir.resolve('sales')).table('regions', dir.resolve('regions.parquet')).table('targets', dir.resolve('targets.parquet'))
+                .table('promos', dir.resolve('promos.parquet')).table('cats', dir.resolve('cats.parquet')).table('ids64', dir.resolve('ids64.parquet'))
+                .table('places', dir.resolve('places.parquet')).table('orders', dir.resolve('orders.parquet'))
+    }
+
+    @Test
+    void aSumOfIntegersIsABigintAndNeverClamped() {
+        write(dir.resolve('big.parquet'), 'message big { required int32 i; required int64 l; }',
+                (0..<10).collect { int n -> [i: 2_000_000_000 + n, l: (Object) (1L << 50) + n] })
+        def sql = new XolveSql().table('big', dir.resolve('big.parquet'))
+        def r = sql.execute('SELECT SUM(i) AS s, COUNT(*) AS n FROM big', new CpuBackend())
+        assert r.rows == [[20_000_000_045L, 10L]] && r.plan.types[0] == SqlTypeName.BIGINT
+        // a total past 2^53, which a double may not hold
+        def e = org.junit.jupiter.api.Assertions.assertThrows(RexToXolve.Refused) { sql.execute('SELECT SUM(l) AS s FROM big', new CpuBackend()) }
+        assert e.message.contains('past what Xolve computes exactly')
+    }
+
+    @Test
+    void integersPastAFloatsPrecisionAggregateExactly() {
+        List<Map<String, Object>> rows = (0..<5000).collect { int n -> [g: n % 3, i: n % 11 == 0 ? null : (Object) (2_000_000_000 - 7 * n), small: n % 5, mid: 16_000_000 + n] }
+        write(dir.resolve('ints.parquet'), 'message ints { required int32 g; optional int32 i; required int32 small; required int32 mid; }', rows)
+        def sql = new XolveSql().table('ints', dir.resolve('ints.parquet'))
+        ['i', 'small', 'mid'].each { String c ->
+            ['1 = 1': { true }, 'g <> 1': { it.g != 1 }].each { String where, Closure<Boolean> keep ->
+                def r = sql.execute("SELECT g, SUM($c) AS s, MIN($c) AS lo, MAX($c) AS hi, SUM(CASE WHEN small > 2 THEN $c END) AS part, COUNT(*) AS n FROM ints WHERE $where GROUP BY g ORDER BY g", new CpuBackend())
+                def expected = rows.findAll(keep).groupBy { it.g }.sort { it.key }.collect { g, rs ->
+                    def v = rs*.get(c).findAll { it != null }
+                    [g, v.sum { it as long }, v.min(), v.max(), rs.findAll { it.small > 2 && it[c] != null }.sum { it[c] as long }, rs.size() as long]
+                }
+                assert r.rows == expected
+            }
+        }
+        assert sql.execute("SELECT CASE WHEN g = 1 THEN i ELSE mid END AS v FROM ints WHERE mid < 16000006", new CpuBackend()).rows ==
+                rows.take(6).collect { [it.g == 1 ? it.i : it.mid] }
+        // small ones still go through the fused kernel
+        def fused = { String c -> sql.execute("SELECT g, SUM($c) AS s, MAX($c) AS hi FROM ints GROUP BY g", new CpuBackend()).profile.any { it.contains('FusedAggregate') } }
+        assert fused('small') && !fused('mid') && !fused('i')
+    }
+
+    static void write(Path path, String schema, List<Map<String, Object>> rows) {
+        def type = org.apache.parquet.schema.MessageTypeParser.parseMessageType(schema)
+        def factory = new org.apache.parquet.example.data.simple.SimpleGroupFactory(type)
+        def writer = org.apache.parquet.hadoop.example.ExampleParquetWriter.builder(new org.apache.parquet.io.LocalOutputFile(path))
+                .withConf(new org.apache.parquet.conf.PlainParquetConfiguration()).withType(type).build()
+        rows.each { Map<String, Object> r ->
+            def g = factory.newGroup()
+            r.each { String k, Object v ->
+                if (v instanceof Integer) g.append(k, (int) v)
+                else if (v instanceof Long) g.append(k, (long) v)
+                else if (v instanceof Double) g.append(k, (double) v)
+                else if (v instanceof Float) g.append(k, (float) v)
+                else if (v != null) g.append(k, v.toString())
+            }
+            writer.write(g)
+        }
+        writer.close()
+    }
+
+    @Test
+    void xolveAgreesWithCalcitesOwnExecution() {
+        def props = new Properties()
+        props.setProperty('lex', 'JAVA')
+        props.setProperty('quoting', 'DOUBLE_QUOTE')
+        props.setProperty('caseSensitive', 'false')
+        props.setProperty('fun', 'standard,spatial')
+        DriverManager.getConnection('jdbc:calcite:', props).withCloseable { conn ->
+            def calcite = conn.unwrap(CalciteConnection)
+            ['sales', 'regions', 'targets', 'promos', 'cats', 'ids64', 'places', 'orders'].each { calcite.rootSchema.add(it, engine.tables[it]) }
+            QUERIES.each { String sql ->
+                List<List<Object>> expected = []
+                calcite.createStatement().withCloseable { st ->
+                    def rs = st.executeQuery(sql)
+                    int n = rs.metaData.columnCount
+                    while (rs.next()) expected << (1..n).collect { rs.getObject(it) }
+                }
+                def actual = engine.execute(sql, new CpuBackend()).rows
+                boolean ordered = sql.contains('ORDER BY')
+                compare(sql, ordered ? expected : sort(expected), ordered ? actual : sort(actual))
+            }
+        }
+    }
+
+    static List<List<Object>> sort(List<List<Object>> rows) {
+        rows.toSorted { a, b -> a.toString() <=> b.toString() }
+    }
+
+    static void compare(String sql, List<List<Object>> expected, List<List<Object>> actual) {
+        assert actual.size() == expected.size(), "$sql: ${actual.size()} rows, Calcite ${expected.size()}"
+        assert actual.size() > 0, "$sql: no rows to compare"
+        for (int r = 0; r < expected.size(); r++) {
+            for (int c = 0; c < expected[r].size(); c++) {
+                def e = expected[r][c], a = actual[r][c]
+                String where = "$sql\n  row $r col $c: Xolve $a (${a?.class?.simpleName}), Calcite $e (${e?.class?.simpleName})"
+                if (e instanceof Float || e instanceof Double) {
+                    double x = ((Number) e).doubleValue(), y = ((Number) a).doubleValue()
+                    if (Double.isNaN(x) || Double.isInfinite(x)) assert Double.compare(x, y) == 0, where
+                    else assert Math.abs(x - y) <= 1e-5 * Math.max(1d, Math.abs(x)), where
+                } else if (e instanceof java.sql.Date) {
+                    assert a == ((java.sql.Date) e).toLocalDate(), where
+                } else if (e instanceof Number) {
+                    assert a instanceof Number && ((Number) a).longValue() == ((Number) e).longValue(), where
+                } else {
+                    assert a == e, where
+                }
+            }
+        }
+    }
+
+    @Test
+    void aQueryOverItsMemoryBudgetIsRefused() {
+        def small = tables(new XolveSql()).memory('64k')
+        try {
+            small.execute('SELECT s.region, COUNT(*) AS n FROM sales s JOIN regions r ON s.region = r.region GROUP BY s.region', new CpuBackend())
+            assert false, 'not refused'
+        } catch (xolve.memory.MemoryBudgetExceeded e) {
+            assert e.message.startsWith('query memory budget of 64.0 KB exceeded'), e.message
+        }
+        assert tables(new XolveSql()).memory('1g').execute('SELECT COUNT(*) AS n FROM sales', new CpuBackend()).rows == [[100_000L]]
+    }
+
+    @Test
+    void constantRowsWithoutATable() {
+        def sql = new XolveSql()                                 // no tables: the health check JDBC pools send
+        assert sql.execute('SELECT 1', new CpuBackend()).rows == [[1]]
+        def rows = sql.execute("SELECT * FROM (VALUES (1, 2.5, 'a'), (2, 3.5, 'b')) AS t(n, x, s)", new CpuBackend()).rows
+        assert rows == [[1, 2.5d, 'a'], [2, 3.5d, 'b']]
+    }
+
+    @Test
+    void parametersAreTypedAndBound() {
+        def sql = tables(new XolveSql())
+        String q = "SELECT region, COUNT(*) AS n FROM sales WHERE price > ? AND region IN (?, ?) GROUP BY region"
+        assert sql.parameterTypes(q) == [SqlTypeName.REAL, SqlTypeName.INTEGER, SqlTypeName.INTEGER]
+        String bound = XolveSql.bind(q, [20.5f, 2, 5])
+        assert bound == "SELECT region, COUNT(*) AS n FROM sales WHERE price > 20.5 AND region IN (2, 5) GROUP BY region"
+        assert sql.execute(bound, new CpuBackend()).rows*.get(0).sort() == [2, 5]
+        // a ? in a string, a quoted name or a comment isn't a parameter; quotes in a value are doubled
+        assert XolveSql.bind("SELECT 'a?' AS \"b?\", ? -- what?\n", ["it's"]) == "SELECT 'a?' AS \"b?\", 'it''s' -- what?\n"
+        try { XolveSql.bind('SELECT ?', []); assert false } catch (RexToXolve.Refused e) { assert e.message.contains('no value') }
+        // null-safe equality with a value (GINQ's ==) is plain equality: no IS NULL left in the plan
+        String nullSafe = 'SELECT id FROM sales WHERE region IS NOT DISTINCT FROM 2 AND price > 100'
+        assert !sql.plan(nullSafe).describe.join('\n').toLowerCase().contains('null')
+        assert sql.execute(nullSafe, new CpuBackend()).rows*.get(0).sort() ==
+                sql.execute('SELECT id FROM sales WHERE region = 2 AND price > 100', new CpuBackend()).rows*.get(0).sort()
+    }
+
+    @Test
+    void refusalsSayWhy() {
+        // strings beyond a column against constants: two string columns, a function of a string
+        ['SELECT COUNT(*) FROM sales WHERE category = review': 'string comparison',
+         "SELECT COUNT(*) FROM sales WHERE UPPER(category) = 'BOOKS'": 'UPPER',
+         'SELECT id * 2 FROM sales': 'integer arithmetic',
+         'SELECT a.id FROM sales a FULL JOIN regions b ON a.region = b.region': 'FULL join',
+         'SELECT a.id FROM sales a JOIN regions b ON a.price = b.weight': 'integer and string keys',
+         'SELECT a.id FROM sales a JOIN regions b ON a.price > b.weight': 'without an equality',
+         "SELECT id FROM places WHERE ST_Contains(ST_GeomFromText('LINESTRING (0 0, 1 1)'), ST_Point(x, y))": 'POINT, POLYGON',
+         'SELECT id FROM places WHERE ST_Contains(ST_Point(x, y), ST_Point(y, x))': 'constant geometry'].each { String sql, String why ->
+            try {
+                engine.execute(sql, new CpuBackend())
+                assert false, "not refused: $sql"
+            } catch (RexToXolve.Refused e) {
+                assert e.message.contains(why), "$sql: ${e.message}"
+            }
+        }
+    }
+}

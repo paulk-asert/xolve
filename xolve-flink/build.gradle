@@ -58,7 +58,7 @@ tasks.named('test') {
 tasks.register('flinkDemo', JavaExec) {
     group = 'application'
     description = 'Runs Flink SQL with and without the Xolve accelerator provider and compares the results'
-    mainClass = 'org.apache.xolve.flink.FlinkSqlComparison'
+    mainClass = 'xolve.flink.FlinkSqlComparison'
     classpath = sourceSets.test.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
     javaLauncher = java21
     jvmArgs(jvmFlags + extra)
@@ -69,7 +69,7 @@ tasks.register('flinkDemo', JavaExec) {
 tasks.register('flinkFraudDemo', JavaExec) {
     group = 'application'
     description = 'Fraud scoring in Flink SQL: Flink alone vs the accelerator with Xolve'
-    mainClass = 'org.apache.xolve.flink.FlinkFraudScoring'
+    mainClass = 'xolve.flink.FlinkFraudScoring'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = java21
     jvmArgs(jvmFlags + extra)

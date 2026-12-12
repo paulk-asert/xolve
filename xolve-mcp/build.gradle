@@ -38,7 +38,7 @@ tasks.named('test') {
 // the server as a command an MCP client launches: build/install/xolve-mcp/bin/xolve-mcp sales=/data/sales ...
 apply plugin: 'application'
 application {
-    mainClass = 'org.apache.xolve.mcp.XolveMcpServer'
+    mainClass = 'xolve.mcp.XolveMcpServer'
     applicationName = 'xolve-mcp'
     applicationDefaultJvmArgs = jvmFlags
 }
@@ -64,7 +64,7 @@ tasks.register('mcpDemo', JavaExec) {
     group = 'application'
     description = 'Launches the Xolve MCP server over stdio and calls its tools as an agent would'
     dependsOn 'installDist'
-    mainClass = 'org.apache.xolve.mcp.McpDemo'
+    mainClass = 'xolve.mcp.McpDemo'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     doFirst {

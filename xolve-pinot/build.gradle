@@ -32,7 +32,7 @@ tasks.named('test') {
 tasks.register('pinotDemo', JavaExec) {
     group = 'application'
     description = 'Xolve scores transactions into hourly sketches; Pinot (on localhost) ingests and answers'
-    mainClass = 'org.apache.xolve.pinot.PinotFraudDemo'
+    mainClass = 'xolve.pinot.PinotFraudDemo'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags
@@ -43,7 +43,7 @@ tasks.register('pinotDemo', JavaExec) {
 tasks.register('pinotSupersetDemo', JavaExec) {
     group = 'application'
     description = 'Defines a Superset dashboard over Pinot and checks its data against Xolve'
-    mainClass = 'org.apache.xolve.pinot.PinotSupersetDemo'
+    mainClass = 'xolve.pinot.PinotSupersetDemo'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags

@@ -339,7 +339,7 @@ What the experiments showed:
 
 ## 5e. Built: Xolve under Spark SQL (`xolve-spark/`)
 
-The Gluten/Comet pattern: `spark.sql.extensions=org.apache.xolve.spark.XolveSparkExtensions`
+The Gluten/Comet pattern: `spark.sql.extensions=xolve.spark.XolveSparkExtensions`
 injects a `ColumnarRule`. Before Spark inserts its row/columnar transitions, the rule replaces
 `ProjectExec`/`FilterExec` (a Project over a Filter becomes one node) over a columnar child, the
 vectorized Parquet scan, with **`XolveCalcExec`**, a columnar node that runs one Xolve kernel. Spark
@@ -872,7 +872,7 @@ means a Xolve batch type (Arrow on device buffers) with transitions Gluten can p
 implementations of aggregate and shuffle operators: the same direction as partial aggregation in
 the stage (§5f).
 
-## 5l. Built: the Arrow C Data Interface through FFM (`org.apache.xolve.cdata.CData`)
+## 5l. Built: the Arrow C Data Interface through FFM (`xolve.cdata.CData`)
 
 Native engines (DataFusion, DuckDB, Velox, Arrow C++) take Arrow data through the C Data
 Interface: an `ArrowSchema` and an `ArrowArray` struct, or an `ArrowArrayStream` (the C Stream
@@ -1108,7 +1108,7 @@ label follows a known, nonlinear rule: large amounts far from home, risky mercha
 window, bursts of transactions, new accounts, the interaction of amount and distance, card testing
 (bursts of tiny amounts), and a regional effect. `FraudModelTrainer` (`./gradlew trainFraudModel`)
 trains the network in plain Groovy with Adam (400K rows, 8 epochs, 2 s, deterministic) and writes
-`src/main/resources/org/apache/xolve/ai/fraud-mlp.json`. Held-out AUC **0.889**, against 0.863 for
+`src/main/resources/xolve/ai/fraud-mlp.json`. Held-out AUC **0.889**, against 0.863 for
 logistic regression on the same features and 0.901 for the best possible (scoring by the true
 probability): the hidden layer earns its place.
 
@@ -1222,8 +1222,8 @@ straight to the CPU, reported once, rather than failing to compile on every quer
 
 Xolve reads without Hadoop (the scan uses `PlainParquetConfiguration`), and Hadoop's s3a or gcs
 connectors, the usual JVM route to S3 or GCS, would bring that dependency tree back. Apache OpenDAL
-is the Hadoop-free route, and another Apache
-project: one Rust core, with a Java binding over JNI (`org.apache.opendal:opendal:0.51.0`, plus a
+is the Hadoop-free route, and an Apache
+project too: one Rust core, with a Java binding over JNI (`org.apache.opendal:opendal:0.51.0`, plus a
 jar of native code per platform, which the build picks like os-maven-plugin's classifiers).
 
 **An NIO file system, not a rewrite.** Xolve passes data files around as `java.nio.file.Path`
@@ -2041,7 +2041,7 @@ Query.parquet('reviews').filter('stars <= 3')
 A semantic filter keeps the rows a model answers yes for: in the style of Databricks' `ai_query`,
 Snowflake Cortex and BigQuery's AI functions, and of Wayang 1.2's semantic platform, but run as a
 step of a Xolve query, after the cheap work.
-* **The SPI** (core, `org.apache.xolve.ai.SemanticModel`): a question and a batch of texts in, a
+* **The SPI** (core, `xolve.ai.SemanticModel`): a question and a batch of texts in, a
   probability of yes per text out. The core depends on no model library. `SpringAiSemanticModel`
   (xolve-spring-ai) puts any Spring AI `ChatModel` behind it. It sends a batch in one call, as
   numbered texts, asking for a JSON array of true and false. If the reply doesn't parse to one
@@ -2298,7 +2298,7 @@ filter, computed column and GROUP BY, as one fused kernel.
 ./gradlew startupLib                                  # the jars (the cache takes no class directories)
 java -XX:AOTCacheOutput=build/startup.aot --add-opens=java.base/java.nio=ALL-UNNAMED \
      -Dxolve.kernelCache=build/kernels \
-     -cp 'build/startup-lib/*' org.apache.xolve.StartupBench build/startup-data cpu      # training run
+     -cp 'build/startup-lib/*' xolve.StartupBench build/startup-data cpu      # training run
 java -XX:AOTCache=build/startup.aot ... (the same)                                       # with the cache
 ```
 
@@ -2351,9 +2351,9 @@ time: roadmap item 30). Built with GraalVM CE for JDK 25, after a tracing run fo
 ```
 ./gradlew startupLib
 java -agentlib:native-image-agent=config-output-dir=build/native-meta --add-opens=java.base/java.nio=ALL-UNNAMED \
-     -cp 'build/startup-lib/*' org.apache.xolve.NativeProbe build/startup-data
+     -cp 'build/startup-lib/*' xolve.NativeProbe build/startup-data
 native-image -cp <the jars in build/startup-lib> -H:ConfigurationFileDirectories=build/native-meta,<proxy hints> \
-     --enable-native-access=ALL-UNNAMED -o build/xolve-probe org.apache.xolve.NativeProbe
+     --enable-native-access=ALL-UNNAMED -o build/xolve-probe xolve.NativeProbe
 ```
 
 The proxy hints are `java.util.function` interfaces (and `Comparator`, `Runnable`, `Callable`) as
@@ -2558,7 +2558,7 @@ group or server. A Kyuubi Spark engine is an ordinary Spark application, so Xolv
 configuration alone, as Gluten does in Kyuubi's own deployment guide. Nothing in Kyuubi changes:
 
 ```properties
-spark.sql.extensions=org.apache.xolve.spark.XolveSparkExtensions
+spark.sql.extensions=xolve.spark.XolveSparkExtensions
 spark.jars=<xolve-spark.jar, xolve.jar, Groovy, TornadoVM>
 spark.driver.extraJavaOptions=<the opens and --enable-preview of §5e>
 ```

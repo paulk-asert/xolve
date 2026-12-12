@@ -56,7 +56,7 @@ tasks.named('test') {
 tasks.register('kafkaIcebergDemo', JavaExec) {
     group = 'application'
     description = 'Avro records through Kafka and Iceberg\'s Kafka Connect sink into an Iceberg table, queried by Xolve'
-    mainClass = 'org.apache.xolve.kafka.KafkaIcebergDemo'
+    mainClass = 'xolve.kafka.KafkaIcebergDemo'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = java21
     jvmArgs jvmFlags + ['-Dorg.slf4j.simpleLogger.defaultLogLevel=warn']   // the Kafka clients' settings, unprinted

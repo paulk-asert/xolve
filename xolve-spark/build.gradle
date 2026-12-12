@@ -81,7 +81,7 @@ tasks.named('test') {
 tasks.register('sparkDemo', JavaExec) {
     group = 'application'
     description = 'Runs Spark SQL with and without the Xolve columnar extension and compares the results'
-    mainClass = 'org.apache.xolve.spark.SparkSqlComparison'
+    mainClass = 'xolve.spark.SparkSqlComparison'
     classpath = sourceSets.test.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
     javaLauncher = java21
     jvmArgs(jvmFlags + extra)
@@ -92,7 +92,7 @@ tasks.register('sparkDemo', JavaExec) {
 tasks.register('sparkVectorGpu', JavaExec) {
     group = 'verification'
     description = "Checks Spark's vector similarities on TornadoVM against Spark alone"
-    mainClass = 'org.apache.xolve.spark.SparkVectorTest'
+    mainClass = 'xolve.spark.SparkVectorTest'
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(jvmFlags + extra)
@@ -101,7 +101,7 @@ tasks.register('sparkVectorGpu', JavaExec) {
 tasks.register('sparkTypesGpu', JavaExec) {
     group = 'verification'
     description = 'Checks DATE and BIGINT filters and NULL tests on TornadoVM against Spark alone'
-    mainClass = 'org.apache.xolve.spark.SparkTypesTest'
+    mainClass = 'xolve.spark.SparkTypesTest'
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(jvmFlags + extra)
@@ -110,7 +110,7 @@ tasks.register('sparkTypesGpu', JavaExec) {
 tasks.register('sparkDecimalGpu', JavaExec) {
     group = 'verification'
     description = 'Checks DECIMAL arithmetic on TornadoVM against Spark alone, digit for digit (no fp64 needed)'
-    mainClass = 'org.apache.xolve.spark.SparkDecimalTest'
+    mainClass = 'xolve.spark.SparkDecimalTest'
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(jvmFlags + extra)
@@ -119,7 +119,7 @@ tasks.register('sparkDecimalGpu', JavaExec) {
 tasks.register('sparkVectorBench', JavaExec) {
     group = 'application'
     description = "Spark's VECTOR_COSINE_SIMILARITY over 384-dimension embeddings: Spark alone, Xolve on the CPU and the GPU"
-    mainClass = 'org.apache.xolve.spark.SparkVectorBench'
+    mainClass = 'xolve.spark.SparkVectorBench'
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(jvmFlags + extra + ['-Xmx6g'])
@@ -129,7 +129,7 @@ tasks.register('sparkVectorBench', JavaExec) {
 tasks.register('sparkTopKBench', JavaExec) {
     group = 'application'
     description = "Spark's ORDER BY ... LIMIT over Xolve, with and without Xolve keeping back the rows that can't be in it"
-    mainClass = 'org.apache.xolve.spark.SparkTopKBench'
+    mainClass = 'xolve.spark.SparkTopKBench'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = java21
     jvmArgs(jvmFlags + extra + ['-Xmx6g'])
@@ -139,7 +139,7 @@ tasks.register('sparkTopKBench', JavaExec) {
 tasks.register('sparkNearestBench', JavaExec) {
     group = 'application'
     description = "Spark 4.3's nearest-by join of query vectors with 384-dimension embeddings, with and without Xolve"
-    mainClass = 'org.apache.xolve.spark.SparkNearestBench'
+    mainClass = 'xolve.spark.SparkNearestBench'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = java21
     jvmArgs(jvmFlags + extra + ['-Xmx6g'])
@@ -149,7 +149,7 @@ tasks.register('sparkNearestBench', JavaExec) {
 tasks.register('sparkTpch', JavaExec) {
     group = 'application'
     description = "The TPC-H queries with and without Xolve: the same answers, what Xolve takes, and why it refuses the rest"
-    mainClass = 'org.apache.xolve.spark.SparkTpch'
+    mainClass = 'xolve.spark.SparkTpch'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = java21
     jvmArgs(jvmFlags + extra + ['-Xmx8g'])
@@ -159,7 +159,7 @@ tasks.register('sparkTpch', JavaExec) {
 tasks.register('sparkDecimalBench', JavaExec) {
     group = 'application'
     description = "When DECIMAL sums are worth taking from Spark: by sums, rows kept and groups"
-    mainClass = 'org.apache.xolve.spark.SparkDecimalBench'
+    mainClass = 'xolve.spark.SparkDecimalBench'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = java21
     jvmArgs(jvmFlags + extra + ['-Xmx8g'])
@@ -252,7 +252,7 @@ tasks.register('kyuubiDemo', JavaExec) {
     description = "Spark SQL through Apache Kyuubi $kyuubiVersion, with and without Xolve's extension"
     dependsOn 'kyuubiJars', 'testClasses'
     finalizedBy 'kyuubiStop'
-    mainClass = 'org.apache.xolve.spark.KyuubiDemo'
+    mainClass = 'xolve.spark.KyuubiDemo'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = java21
     jvmArgs(jvmFlags)
@@ -277,7 +277,7 @@ tasks.register('kyuubiDemo', JavaExec) {
             spark.driver.host=localhost
             spark.ui.enabled=false
             spark.sql.shuffle.partitions=2
-            spark.sql.extensions=org.apache.xolve.spark.XolveSparkExtensions
+            spark.sql.extensions=xolve.spark.XolveSparkExtensions
             spark.jars=$jars
             spark.driver.extraJavaOptions=${jvmFlags.join(' ')}
             """.stripIndent()
@@ -341,7 +341,7 @@ tasks.register('celebornDemo', JavaExec) {
     description = "Spark SQL with Apache Celeborn $celebornVersion as its shuffle, with and without Xolve"
     dependsOn 'celebornDist', 'testClasses'
     finalizedBy 'celebornStop'
-    mainClass = 'org.apache.xolve.spark.CelebornDemo'
+    mainClass = 'xolve.spark.CelebornDemo'
     classpath = sourceSets.test.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime) +
             configurations.celebornClient
     javaLauncher = java21
@@ -377,7 +377,7 @@ tasks.register('celebornDemo', JavaExec) {
 tasks.register('featherExperiment', JavaExec) {
     group = 'application'
     description = 'A cached DataFrame (default or Arrow cache), with and without single-task execution: Spark alone against Spark with Xolve'
-    mainClass = 'org.apache.xolve.spark.FeatherExperiment'
+    mainClass = 'xolve.spark.FeatherExperiment'
     classpath = tasks.named('sparkDemo').get().classpath
     javaLauncher = tasks.named('sparkDemo').get().javaLauncher
     jvmArgs tasks.named('sparkDemo').get().jvmArgs

@@ -82,7 +82,7 @@ tasks.register('kyuubiJdbcDemo', JavaExec) {
     description = "Apache Kyuubi $kyuubiVersion's JDBC engine in front of Xolve and Apache Doris"
     dependsOn ':xolve-spark:kyuubiDist', 'jar', 'testClasses'
     finalizedBy 'kyuubiJdbcStop'
-    mainClass = 'org.apache.xolve.kyuubi.KyuubiJdbcDemo'
+    mainClass = 'xolve.kyuubi.KyuubiJdbcDemo'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = java21
     jvmArgs jvmFlags

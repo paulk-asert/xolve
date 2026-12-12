@@ -32,7 +32,7 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
-tasks.named('generateGrammarSource') { arguments += ['-no-listener', '-package', 'org.apache.xolve.ossie'] }
+tasks.named('generateGrammarSource') { arguments += ['-no-listener', '-package', 'xolve.ossie'] }
 
 tasks.named('test') {
     useJUnitPlatform()

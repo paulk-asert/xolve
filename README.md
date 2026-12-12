@@ -10,7 +10,7 @@ Keep your existing platforms, analytics tools, storage and APIs if you want: Xol
 
 [EXAMPLES.md](EXAMPLES.md) is a tour of the features, one runnable example each;
 [DESIGN.md](DESIGN.md) has the design and the measurements, [NOTES.md](NOTES.md) the history behind
-it, and [PITCH.md](PITCH.md) says why other Apache projects might care.
+it, and [PITCH.md](PITCH.md) says why Apache projects might care.
 
 **Status:** Xolve is an experimental prototype, exploring a Velox-style shared execution layer for the JVM. It is not production hardened.
 
@@ -168,7 +168,7 @@ are in its header comment).
 
 | Path | What |
 |---|---|
-| `src/main/groovy/org/apache/xolve/memory` | `DeviceColumn`/`DeviceBatch`: Arrow vectors that are also TornadoVM arrays |
+| `src/main/groovy/xolve/memory` | `DeviceColumn`/`DeviceBatch`: Arrow vectors that are also TornadoVM arrays |
 | `.../expr` | IR, Groovy DSL, Groovy-syntax parser, simplifier, function registry |
 | `.../codegen` | kernel generator (Groovy source with `@GpuKernel`), runtime compiler and class loader |
 | `.../exec` | CPU (fork/join) and TornadoVM backends, cost-based placement, fallback |

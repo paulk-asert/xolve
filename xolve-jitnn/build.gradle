@@ -43,7 +43,7 @@ def extra = providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse
 tasks.register('whiskyDemo', JavaExec) {
     group = 'application'
     description = 'Clusters synthetic whisky profiles with jitNN k-means inside a Xolve query'
-    mainClass = 'org.apache.xolve.jitnn.WhiskyClustering'
+    mainClass = 'xolve.jitnn.WhiskyClustering'
     classpath = sourceSets.main.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
     jvmArgs(jvmFlags + extra)
@@ -64,7 +64,7 @@ tasks.named('test') {
 tasks.register('igniteWhiskyDemo', JavaExec) {
     group = 'application'
     description = 'Distributed k-means over an Ignite cache, with jitNN on each node'
-    mainClass = 'org.apache.xolve.jitnn.IgniteWhiskyDemo'
+    mainClass = 'xolve.jitnn.IgniteWhiskyDemo'
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
     jvmArgs(igniteFlags + ['-Xmx6g'] + extra)

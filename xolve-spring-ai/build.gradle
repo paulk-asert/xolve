@@ -45,7 +45,7 @@ dependencies {
 tasks.register('vectorStoreGpu', JavaExec) {
     group = 'verification'
     description = 'Runs XolveVectorStore searches on TornadoVM and the CPU, and compares them'
-    mainClass = 'org.apache.xolve.springai.XolveVectorStoreGpu'
+    mainClass = 'xolve.springai.XolveVectorStoreGpu'
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags
@@ -55,7 +55,7 @@ tasks.register('vectorStoreGpu', JavaExec) {
 tasks.register('semanticDemo', JavaExec) {
     group = 'application'
     description = 'Runs a semantic filter through Spring AI and a local Ollama model'
-    mainClass = 'org.apache.xolve.springai.SemanticDemo'
+    mainClass = 'xolve.springai.SemanticDemo'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags
@@ -65,7 +65,7 @@ tasks.register('semanticDemo', JavaExec) {
 tasks.register('classifyDemo', JavaExec) {
     group = 'application'
     description = 'Runs a semantic classification through Spring AI and a local Ollama model'
-    mainClass = 'org.apache.xolve.springai.ClassifyDemo'
+    mainClass = 'xolve.springai.ClassifyDemo'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags
@@ -76,7 +76,7 @@ tasks.register('classifyDemo', JavaExec) {
 tasks.register('sqlAiDemo', JavaExec) {
     group = 'application'
     description = 'Runs AI_FILTER and AI_CLASSIFY in SQL through Spring AI and a local Ollama model'
-    mainClass = 'org.apache.xolve.springai.SqlAiDemo'
+    mainClass = 'xolve.springai.SqlAiDemo'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags

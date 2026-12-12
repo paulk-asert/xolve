@@ -62,7 +62,7 @@ dependencies {
 tasks.register('beamDemo', JavaExec) {
     group = 'application'
     description = 'Beam SQL alone vs Beam SQL over Xolve tables vs XolveRead vs Xolve SQL directly'
-    mainClass = 'org.apache.xolve.beam.BeamDemo'
+    mainClass = 'xolve.beam.BeamDemo'
     classpath = sourceSets.test.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])
@@ -73,7 +73,7 @@ tasks.register('beamDemo', JavaExec) {
 tasks.register('beamFraudDemo', JavaExec) {
     group = 'application'
     description = 'Fraud scoring in Beam: Beam SQL alone vs XolveRead, per runner'
-    mainClass = 'org.apache.xolve.beam.BeamFraudDemo'
+    mainClass = 'xolve.beam.BeamFraudDemo'
     classpath = sourceSets.test.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     // the model arrives as SQL text (EXP, TANH, LN...), not marked as a model's: allow its drift on the GPU

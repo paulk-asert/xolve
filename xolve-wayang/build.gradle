@@ -43,7 +43,7 @@ tasks.named('test') {
 tasks.register('wayangDemo', JavaExec) {
     group = 'application'
     description = 'Runs a Wayang plan on Java streams and with the Xolve platform, and compares'
-    mainClass = 'org.apache.xolve.wayang.WayangComparison'
+    mainClass = 'xolve.wayang.WayangComparison'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags
@@ -54,7 +54,7 @@ tasks.register('wayangDemo', JavaExec) {
 tasks.register('sqlOnWayang', JavaExec) {
     group = 'application'
     description = 'Runs SQL as Wayang plans, Java only vs Java + Xolve, checked against Xolve SQL'
-    mainClass = 'org.apache.xolve.wayang.SqlOnWayang'
+    mainClass = 'xolve.wayang.SqlOnWayang'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags

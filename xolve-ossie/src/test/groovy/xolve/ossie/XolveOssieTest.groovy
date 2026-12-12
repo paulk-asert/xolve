@@ -1,0 +1,302 @@
+package xolve.ossie
+
+import xolve.Query
+import xolve.io.ParquetFiles
+import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+
+import java.nio.file.Path
+
+import static org.junit.jupiter.api.Assertions.assertThrows
+
+/** What Ossie's suite doesn't reach: more rows, computed fields, a chain of datasets, composite keys, data that breaks the model's claims. */
+class XolveOssieTest {
+    static final String MODEL = '''
+version: 0.3.0.dev0
+name: shop
+datasets:
+  - name: sales
+    source: raw.sales
+    primary_key: [id]
+    fields:
+      - {name: id, expression: {sql: s_id}}
+      - {name: shop, expression: {sql: s_shop}}
+      - {name: line, expression: {sql: s_line}}
+      - {name: size, expression: {sql: s_size}}
+      - {name: price, expression: {sql: s_price}}
+      - {name: net, expression: {sql: s_price * 0.5}}
+      - {name: cents, expression: {sql: s_cents}}
+      - {name: elsewhere, expression: {nonportable_dialects: [{dialect: SNOWFLAKE, sql: s_id}]}}
+    metrics:
+      - {name: revenue, expression: {sql: SUM(price)}}
+      - {name: net_revenue, expression: {sql: SUM(net)}}
+      - {name: all_cents, expression: {sql: SUM(cents)}}
+      - {name: n, expression: {sql: COUNT(*)}}
+      - {name: priced, expression: {sql: COUNT(price)}}
+      - {name: mean_cents, expression: {sql: AVG(cents)}}
+      - {name: cents_each, expression: {sql: SUM(cents) / COUNT(*)}}
+      - {name: raw_price, expression: {sql: SUM(source.s_price)}}
+      - {name: dear, expression: {sql: 'SUM(CASE WHEN price > 50 THEN price END)'}}
+      - {name: shops, expression: {sql: COUNT(DISTINCT shop)}}
+      - {name: sizes, expression: {sql: SUM(DISTINCT size)}}
+      - {name: dear_shops, expression: {sql: COUNT(DISTINCT shop) FILTER (WHERE price > 99)}}
+      - {name: dear_filtered, expression: {sql: SUM(price) FILTER (WHERE price > 99.5)}}
+      - {name: dear_n, expression: {sql: COUNT(*) FILTER (WHERE price > 99.5)}}
+      - {name: dear_shop_n, expression: {sql: COUNT(shop) FILTER (WHERE price > 99.5)}}
+      - {name: dear_mean, expression: {sql: AVG(cents) FILTER (WHERE price > 99.5)}}
+      - {name: middle, expression: {sql: MEDIAN(price)}}
+      - {name: pairs, expression: {sql: 'COUNT(DISTINCT shop, line)'}}
+      - {name: foreign, expression: {nonportable_dialects: [{dialect: SNOWFLAKE, sql: SUM(x)}]}}
+  - name: shops
+    source: raw.shops
+    primary_key: [id]
+    fields:
+      - {name: id, expression: {sql: h_id}}
+      - {name: city, expression: {sql: h_city}}
+      - {name: name, expression: {sql: h_name}}
+      - {name: rank, expression: {sql: 'COALESCE(h_rank, 7.5)'}}
+  - name: cities
+    source: raw.cities
+    fields:
+      - {name: id, expression: {sql: c_id}}
+      - {name: country, expression: {sql: c_country}}
+  - name: products
+    source: raw.products
+    fields:
+      - {name: line, expression: {sql: p_line}}
+      - {name: size, expression: {sql: p_size}}
+      - {name: label, expression: {sql: p_label}}
+  - name: refunds
+    source: raw.refunds
+    fields:
+      - {name: shop, expression: {sql: r_shop}}
+      - {name: line, expression: {sql: r_line}}
+      - {name: amount, expression: {sql: r_amount}}
+      - {name: cents, expression: {sql: r_cents}}
+      - {name: reason, expression: {sql: r_reason}}
+    metrics:
+      - {name: total, expression: {sql: SUM(amount)}}
+      - {name: n, expression: {sql: COUNT(*)}}
+      - {name: reasons, expression: {sql: COUNT(DISTINCT reason)}}
+      - {name: amounts, expression: {sql: COUNT(DISTINCT amount)}}
+      - {name: cents_or_none, expression: {sql: 'COALESCE(SUM(cents), 0)'}}
+relationships:
+  - {name: refund_shop, from: refunds, to: shops, from_columns: [shop], to_columns: [id]}
+  - {name: sales_shop, from: sales, to: shops, from_columns: [shop], to_columns: [id]}
+  - {name: shop_city, from: shops, to: cities, from_columns: [city], to_columns: [id]}
+  - {name: sales_product, from: sales, to: products, from_columns: [line, size], to_columns: [line, size]}
+metrics:
+  - {name: revenue_per_sale, expression: {sql: AGG(sales.revenue) / COUNT(sales.id)}}
+  - {name: refund_rate, expression: {sql: 'COALESCE(AGG(refunds.total), 0) / AGG(sales.revenue)'}}
+  - {name: rows, expression: {sql: 'CASE WHEN COUNT(refunds.shop) > 100 THEN COUNT(refunds.shop) ELSE AGG(refunds.n) END'}}
+  - {name: shops_per_reason, expression: {sql: COUNT(DISTINCT sales.shop) / COUNT(DISTINCT refunds.reason)}}
+'''
+    static final int ROWS = 20_000
+    static List<Map<String, Object>> sales, shops, cities, products, refunds
+    static Map<String, Path> tables = [:]
+    @TempDir static Path dir
+
+    @BeforeAll
+    static void data() {
+        def r = new Random(7)
+        cities = (0..<5).collect { [c_id: it, c_country: "country${it % 3}".toString()] }
+        // shop 9 has no city, shop 8's isn't in cities; shop 10 and 11 are sold from but unknown
+        shops = (0..<10).collect { [h_id: it, h_city: it == 9 ? null : it == 8 ? 99 : it % 5, h_name: "shop$it".toString(), h_rank: it % 4 == 0 ? null : it as double] }
+        products = [(0..<4), (0..<3)].combinations().collect { int l, int z -> [p_line: l, p_size: z, p_label: "p$l-$z".toString()] }
+        sales = (0..<ROWS).collect {
+            [s_id: it, s_shop: r.nextInt(50) == 0 ? null : r.nextInt(12), s_line: r.nextInt(5), s_size: r.nextInt(3),
+             s_price: r.nextInt(20) == 0 ? null : (r.nextInt(10000) / 100f) as float, s_cents: 900_000 + r.nextInt(200_000)]
+        }
+        // shops 5 to 12: 0 to 4 have none, 12 isn't sold from; amounts of 0.0 and -0.0
+        refunds = (0..<3000).collect {
+            [r_shop: r.nextInt(40) == 0 ? null : 5 + r.nextInt(8), r_line: r.nextInt(5), r_amount: it % 50 == 0 ? (it % 100 == 0 ? 0d : -0d) : r.nextInt(400) / 4d,
+             r_cents: 2_000_000_000 - it, r_reason: r.nextInt(9) == 0 ? null : "reason${r.nextInt(6)}".toString()]
+        }
+        save('raw.refunds', 'optional int32 r_shop; required int32 r_line; required double r_amount; required int32 r_cents; optional binary r_reason (UTF8);', refunds)
+        save('raw.cities', 'required int32 c_id; required binary c_country (UTF8);', cities)
+        save('raw.shops', 'required int32 h_id; optional int32 h_city; required binary h_name (UTF8); optional double h_rank;', shops)
+        save('raw.products', 'required int32 p_line; required int32 p_size; required binary p_label (UTF8);', products)
+        save('raw.sales', 'required int32 s_id; optional int32 s_shop; required int32 s_line; required int32 s_size; optional float s_price; required int32 s_cents;', sales)
+    }
+
+    static Path save(String name, String columns, List<Map<String, Object>> rows, String file = name) {
+        tables[file] = ParquetFiles.write(dir.resolve("${file}.parquet"), ParquetFiles.schema("message t { $columns }"), rows.iterator())
+    }
+
+    static XolveOssie shop(Map<String, String> instead = [:]) {
+        def ossie = new XolveOssie(OssieModel.parse(MODEL))
+        ossie.backend = Query.backend('cpu')
+        ['raw.sales', 'raw.shops', 'raw.cities', 'raw.products', 'raw.refunds'].each { ossie.table(it, tables[instead[it] ?: it]) }
+        ossie
+    }
+
+    /** the same question of plain Groovy maps */
+    static void check(Map q, Closure<Boolean> filter = { true }, Closure<List> key, List<Closure> metrics) {
+        def a = shop().query(q)
+        def groups = sales.collect { s ->
+            def h = shops.find { it.h_id == s.s_shop }
+            [s: s, h: h, c: h == null ? null : cities.find { it.c_id == h.h_city }, p: products.find { it.p_line == s.s_line && it.p_size == s.s_size }]
+        }.findAll(filter).groupBy(key)
+        assert a.rows.size() == groups.size()
+        int k = a.columns.size() - metrics.size()
+        a.rows.each { row ->
+            def g = groups[row.take(k)]
+            assert g != null: "no group ${row.take(k)}"
+            metrics.eachWithIndex { Closure m, int i ->
+                def want = m(g*.s), got = row[k + i]
+                assert (want == null && got == null) || Math.abs((want as double) - (got as double)) <= 1e-9 * Math.abs(want as double): "$row, not $want"
+            }
+        }
+    }
+
+    /** not `as double`, which takes a float through its decimal text */
+    static Double sum(List values) { def v = values.findAll { it != null }; v ? v.sum { (double) it } : null }
+
+    @Test
+    void groupsAndSumsOverMoreRows() {
+        check([dimensions: ['shops.name'], metrics: ['sales.revenue', 'sales.n', 'sales.priced', 'sales.net_revenue', 'sales.raw_price', 'sales.dear', 'revenue_per_sale']],
+                { [it.h?.h_name] },
+                [{ sum(it*.s_price) }, { it.size() }, { it.count { it.s_price != null } }, { sum(it*.s_price) / 2 }, { sum(it*.s_price) },
+                 { sum(it*.s_price.findAll { it != null && it > 50 }) }, { sum(it*.s_price) / it.size() }])
+    }
+
+    @Test
+    void throughAChainOfDatasetsAndACompositeKey() {
+        check([dimensions: ['cities.country', 'products.label'], metrics: ['sales.n', 'sales.revenue']],
+                { [it.c?.c_country, it.p?.p_label] }, [{ it.size() }, { sum(it*.s_price) }])
+    }
+
+    @Test
+    void aFilterOnAnotherDatasetDropsRowsWithoutAMatch() {
+        check([dimensions: ['shops.name'], metrics: ['sales.n'], filters: ["cities.country <> 'country1'"]],
+                { it.c != null && it.c.c_country != 'country1' }, { [it.h?.h_name] }, [{ it.size() }])
+        check([dimensions: ['shops.name'], metrics: ['sales.n'], filters: ['cities.id IS DISTINCT FROM 1']],
+                { it.c?.c_id != 1 }, { [it.h?.h_name] }, [{ it.size() }])
+        check([dimensions: ['shops.name'], metrics: ['sales.n'], filters: ['NOT (cities.id IS NOT DISTINCT FROM 1)']],
+                { it.c?.c_id != 1 }, { [it.h?.h_name] }, [{ it.size() }])
+    }
+
+    @Test
+    void aComputedFieldOfARowWithNoMatchIsNull() {
+        // COALESCE(h_rank, 7.5) is 7.5 for a shop with no rank, but NULL for a sale with no shop
+        check([metrics: ['sales.n'], filters: ['shops.rank = 7.5']], { it.h != null && it.h.h_rank == null }, { [] }, [{ it.size() }])
+        check([metrics: ['sales.n'], filters: ['shops.rank IS NULL']], { it.h == null }, { [] }, [{ it.size() }])
+    }
+
+    @Test
+    void integersAddAndDivideAsOssieSays() {
+        assert sales.sum { it.s_cents as long } > Integer.MAX_VALUE
+        // past an INTEGER, and a quotient and a mean that keep their fractions
+        check([metrics: ['sales.all_cents', 'sales.cents_each', 'sales.mean_cents']], { [] },
+                [{ it.sum { it.s_cents as long } }, { (it.sum { it.s_cents as long } as double) / it.size() }, { (it.sum { it.s_cents as long } as double) / it.size() }])
+    }
+
+    @Test
+    void filterLeavesRowsOutOfAnAggregateButKeepsTheGroup() {
+        def dear = { List<Map> rows -> rows.findAll { it.s_price != null && it.s_price > 99.5 } }
+        // by product and shop some groups have nothing so dear: they stay, with NULL, 0, 0 and NULL
+        check([dimensions: ['products.label', 'shops.name'], metrics: ['sales.dear_filtered', 'sales.dear_n', 'sales.dear_shop_n', 'sales.dear_mean']],
+                { [it.p?.p_label, it.h?.h_name] }, [{ sum(dear(it)*.s_price) }, { dear(it).size() }, { dear(it).count { it.s_shop != null } },
+                 { def d = dear(it); d ? (d.sum { it.s_cents as long } as double) / d.size() : null }])
+        def groups = sales.groupBy { [it.s_shop, it.s_line, it.s_size] }
+        assert groups.values().any { !dear(it) } && groups.values().any { dear(it) }
+    }
+
+    @Test
+    void distinctCountsAndSums() {
+        check([dimensions: ['products.label'], metrics: ['sales.shops', 'sales.n', 'sales.dear_shops', 'sales.sizes']], { [it.p?.p_label] },
+                [{ it*.s_shop.findAll { it != null }.toSet().size() }, { it.size() },
+                 { it.findAll { it.s_price != null && it.s_price > 99 && it.s_shop != null }*.s_shop.toSet().size() }, { it*.s_size.toSet().sum() }])
+        // grouped by what is counted, and over nothing
+        check([dimensions: ['sales.shop'], metrics: ['sales.shops']], { [it.s.s_shop] }, [{ it[0].s_shop == null ? 0 : 1 }])
+        assert shop().query(metrics: ['sales.shops', 'sales.sizes'], filters: ['FALSE']).rows == [[0L, null]]
+        // 0.0 and -0.0 are one value
+        assert refunds*.r_amount.collect { 1 / (double) it }.containsAll([Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY])
+        assert shop().query(metrics: ['refunds.amounts', 'refunds.reasons']).rows == [[refunds*.r_amount.collect { it + 0d }.toSet().size() as long, 6L]]
+    }
+
+    @Test
+    void metricsOfTwoDatasetsMeetOnTheDimensions() {
+        def name = { id -> shops.find { it.h_id == id }?.h_name }
+        def sold = sales.groupBy { name(it.s_shop) }, back = refunds.groupBy { name(it.r_shop) }
+        def a = shop().query(dimensions: ['shops.name'], metrics: ['sales.revenue', 'refunds.total', 'refunds.n', 'refunds.reasons', 'refund_rate', 'rows', 'shops_per_reason', 'refunds.cents_or_none', 'sales.n'])
+        assert a.rows*.get(0).toSet() == sold.keySet() + back.keySet() && a.rows.size() == (sold.keySet() + back.keySet()).size()
+        assert a.rows.any { it[3] == 0L } && a.rows.any { it[0] == null }
+        a.rows.each { row ->
+            def s = sold[row[0]] ?: [], b = back[row[0]] ?: []
+            def revenue = sum(s*.s_price), total = sum(b*.r_amount), reasons = b*.r_reason.findAll { it != null }.toSet().size()
+            def expected = [revenue, total, b.size(), reasons, (total ?: 0d) / revenue,
+                            b.count { it.r_shop != null } > 100 ? b.count { it.r_shop != null } : b.size(), null, b ? b.sum { it.r_cents as long } : 0, s.size()]
+            expected.eachWithIndex { e, int i ->
+                if (i == 6) return                  // below: a division by 0 where there is no reason
+                assert (e == null && row[i + 1] == null) || Math.abs((e as double) - (row[i + 1] as double)) <= 1e-9 * Math.abs(e as double): "$row, not $expected"
+            }
+            if (reasons) assert row[7] == (double) s*.s_shop.findAll { it != null }.toSet().size() / reasons
+            assert row[8] instanceof Long && row[6] instanceof Long
+        }
+    }
+
+    @Test
+    void withNoDimensionsAndAFilterOnWhatBothReach() {
+        def kept = { id -> def h = shops.find { it.h_id == id }; h != null && h.h_id > 6 }
+        def s = sales.findAll { kept(it.s_shop) }, b = refunds.findAll { kept(it.r_shop) }
+        def r = shop().query(metrics: ['sales.n', 'refunds.n', 'refunds.cents_or_none'], filters: ['shops.id > 6']).rows
+        assert r == [[s.size() as long, b.size() as long, b.sum { it.r_cents as long }]]
+    }
+
+    @Test
+    void aKeyThatIsThereTwiceIsDeclinedNotCountedTwice() {
+        save('raw.shops', 'required int32 h_id; optional int32 h_city; required binary h_name (UTF8); optional double h_rank;', shops + [[h_id: 3, h_city: 1, h_name: 'again', h_rank: 1d]], 'shops2')
+        def e = assertThrows(OssieException) { shop(['raw.shops': 'shops2']).query(dimensions: ['shops.name'], metrics: ['sales.revenue']) }
+        assert e.code == OssieException.DECLINED && e.message.contains('SHOPS has 1 key(s) more than once')
+        assert shop(['raw.shops': 'shops2']).query(metrics: ['sales.n']).rows == [[ROWS as long]]      // not joined to, so no matter
+    }
+
+    @Test
+    void declinesWithTheReason() {
+        [pairs: 'COUNT(DISTINCT shop, line)', middle: 'MEDIAN', foreign: 'no portable expression'].each { String m, String why ->
+            def e = assertThrows(OssieException) { shop().query(metrics: ["sales.$m"]) }
+            assert e.code == OssieException.DECLINED && e.message.contains(why)
+        }
+        def e = assertThrows(OssieException) { shop().query(metrics: ['sales.n'], filters: ["cities.country IS DISTINCT FROM 'country1'"]) }
+        assert e.code == OssieException.DECLINED && e.message.contains('a string predicate over a computed value')
+        e = assertThrows(OssieException) { shop().query(dimensions: ['sales.elsewhere'], metrics: ['sales.n']) }
+        assert e.code == OssieException.DECLINED
+        e = assertThrows(OssieException) { new XolveOssie(OssieModel.parse(MODEL)).query(metrics: ['sales.n']) }
+        assert e.code == OssieException.DECLINED && e.message.contains('no table registered for raw.sales')
+    }
+
+    @Test
+    void namesAreAsOssieNormalizesThem() {
+        def a = shop().query('{"dimensions": ["SHOPS.Name"], "metrics": [{"metric": "Sales.\\"N\\"", "alias": "how_many"}]}')
+        assert a.columns == ['Name', 'how_many'] && a.rows.sum { it[1] } == ROWS
+        assert assertThrows(OssieException) { shop().query(metrics: ['sales."n"']) }.code == 'E_NAME_NOT_FOUND'
+    }
+
+    @Test
+    void malformedQueriesAreInvalid() {
+        [[metrics: 'sales.n'], [metrics: [null]], [metrics: ['sales.n + 1']], [metrics: [[metric: 'sales.n', as: 'x']]], [metrics: [[metric: 'sales.n', alias: null]]],
+         [metrics: ['sales.n'], filters: ['sales.price >']], [metrics: ['sales.n'], filters: ['sales.price + 1']], [metrics: ['sales.n'], filters: [1]]].each { Map q ->
+            assert assertThrows(OssieException) { shop().query(q) }.code == 'E_INVALID_QUERY': q
+        }
+        assert assertThrows(OssieException) { shop().query('{"metrics": [') }.code == 'E_INVALID_QUERY'
+    }
+
+    @Test
+    void aModelThatDoesNotHoldTogetherIsRejected() {
+        ['0.3.0.dev0': '0.2.0.dev0', 'SUM(price)}': 'SUM(prices)}', 'to: cities, from_columns: [city]': 'to: cities, from_columns: [town]',
+         'AGG(sales.revenue)': 'AGG(sales.price)', 'SUM(net)': 'SUM(net', 's_price * 0.5': 'SUM(s_price)'].each { String a, String b ->
+            assert MODEL.contains(a)
+            assertThrows(IllegalArgumentException) { OssieModel.parse(MODEL.replace(a, b)) }
+        }
+    }
+
+    @Test
+    void theExpressionLanguageAsOssieTestsIt() {
+        def lines = { String f -> XolveOssieTest.getResource("/ossie/expressions/$f").readLines().findAll { it && !it.startsWith('#') } }
+        lines('valid.txt').each { new Expression(it) }
+        lines('invalid.txt').each { String x -> assertThrows(IllegalArgumentException, { new Expression(x) }, x) }
+        assert lines('valid.txt').size() > 60 && lines('invalid.txt').size() > 20
+    }
+}

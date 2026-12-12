@@ -1,9 +1,9 @@
 // Publishing: ./gradlew publishToMavenLocal puts Xolve in ~/.m2 as io.github.paulk-asert:<module>:<version>,
 // for Groovy's /grab and @Grab, or another build's mavenLocal().
 //
-// The coordinates are set on the publications only: the projects' own group and jar names stay as they are.
+// The group and version are the root project's; the jars' names in build/libs stay as they are.
 // Dependencies between modules are written with the published coordinates.
-def publishedGroup = 'io.github.paulk-asert'
+def publishedGroup = rootProject.group as String
 def publishedVersion = rootProject.version as String
 
 def unpublished = [

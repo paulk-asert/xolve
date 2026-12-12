@@ -3,7 +3,7 @@ plugins {
     id 'java-library'
 }
 
-group = 'org.apache.xolve'
+group = 'io.github.paulk-asert'
 version = '0.1.0-SNAPSHOT'
 
 apply from: 'gradle/publishing.gradle'   // ./gradlew publishToMavenLocal
@@ -86,7 +86,7 @@ tasks.register('cdataBench', JavaExec) {
     group = 'application'
     description = 'Times query results handed to a C consumer through the FFM C Stream export'
     dependsOn 'cdataConsumer'
-    mainClass = 'org.apache.xolve.CDataBench'
+    mainClass = 'xolve.CDataBench'
     classpath = sourceSets.test.runtimeClasspath + configurations.compileClasspath
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs arrowOpens
@@ -108,7 +108,7 @@ def runArgs = providers.gradleProperty('args').map { it.tokenize() }.getOrElse([
 tasks.register('runCpu', JavaExec) {
     group = 'application'
     description = 'Runs the Xolve demo on the CPU backend'
-    mainClass = 'org.apache.xolve.XolveDemo'
+    mainClass = 'xolve.XolveDemo'
     classpath = sourceSets.main.runtimeClasspath + configurations.compileClasspath
     javaLauncher = java21
     jvmArgs arrowOpens
@@ -119,7 +119,7 @@ tasks.register('runCpu', JavaExec) {
 tasks.register('scanBench', JavaExec) {
     group = 'application'
     description = 'Benchmarks the Parquet scan configurations'
-    mainClass = 'org.apache.xolve.ScanBench'
+    mainClass = 'xolve.ScanBench'
     classpath = sourceSets.main.runtimeClasspath + configurations.compileClasspath
     javaLauncher = java21
     jvmArgs arrowOpens
@@ -130,7 +130,7 @@ tasks.register('scanBench', JavaExec) {
 tasks.register('cacheBench', JavaExec) {
     group = 'application'
     description = 'Repeated queries without the table cache, then with it cold and warm'
-    mainClass = 'org.apache.xolve.CacheBench'
+    mainClass = 'xolve.CacheBench'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = java21
     jvmArgs arrowOpens
@@ -141,7 +141,7 @@ tasks.register('cacheBench', JavaExec) {
 tasks.register('writeBench', JavaExec) {
     group = 'application'
     description = 'Benchmarks writing query results as Parquet'
-    mainClass = 'org.apache.xolve.WriteBench'
+    mainClass = 'xolve.WriteBench'
     classpath = sourceSets.main.runtimeClasspath + configurations.compileClasspath
     javaLauncher = java21
     jvmArgs arrowOpens
@@ -155,7 +155,7 @@ def jvmExtra = providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrE
 tasks.register('runGpu', JavaExec) {
     group = 'application'
     description = "Runs the Xolve demo with kernels offloaded through TornadoVM ($tornadoDriver)"
-    mainClass = 'org.apache.xolve.XolveDemo'
+    mainClass = 'xolve.XolveDemo'
     classpath = sourceSets.main.runtimeClasspath + configurations.compileClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(arrowOpens + jvmExtra)
@@ -166,7 +166,7 @@ tasks.register('runGpu', JavaExec) {
 tasks.register('deviceShareDemo', JavaExec) {
     group = 'application'
     description = "Several queries at once sharing the device through TornadoVM ($tornadoDriver), as a shared engine's sessions do"
-    mainClass = 'org.apache.xolve.DeviceShareDemo'
+    mainClass = 'xolve.DeviceShareDemo'
     classpath = sourceSets.test.runtimeClasspath + configurations.compileClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(arrowOpens + jvmExtra)
@@ -177,7 +177,7 @@ tasks.register('deviceShareDemo', JavaExec) {
 tasks.register('testGpu', JavaExec) {
     group = 'verification'
     description = "Checks generated kernels against the reference evaluator on TornadoVM ($tornadoDriver)"
-    mainClass = 'org.apache.xolve.KernelSemanticsTest'
+    mainClass = 'xolve.KernelSemanticsTest'
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(arrowOpens + jvmExtra)
@@ -187,7 +187,7 @@ tasks.register('testGpu', JavaExec) {
 tasks.register('testFusionGpu', JavaExec) {
     group = 'verification'
     description = "Checks the fused aggregation pipeline on TornadoVM ($tornadoDriver) against the CPU, exactly"
-    mainClass = 'org.apache.xolve.FusionTest'
+    mainClass = 'xolve.FusionTest'
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(arrowOpens + jvmExtra)
@@ -196,7 +196,7 @@ tasks.register('testFusionGpu', JavaExec) {
 tasks.register('testJoinGpu', JavaExec) {
     group = 'verification'
     description = "Checks broadcast hash joins fused into kernels on TornadoVM ($tornadoDriver) against the CPU, exactly"
-    mainClass = 'org.apache.xolve.JoinTest'
+    mainClass = 'xolve.JoinTest'
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(arrowOpens + jvmExtra)
@@ -206,7 +206,7 @@ tasks.register('testJoinGpu', JavaExec) {
 tasks.register('vectorIndexBench', JavaExec) {
     group = 'verification'
     description = 'Times exact vector search against an IVF index at several nprobe, with recall@10'
-    mainClass = 'org.apache.xolve.VectorIndexBench'
+    mainClass = 'xolve.VectorIndexBench'
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(arrowOpens + jvmExtra + ['-Xmx8g'])
@@ -216,7 +216,7 @@ tasks.register('vectorIndexBench', JavaExec) {
 tasks.register('testVectorGpu', JavaExec) {
     group = 'verification'
     description = "Checks vector search (cosine, dot, Euclidean in kernels, then top-k) on TornadoVM ($tornadoDriver) against the host"
-    mainClass = 'org.apache.xolve.VectorTest'
+    mainClass = 'xolve.VectorTest'
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(arrowOpens + jvmExtra)
@@ -240,18 +240,18 @@ if (tornadoHome.present) {
         }
     }
     def noApi = { FileCollection fc -> fc.filter { !it.name.startsWith('tornado-') } }
-    tornadoExec('runGpuSdk', 'org.apache.xolve.XolveDemo', { noApi(sourceSets.main.runtimeClasspath) }, ['gpu'] + runArgs)
-    tornadoExec('testGpuSdk', 'org.apache.xolve.KernelSemanticsTest', { noApi(sourceSets.test.runtimeClasspath) }, [])
+    tornadoExec('runGpuSdk', 'xolve.XolveDemo', { noApi(sourceSets.main.runtimeClasspath) }, ['gpu'] + runArgs)
+    tornadoExec('testGpuSdk', 'xolve.KernelSemanticsTest', { noApi(sourceSets.test.runtimeClasspath) }, [])
 }
 
 // trains the fraud-scoring network of the analytics + AI demo and writes its weights (src/main/resources)
 tasks.register('trainFraudModel', JavaExec) {
     group = 'application'
     description = 'Trains FraudModel and writes fraud-mlp.json'
-    mainClass = 'org.apache.xolve.ai.FraudModelTrainer'
+    mainClass = 'xolve.ai.FraudModelTrainer'
     classpath = sourceSets.main.runtimeClasspath
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
-    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([file('src/main/resources/org/apache/xolve/ai/fraud-mlp.json').path])
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([file('src/main/resources/xolve/ai/fraud-mlp.json').path])
 }
 
 // analytics + AI: a fraud-scoring network compiled into a Xolve query, against per-row model calls;
@@ -259,7 +259,7 @@ tasks.register('trainFraudModel', JavaExec) {
 tasks.register('fraudDemo', JavaExec) {
     group = 'application'
     description = 'Fraud scoring and analytics in one Xolve query, against per-row model calls'
-    mainClass = 'org.apache.xolve.ai.FraudDemo'
+    mainClass = 'xolve.ai.FraudDemo'
     classpath = sourceSets.main.runtimeClasspath + configurations.compileClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
     javaLauncher = java21
     jvmArgs(arrowOpens + jvmExtra)

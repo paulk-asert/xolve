@@ -36,7 +36,7 @@ tasks.register('ginqSqlDemo', JavaExec) {
     group = 'application'
     description = 'GINQ queries translated to SQL by groovy-ginq-sql (GEP-26), run on Xolve and on Apache Doris'
     dependsOn 'classes', ':xolve-flight:classes'
-    mainClass = 'org.apache.xolve.ginq.GinqSqlDemo'
+    mainClass = 'xolve.ginq.GinqSqlDemo'
     classpath = sourceSets.main.runtimeClasspath
     javaLauncher = java21
     jvmArgs '--add-opens=java.base/java.nio=ALL-UNNAMED'   // Arrow's Flight SQL JDBC driver

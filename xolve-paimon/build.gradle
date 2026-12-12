@@ -43,7 +43,7 @@ tasks.register('printClasspath') {
 tasks.register('paimonDemo', JavaExec) {
     group = 'application'
     description = 'SQL over a Paimon table with Xolve, against Paimon\'s own reader'
-    mainClass = 'org.apache.xolve.paimon.PaimonDemo'
+    mainClass = 'xolve.paimon.PaimonDemo'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags

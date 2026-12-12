@@ -3,7 +3,7 @@
 A tour of what Xolve does, one runnable example per feature: a few lines of code, the command
 that runs it, and what it printed. Every number here is from a real run, on an Apple M4 Pro
 (Metal GPU, no fp64) in December 2026, and is reported in [DESIGN.md](DESIGN.md), which has the
-details, the caveats and the failures. [PITCH.md](PITCH.md) says why another Apache project might
+details, the caveats and the failures. [PITCH.md](PITCH.md) says why an Apache project might
 care; the [README](README.md) has every command. Wherever Xolve runs under another engine, its
 answers are checked against that engine running alone.
 
@@ -178,7 +178,7 @@ offloaded to Xolve, and give the same rows as Sedona alone.
 ### Apache Spark
 
 ```properties
-spark.sql.extensions=org.apache.xolve.spark.XolveSparkExtensions
+spark.sql.extensions=xolve.spark.XolveSparkExtensions
 spark.xolve.backend=gpu
 ```
 
@@ -1084,7 +1084,7 @@ CData.exportQuery(query, backend, streamAddress)      // an ArrowArrayStream for
 
 Written with Java's FFM API alone: no JNI and no native library of Xolve's own. 4M rows to a plain C
 consumer, zero-copy, in **59 ms**, checked against Arrow Java's own importer and the C program.
-[§5l](DESIGN.md#5l-built-the-arrow-c-data-interface-through-ffm-orgapachexolvecdatacdata)
+[§5l](DESIGN.md#5l-built-the-arrow-c-data-interface-through-ffm-xolvecdatacdata)
 
 ## 6. Your schedules
 

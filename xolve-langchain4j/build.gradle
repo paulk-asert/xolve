@@ -37,7 +37,7 @@ tasks.named('test') {
 tasks.register('decisionDemo', JavaExec) {
     group = 'application'
     description = 'Runs a semantic filter through a LangChain4j DecisionModel and a local Ollama decision model'
-    mainClass = 'org.apache.xolve.langchain4j.DecisionDemo'
+    mainClass = 'xolve.langchain4j.DecisionDemo'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags

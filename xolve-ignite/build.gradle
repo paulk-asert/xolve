@@ -44,9 +44,9 @@ tasks.named('test') {
 tasks.register('igniteDemo', JavaExec) {
     group = 'application'
     description = 'A GROUP BY over an Ignite cache: Ignite SQL, and Xolve on each node with the parts merged'
-    mainClass = 'org.apache.xolve.ignite.IgniteDemo'
+    mainClass = 'xolve.ignite.IgniteDemo'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
-    jvmArgs igniteJvmFlags + ['--enable-preview', '-Xmx4g', '-Dxolve.ignite.configure=org.apache.xolve.ignite.IgniteDemo$Engines']
+    jvmArgs igniteJvmFlags + ['--enable-preview', '-Xmx4g', '-Dxolve.ignite.configure=xolve.ignite.IgniteDemo$Engines']
     args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
 }

@@ -142,7 +142,7 @@ tasks.named('test') {
 tasks.register('glutenDemo', JavaExec) {
     group = 'application'
     description = 'Runs Spark SQL through Gluten with Xolve as the backend, compared with Spark alone'
-    mainClass = 'org.apache.xolve.gluten.GlutenSqlComparison'
+    mainClass = 'xolve.gluten.GlutenSqlComparison'
     classpath = sourceSets.test.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
     javaLauncher = java21
     jvmArgs(jvmFlags + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([]))

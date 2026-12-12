@@ -49,14 +49,14 @@ def demo = { String name, String main, String what ->
         args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
     }
 }
-demo('agentProbe', 'org.apache.xolve.agent.AgentProbe', 'Checks a GGUF model through jitLLM: tool calls and embeddings')
+demo('agentProbe', 'xolve.agent.AgentProbe', 'Checks a GGUF model through jitLLM: tool calls and embeddings')
 
 // the whole loop: models from Ollama's store (chat) and a downloaded Qwen3-Embedding GGUF (embed), Doris in Docker
 tasks.register('agentDemo', JavaExec) {
     group = 'application'
     description = 'The agent loop beside Doris: Xolve embeds into Doris\'s vector index; an agent uses Doris search and Xolve\'s MCP tools; traces into Doris'
     dependsOn ':xolve-mcp:installDist'
-    mainClass = 'org.apache.xolve.agent.AgentLoopDemo'
+    mainClass = 'xolve.agent.AgentLoopDemo'
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs jvmFlags + ['-Duse.tornadovm=true', '-Dtornado.device.memory=14GB'] + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])
@@ -74,7 +74,7 @@ tasks.register('metricAgentDemo', JavaExec) {
     group = 'application'
     description = 'A local model with Xolve\'s MCP tools, asked about revenue with and without an Apache Ossie model'
     dependsOn ':xolve-mcp:installDist'
-    mainClass = 'org.apache.xolve.agent.MetricAgentDemo'
+    mainClass = 'xolve.agent.MetricAgentDemo'
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs jvmFlags + ['-Duse.tornadovm=true', '-Dtornado.device.memory=12GB']
@@ -90,7 +90,7 @@ tasks.register('metricAgentDemo', JavaExec) {
 tasks.register('sqlSearchDemo', JavaExec) {
     group = 'application'
     description = 'Searches embedded reviews with COSINE_SIMILARITY and EMBED in Xolve SQL (embed=GGUF)'
-    mainClass = 'org.apache.xolve.agent.SqlSearchDemo'
+    mainClass = 'xolve.agent.SqlSearchDemo'
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs jvmFlags + ['-Duse.tornadovm=true', '-Dtornado.device.memory=12GB'] + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([])

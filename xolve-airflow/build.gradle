@@ -31,7 +31,7 @@ dependencies {
 // The Dags are declared with the SDK's builder API (DagDef + Task classes), which needs no
 // annotation processor, so they can be Groovy like the rest of Xolve.
 airflowBundle {
-    mainClass = 'org.apache.xolve.airflow.XolveBundle'
+    mainClass = 'xolve.airflow.XolveBundle'
 }
 
 tasks.named('test') {
