@@ -325,6 +325,11 @@ roadmap item 11 has what Xolve would need.
   files again. Spark writes its benchmark data to the internal disk.
 * *Flaky:* `XolveFlussTest` once failed in CI with `NotLeaderOrFollowerException`, from Fluss's
   embedded cluster still electing leaders; the re-run passed.
+* *Publishing (`gradle/publishing.gradle`).* Two things show up only when Xolve is used from a Maven
+  repository. TornadoVM's API jar has a build per Java version, and a POM can't choose between them: the
+  core leaves it out, so its users add `tornado-api` for their Java, while `xolve-sql` and most other modules
+  bring the `jdk21` one, which Java 25 won't load. And Grape looks in its own cache before `~/.m2`, so a
+  snapshot published again isn't seen until `~/.groovy/grapes/io.github.paulk-asert/xolve*` is deleted.
 
 ## Upstream asks
 

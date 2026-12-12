@@ -1475,7 +1475,8 @@ cd notebooks && ../build/jupyter-venv/bin/jupyter nbconvert --to notebook --exec
     --ExecutePreprocessor.kernel_name=groovy xolve-tour.ipynb
 ```
 
-Xolve isn't published, so the first cell adds its jars to the session's class loader (as
+Xolve isn't on Maven Central (`./gradlew publishToMavenLocal` puts it in `~/.m2`, see
+`gradle/publishing.gradle`), so the first cell adds its jars to the session's class loader (as
 groovy-jupyter's jitNN notebooks do for jitNN). Two things the jar set needs: TornadoVM's `jdk22plus` API jar instead of `jdk21` (the jdk21 jars are compiled with Java 21's
 preview features, which Java 25 won't load; the core, compiled for 21, runs on 25, as in §5c), and
 SLF4J (the kernel has it, but doesn't share it with notebook sessions). The kernel brings Groovy

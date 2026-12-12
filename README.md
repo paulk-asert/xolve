@@ -212,6 +212,7 @@ is `metal` on macOS and `opencl` elsewhere; override with `-PtornadoDriver=cuda|
 
 ```
 ./gradlew test                         # unit tests + randomized kernel checks (CPU)
+./gradlew publishToMavenLocal          # Xolve's modules in ~/.m2, as io.github.paulk-asert:xolve, :xolve-sql, ...
 ./gradlew testGpu                      # the randomized kernel checks on the TornadoVM device (exact, strict FP)
 ./gradlew runCpu                       # demo query on the CPU backend (writes build/sales first)
 ./gradlew runGpu                       # same with TornadoVM

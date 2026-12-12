@@ -1,4 +1,4 @@
-plugins { id 'groovy' }
+plugins { id 'groovy'; id 'java-library' }
 
 repositories { mavenCentral() }
 
@@ -7,7 +7,7 @@ java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
 // Xolve expressions written as Groovy closures: filter { price > 20 && qty != null }. A global AST
 // transform (META-INF/services), on for any code compiled with this module on its classpath.
 dependencies {
-    implementation rootProject
+    api rootProject
     implementation "org.apache.groovy:groovy:$groovyVersion"
 
     testImplementation "org.apache.groovy:groovy-ginq:$groovyVersion"        // GinqExample: GINQ over a Xolve result

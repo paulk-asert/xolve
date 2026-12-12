@@ -986,6 +986,17 @@ To run it, from the top of the repo with Groovy 6.0.1 on Java 25:
 JAVA_OPTS='--add-opens=java.base/java.nio=ALL-UNNAMED --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow' groovysh
 ```
 
+Or let `/grab` fetch Xolve from your local Maven repository, in place of `/classloader`. Run
+`./gradlew publishToMavenLocal` first, then:
+
+```groovy
+/grab io.github.beehive-lab:tornado-api:8.3.0-jdk22plus
+/grab io.github.paulk-asert:xolve-groovy:0.1.0-SNAPSHOT
+```
+
+The first line is TornadoVM's array types for Java 22 and later, which the CPU backend uses too. `/grab`
+keeps its own copy of a snapshot, so after publishing again, delete `~/.groovy/grapes/io.github.paulk-asert/xolve*`.
+
 The GPU notebook below writes the transactions if they aren't there. So does this, after the `tx = ...` line:
 
 ```groovy

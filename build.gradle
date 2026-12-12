@@ -1,9 +1,12 @@
 plugins {
     id 'groovy'
+    id 'java-library'
 }
 
 group = 'org.apache.xolve'
 version = '0.1.0-SNAPSHOT'
+
+apply from: 'gradle/publishing.gradle'   // ./gradlew publishToMavenLocal
 
 // TornadoVM 8.3.0 comes from Maven Central as ordinary jars: API, runtime and one driver (no SDK,
 // no launcher). -PtornadoDriver=metal|opencl|cuda picks the driver (metal on macOS, else opencl).
@@ -36,7 +39,7 @@ dependencies {
     implementation project(':gpukernel')
 
     // memory spine and storage format
-    implementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    api "org.apache.arrow:arrow-vector:$arrowVersion"   // in the public API (Query.then, the operators), so code compiled against Xolve needs it
     implementation "org.apache.arrow:arrow-memory-unsafe:$arrowVersion"
     implementation "org.apache.parquet:parquet-hadoop:$parquetVersion"
     // parquet-hadoop still needs Configuration and friends on the class path, not a cluster
