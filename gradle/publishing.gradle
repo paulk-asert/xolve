@@ -21,6 +21,10 @@ allprojects { p ->
             withSourcesJar()
             withJavadocJar()
         }
+        // Apache-2.0 section 4: each jar carries the licence and the notice
+        p.tasks.withType(Jar).matching { it.name in ['jar', 'sourcesJar', 'javadocJar'] }.configureEach {
+            metaInf { from(rootProject.file('LICENSE'), rootProject.file('NOTICE')) }
+        }
         def artifact = p.name.startsWith('xolve') ? p.name : "xolve-${p.name}".toString()
         p.publishing.publications.register('maven', MavenPublication) {
             from p.components.java

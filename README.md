@@ -342,3 +342,7 @@ With an unpacked SDK (`-PtornadoHome=...` or `TORNADOVM_HOME`) there are also `r
 `testGpuSdk`, which go through the `tornado` launcher (`-PtornadoFlags="--printKernel"`). The
 SDK's `tc emit --target opencl --cp build/kernels:<tornado-api.jar> GenKernel_xxx gpu` shows what
 TornadoVM makes of a dumped kernel.
+
+## License
+
+[Apache License, Version 2.0](LICENSE). See also [NOTICE](NOTICE).
