@@ -497,6 +497,12 @@ no faster than Spark's own loop. The gain is that the rest of the Project or Fil
 from Xolve because a similarity is in it.
 [§5zv](DESIGN.md#5zv-built-sparks-vector-functions-under-the-spark-rule)
 
+For the `ORDER BY ... LIMIT`, Xolve passes on only the rows that can still be among the best ten, and
+Spark orders those, so the answer is Spark's. It works for any numeric, date or timestamp sort key,
+selected or not. On 20M rows ordered by `price * qty`, 208 rows reached Spark rather than 20 million,
+and the query ran about three times faster than on Spark alone.
+[§5zw](DESIGN.md#5zw-built-sparks-order-by--limit-k-over-xolve)
+
 ### Semantic filters: a model's yes/no per row, after the cheap work
 
 ```groovy

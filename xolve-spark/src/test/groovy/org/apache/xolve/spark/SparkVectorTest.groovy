@@ -138,6 +138,10 @@ class SparkVectorTest {
                 close(projection) { List<Object> row, int c -> c == 1 ? 1e-5d : 1e-6d * Math.max(1d, norms[row[0]] * qn) }
                 assert XolvePlanning.decisions.any { it.contains('spark-float-cosine') }, XolvePlanning.decisions.toString()
                 println "allowDrift: ${XolvePlanning.decisions.find { it.startsWith('offload') }} (${XolveBatchIterator.lastRanOn})"
+                // the best ten, as Spark orders Xolve's scores: the same rows as Spark's own
+                same("SELECT id FROM docs ORDER BY vector_cosine_similarity(emb, $Q) DESC NULLS LAST, id LIMIT 10", true, true)
+                assert XolvePlanning.decisions.any { it.startsWith('top k in Xolve') }, XolvePlanning.decisions.toString()
+                println "allowDrift, the best ten: ${XolvePlanning.decisions.find { it.startsWith('top k') }}"
                 same(filter, false)
                 println "allowDrift, a filter: ${XolvePlanning.decisions.find { it.startsWith('keep') }}"
             }

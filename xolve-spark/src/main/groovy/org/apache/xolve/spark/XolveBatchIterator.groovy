@@ -187,6 +187,35 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
         state.rows()
     }
 
+    /**
+     * Every batch of the partition through the kernel, less the rows that can't be among the best k
+     * ({@link SparkTopK}), for Spark's ORDER BY ... LIMIT above. A batch can come out empty.
+     */
+    Iterator<ColumnarBatch> best(SparkTopK spec) {
+        def bar = spec.newBar()
+        def batches = this
+        new Iterator<ColumnarBatch>() {
+            boolean hasNext() { batches.hasNext() }
+
+            ColumnarBatch next() { batches.nextBest(spec, bar) }
+        }
+    }
+
+    private ColumnarBatch nextBest(SparkTopK spec, SparkTopK.Bar bar) {
+        step()
+        long start = System.nanoTime()
+        int n = stepN
+        int[] sel = selected == null || selected.length < n ? (selected = new int[n]) : selected
+        int k = selectedRows(stepOut, n, sel)
+        int p = t.passthrough[spec.column]
+        FieldVector arrow = p >= 0 ? (inArrow != null ? inArrow[p] : null) : stepOut.vector("o$spec.column".toString())
+        k = bar.keep(p >= 0 ? stepIn[p] : new Borrowed(arrow), arrow, sel, k)
+        def result = compact(stepIn, stepOut, n, sel, k)
+        outputNanos.addAndGet(System.nanoTime() - start)
+        rowsOut.addAndGet(k)
+        result
+    }
+
     /** the filter's selected row numbers, a byte of the bitmap at a time */
     private static int selectedRows(DeviceBatch out, int n, int[] sel) {
         if (out.selection == null) { for (int r = 0; r < n; r++) sel[r] = r; return n }
@@ -457,6 +486,11 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
         int[] sel = selected == null || selected.length < n ? (selected = new int[n]) : selected
         int k = 0
         for (int r = 0; r < n; r++) if (out.isSelected(r)) sel[k++] = r
+        compact(in, out, n, sel, k)
+    }
+
+    /** these rows (sel[0..k), of a batch of n) of every output column */
+    private ColumnarBatch compact(ColumnVector[] in, DeviceBatch out, int n, int[] sel, int k) {
         int arity = t.passthrough.size()
         def targets = vectors(n)
         if (arrowTargets == null) arrowTargets = new FieldVector[arity]

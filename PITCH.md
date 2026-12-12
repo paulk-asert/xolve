@@ -136,7 +136,7 @@ Xolve is the engine they call for the work in the middle.
 - **Beam:** `XolveRead` and a Beam SQL table provider. The same pipeline runs on the Direct,
   Flink and Spark runners.
 - **Flink:** a planner rule hands supported steps of a query to Xolve.
-- **Spark:** an optimizer rule that takes over broadcast hash joins and Spark's partial aggregate
+- **Spark:** an optimizer rule that takes over broadcast hash joins, the sifting for an ORDER BY ... LIMIT and Spark's partial aggregate
   (to Spark's bits, up to 2.1× faster on a GROUP BY), and a backend for Gluten. Behind Apache
   Kyuubi, and with Apache Celeborn as Spark's shuffle, it needs only configuration; and Xolve's own
   SQL is a Kyuubi engine too, beside engines such as Apache Doris.

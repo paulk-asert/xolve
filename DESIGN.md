@@ -3672,11 +3672,68 @@ partial aggregate over them (§5zg), in Spark's arithmetic.
   was refused.
 
 **Not yet:**
-* Spark's `ORDER BY ... LIMIT` as Xolve's top-k (it is Spark's TakeOrderedAndProject over Xolve's
-  scores);
+* ~~Spark's `ORDER BY ... LIMIT` as Xolve's top-k~~ (built: §5zw);
 * staging straight from Spark's contiguous child vector, rather than array by array;
 * Spark 4.3's nearest-by join (by similarity or distance), which Spark rewrites into a cross join
   and a top k per left row: a batch of queries against a table, made for a kernel.
+
+## 5zw. Built: Spark's `ORDER BY ... LIMIT k` over Xolve
+
+Spark runs `ORDER BY score DESC LIMIT 10` as one node, `TakeOrderedAndProject`. Over a Xolve node it
+turned every row Xolve computed into a row of its own, copied it and compared it, to keep ten.
+
+**Xolve now holds back the rows that can't be in the answer.** `XolveTopKExec` goes between the two
+(`SparkTopK`):
+* **The bar:** each partition keeps the k best values of the first sort key it has seen. The worst
+  of those is the bar, and only rows that reach it go on to Spark.
+* **Spark's node stays,** and still does the ordering. A row is held back only where k rows are
+  strictly better on the first key, so ties pass, and the other sort keys, the tie itself and
+  `OFFSET` (which Spark counts in its k) are decided by Spark as before.
+* **Spark's order:** NaN is above everything, -0.0 equals 0.0, and NULLs come first or last as
+  asked. Values are compared as a long. NULL shares its long with the most extreme value, which at
+  worst makes them a tie.
+* **Memory:** k numbers per partition. No row is kept: a batch raises the bar, then its rows that
+  reach it pass.
+
+**A score that isn't selected.** For `SELECT id FROM docs ORDER BY vector_cosine_similarity(emb, q)
+DESC LIMIT 10`, Spark plans no projection: it evaluates the score inside its own node, where the
+rule (§5e) never saw it. The rule now moves such an expression into a projection, which becomes one
+Xolve node, and Spark orders by the column. Where Xolve can't run the expression, Spark's plan is
+unchanged.
+
+**What stays with Spark, with the reason:** a first sort key that isn't a number, date or timestamp
+(a string, say), a LIMIT above 100,000, and output columns that compaction can't copy, such as
+arrays. `spark.xolve.topK=false` turns it off.
+
+**Measured** (`gradle :xolve-spark:sparkTopKBench`: local[2], CPU backend, Apple M4 Pro, best of 5
+in each of two runs, ms):
+
+| query | Spark alone | Xolve, without it | Xolve, with it | rows to Spark |
+|---|---|---|---|---|
+| 20M rows, `price * qty`, k = 10 | 309, 315 | 363, 441 | 116, 103 | 208 |
+| the same, k = 1000 | 381, 330 | 392, 447 | 117, 115 | 19,648 |
+| 20M rows, each better than the last, k = 10 | 706, 628 | 662, 619 | 289, 188 | 3,080 |
+| 100K embeddings (384 dimensions), cosine, k = 10 | 91, 97 | 86, 87 | 80, 79 | 56 |
+
+* **With many rows and a cheap score** it is about three times faster than Spark alone. Without it,
+  Xolve was slower than Spark on the same query.
+* **With embeddings** it makes little difference: most of the time goes to reading the arrays (§5zv).
+
+**Tested** (`SparkTopKTest`, with Xolve as the scan and over Spark's; also on Spark 4.2 in
+`xolve-gluten`). Every answer is compared with Spark alone, in order:
+* each direction and NULL order, for k from 1 to 1000, over values with NaN, both zeros, infinities,
+  NULLs and the extreme integers;
+* keys passed through from the table: INT, BIGINT and DATE;
+* 12,000 rows tied for first place, and the two zeros tied at the cut-off;
+* filters, `OFFSET`, a LIMIT above the number of rows, and rows in the worst order;
+* scores that aren't selected, and each refusal.
+
+Dropping ties, ranking NULLs at the wrong end or ranking -0.0 below 0.0 each makes a test fail.
+`sparkVectorGpu` checks the best ten with scores computed on the GPU in float.
+
+**Not yet:** the same under a table scan with nothing computed (`ORDER BY price LIMIT 10` alone),
+where the Parquet statistics could skip whole row groups once the bar is high enough; and over a
+join (§5e).
 
 ## 6. Orchestration (the Hamilton / Airflow question)
 
@@ -3717,7 +3774,7 @@ partial aggregate over them (§5zg), in Spark's arithmetic.
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zv; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zw; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -3821,7 +3878,8 @@ builds on.
     embeddings inside the query (`Query.embed`, §5zo); Xolve SQL searches them with
     `COSINE_SIMILARITY` and `EMBED`, ORDER BY ... LIMIT as Xolve's top-k (§5zt); an IVF index, used
     in SQL by `COSINE_SIMILARITY_APPROXIMATE` (§5zu); Spark 4.3's own vector functions run in Xolve's
-    kernels in Spark's arithmetic, bit for bit (§5zv). Next: `EMBED` of a column (`Query.embed` from SQL); for the index, a faster build (assignment in a
+    kernels in Spark's arithmetic, bit for bit (§5zv), and its ORDER BY ... LIMIT gets only the rows
+    that can be in the answer (§5zw). Next: `EMBED` of a column (`Query.embed` from SQL); for the index, a faster build (assignment in a
     kernel), indexes the vector stores keep up to date as documents come, product quantisation for
     memory, and a fixed cost per query below 10 ms. More jitNN operators: ONNX sessions,
     scoring models (float outputs), fit as a query step; `Tensor.of(FloatArray...)` upstream (§5c).

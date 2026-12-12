@@ -4,9 +4,9 @@ import org.apache.spark.TaskContext
 import org.apache.spark.rdd.RDD
 import org.apache.spark.sql.{SparkSession, SparkSessionExtensions}
 import org.apache.spark.sql.catalyst.InternalRow
-import org.apache.spark.sql.catalyst.expressions.{Alias, And, Attribute, Expression, IsNotNull, NamedExpression, Predicate, UnsafeProjection}
+import org.apache.spark.sql.catalyst.expressions.{Alias, And, Attribute, AttributeSet, Expression, IsNotNull, NamedExpression, Predicate, UnsafeProjection}
 import org.apache.spark.sql.catalyst.rules.Rule
-import org.apache.spark.sql.execution.{BinaryExecNode, ColumnarRule, ColumnarToRowExec, InputAdapter, WholeStageCodegenExec, FileSourceScanExec, FilterExec, LeafExecNode, ProjectExec, SparkPlan, UnaryExecNode}
+import org.apache.spark.sql.execution.{BinaryExecNode, ColumnarRule, ColumnarToRowExec, InputAdapter, WholeStageCodegenExec, FileSourceScanExec, FilterExec, LeafExecNode, ProjectExec, SparkPlan, TakeOrderedAndProjectExec, UnaryExecNode}
 import org.apache.spark.sql.execution.joins.{BroadcastHashJoinExec, XolveBroadcastRows}
 import org.apache.spark.sql.execution.aggregate.HashAggregateExec
 import org.apache.spark.sql.catalyst.expressions.aggregate.Partial
@@ -24,7 +24,7 @@ import scala.reflect.ClassTag
  * {{{
  *   spark.sql.extensions=org.apache.xolve.spark.XolveSparkExtensions
  *   spark.xolve.backend=gpu|cpu   spark.xolve.minCost=40   spark.xolve.scan=true   spark.xolve.batchSize=65536
- *   spark.xolve.partialAgg=true   spark.xolve.allowDrift=false
+ *   spark.xolve.partialAgg=true   spark.xolve.allowDrift=false   spark.xolve.topK=true
  * }}}
  * Before Spark inserts its row/columnar transitions, Project and Filter nodes are replaced when
  * Xolve can reproduce Spark's result; otherwise the plan is left alone and the reason logged:
@@ -34,6 +34,8 @@ import scala.reflect.ClassTag
  *  - a partial aggregate directly over either: [[XolvePartialAggExec]], which aggregates the kernel's
  *    results in place, so one row per group crosses into Spark rather than every row
  *    (`spark.xolve.partialAgg=true`, the default)
+ *  - Spark's ORDER BY ... LIMIT directly over either: [[XolveTopKExec]] under it, which passes on
+ *    only the rows that can be among the best k (`spark.xolve.topK=true`, the default)
  */
 class XolveSparkExtensions extends (SparkSessionExtensions => Unit) {
   override def apply(extensions: SparkSessionExtensions): Unit =
@@ -174,7 +176,35 @@ case class XolveOverrides(session: SparkSession) extends Rule[SparkPlan] {
     // then Project and Filter, top-down, so a Project over a Filter becomes one fused node rather
     // than two; if Xolve refuses a collapsed Project over a Project, the node is left as it is and
     // the patterns below it still apply
-    val calcs = aggs.transformDown(calcRule)
+    val topK = conf.get("spark.xolve.topK", "true").toBoolean
+    // before that, ORDER BY <expression> LIMIT with the expression not selected: Spark evaluates it
+    // inside its own node, so it goes into a Project below, with the columns still needed, which the
+    // rule above makes one Xolve node; Spark's node then orders by the column
+    def replaceSortKey(t: TakeOrderedAndProjectExec): SparkPlan = {
+      val expression = t.sortOrder.head.child
+      val needed = AttributeSet(t.projectList ++ t.sortOrder.filterNot(_.child.semanticEquals(expression)))
+      val key = Alias(expression, "_xolve_sort_key")()
+      ProjectExec(t.child.output.filter(needed.contains) :+ key, t.child).transformDown(calcRule) match {
+        case x @ (_: XolveScanExec | _: XolveCalcExec) =>
+          val order = t.sortOrder.map(o => if (o.child.semanticEquals(expression)) o.copy(child = key.toAttribute, sameOrderExpressions = Nil) else o)
+          val spec = SparkTopK.decide(order.asJava, t.limit, x.output.asJava)
+          if (spec == null) t else t.copy(sortOrder = order, child = XolveTopKExec(spec, x))
+        case _ => t
+      }
+    }
+    val keyed = if (!topK) aggs
+      else aggs.transformUp {
+        case t: TakeOrderedAndProjectExec if t.sortOrder.nonEmpty && !t.sortOrder.head.child.isInstanceOf[Attribute] &&
+          t.sortOrder.head.child.deterministic => replaceSortKey(t)
+      }
+    val computed = keyed.transformDown(calcRule)
+    // then ORDER BY ... LIMIT over what Xolve computes: Spark's node stays, and fewer rows reach it
+    val calcs = if (!topK) computed
+      else computed.transformUp {
+        case t @ TakeOrderedAndProjectExec(limit, order, _, x @ (_: XolveScanExec | _: XolveCalcExec), _) =>
+          val spec = SparkTopK.decide(order.asJava, limit, x.output.asJava)
+          if (spec == null) t else t.copy(child = XolveTopKExec(spec, x))
+      }
     // then joins, bottom-up: their streamed sides are what the pass above left
     if (!conf.get("spark.xolve.joins", "true").toBoolean) calcs
     else calcs.transformUp { case j: BroadcastHashJoinExec => replaceJoin(j) }
@@ -301,6 +331,35 @@ case class XolveCalcExec(output: Seq[Attribute], translation: SparkTranslator.Tr
   override protected def withNewChildInternal(newChild: SparkPlan): XolveCalcExec = copy(child = newChild)
 
   override def simpleString(maxFields: Int): String = s"XolveCalc[$backend] $translation"
+}
+
+/**
+ * Under Spark's ORDER BY ... LIMIT: a Xolve node's batches, less the rows that can't be among the
+ * best k ([[SparkTopK]]). Spark's TakeOrderedAndProject above still orders the rest and takes its k.
+ */
+case class XolveTopKExec(spec: SparkTopK, child: SparkPlan) extends UnaryExecNode {
+
+  override def output: Seq[Attribute] = child.output
+
+  override def outputPartitioning: Partitioning = child.outputPartitioning
+
+  override def supportsColumnar: Boolean = true
+
+  override protected def doExecute(): RDD[InternalRow] =
+    throw new UnsupportedOperationException("XolveTopKExec is columnar only")
+
+  override protected def doExecuteColumnar(): RDD[ColumnarBatch] = {
+    val s = spec
+    child match {
+      case scan: XolveScanExec => scan.executeWith(it => it.best(s).asScala)
+      case calc: XolveCalcExec => calc.executeWith(it => it.best(s).asScala)
+      case other => throw new IllegalStateException(s"XolveTopK over ${other.nodeName}")
+    }
+  }
+
+  override protected def withNewChildInternal(newChild: SparkPlan): XolveTopKExec = copy(child = newChild)
+
+  override def simpleString(maxFields: Int): String = s"XolveTopK $spec"
 }
 
 /**
