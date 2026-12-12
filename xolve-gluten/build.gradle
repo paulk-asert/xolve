@@ -88,7 +88,7 @@ sourceSets {
         // Spark 4.3's Arrow cache (ArrowCachedBatchSerializer)
         groovy {
             srcDir '../xolve-spark/src/test/groovy'
-            exclude '**/SparkIntegrationTest.groovy', '**/SparkSedonaTest.groovy', '**/CelebornDemo.groovy', '**/SparkTpch*.groovy', '**/CelebornShuffleManager.groovy',
+            exclude '**/SparkIntegrationTest.groovy', '**/SparkSedonaTest.groovy', '**/CelebornDemo.groovy', '**/SparkTpch*.groovy', '**/SparkDecimalBench.groovy', '**/CelebornShuffleManager.groovy',
                     '**/SparkArrowCacheTest.groovy', '**/FeatherExperiment.groovy'   // Spark 4.3's Arrow cache
         }
     }

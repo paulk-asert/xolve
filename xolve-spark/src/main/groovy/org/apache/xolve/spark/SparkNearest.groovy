@@ -2,9 +2,6 @@ package org.apache.xolve.spark
 
 import groovy.transform.CompileStatic
 import org.apache.spark.TaskContext
-import org.apache.spark.memory.MemoryConsumer
-import org.apache.spark.memory.MemoryMode
-import org.apache.spark.memory.TaskMemoryManager
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.expressions.Attribute
 import org.apache.spark.sql.catalyst.expressions.AttributeReference
@@ -342,41 +339,9 @@ class SparkNearest implements Serializable {
         }
     }
 
-    /**
-     * The kept rows' share of the task's execution memory, as Spark accounts for it. A row kept for
-     * several queries counts for each, as each query's output row has its own copy. Two pages are held
-     * besides, and given back before the first row goes out, for the sort or shuffle that receives it.
-     */
-    @CompileStatic
-    private static class Kept extends MemoryConsumer {
-        private static final long STEP = 1L << 20
-        private final long reserve
-        private long held, used
-
-        Kept(TaskMemoryManager m) { super(m, MemoryMode.ON_HEAP); reserve = 2 * m.pageSizeBytes() }
-
-        /** false when Spark has no more to give and the rows should go out */
-        boolean use(long bytes) {
-            used += bytes
-            long needed = used + reserve
-            if (needed <= held) return true
-            held += acquireMemory(Math.max(needed - held, STEP))
-            needed <= held || used <= held && used < STEP
-        }
-
-        /** the rows of one query are on their way out, and the reserve with the first of them */
-        void release(long bytes) {
-            used = Math.max(0L, used - bytes)
-            if (held > used) { freeMemory(held - used); held = used }
-        }
-
-        /** nothing to give another operator at once: the rows go as they are put out */
-        long spill(long size, MemoryConsumer trigger) { 0L }
-    }
-
     private static long bytes(Object value) {
         long b = value instanceof UnsafeRow ? ((UnsafeRow) value).sizeInBytes : value instanceof UTF8String ? ((UTF8String) value).numBytes() : 16
-        b + 32   // its slot, and the object around it
+        b + 32   // its slot, and the object around it; a row kept for several queries counts for each, as each puts out its own copy
     }
 
     Iterator<InternalRow> overRows(Iterator<InternalRow> rows, InternalRow[] queries, Evaluator ev) { new Partition(this, new UnsafeRows(rows, rowVector), queries, ev) }
@@ -399,7 +364,7 @@ class SparkNearest implements Serializable {
         private final boolean[] nullVector
         private final double[] norms
         private final Best[] best
-        private final Kept kept
+        private final TaskMemory kept
         private boolean more = true
         /** the next query to put out, queries.length when the rows must be read on */
         private int out
@@ -420,7 +385,7 @@ class SparkNearest implements Serializable {
                 best[q] = new Best(spec.k, spec.largest)
             }
             def task = TaskContext.get()
-            kept = task == null ? null : new Kept(task.taskMemoryManager())
+            kept = task == null ? null : new TaskMemory(task.taskMemoryManager())
             task?.addTaskCompletionListener({ TaskContext t -> kept.release(Long.MAX_VALUE) } as org.apache.spark.util.TaskCompletionListener)
             out = n
         }

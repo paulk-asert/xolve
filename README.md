@@ -240,6 +240,7 @@ Spark SQL through the extension, and through Apache Gluten:
 ./gradlew :xolve-spark:sparkTopKBench -Pargs="/path/for/data 20000000 100000"   # ORDER BY ... LIMIT: Spark alone, Xolve without and with top k
 ./gradlew :xolve-spark:sparkNearestBench -Pargs="/path/for/data 100000"   # nearest-by join: Spark alone, written by hand, and Xolve
 ./gradlew :xolve-spark:sparkTpch -Pargs="dir=/path/for/data sf=1"   # the TPC-H queries: the same answers, what Xolve takes and why it leaves the rest
+./gradlew :xolve-spark:sparkDecimalBench -Pargs="/path/for/data 1"   # DECIMAL sums: Spark alone, Xolve on the CPU and by default, by sums, rows kept and groups
 ./gradlew :xolve-spark:sparkVectorGpu                            # Spark's vector functions on the device against Spark alone
 ./gradlew :xolve-spark:kyuubiDemo   # Spark through Apache Kyuubi (downloads Kyuubi and Spark, ~0.85 GB, once; macOS/Linux)
 ./gradlew :xolve-spark:celebornDemo # Spark's shuffle through Apache Celeborn (downloads Celeborn, ~0.43 GB, once; macOS/Linux)

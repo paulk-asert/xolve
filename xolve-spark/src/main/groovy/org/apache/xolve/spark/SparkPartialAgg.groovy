@@ -201,6 +201,15 @@ class SparkPartialAgg implements Serializable {
     State newState() { new State(this) }
 
     /**
+     * Whether Spark's own partial aggregate is slow here: a SUM or AVG it keeps as a DECIMAL object of more
+     * than 18 digits. (It sums shorter ones as BIGINT, which is fast.) Then it is worth taking even where
+     * the arithmetic is too cheap for the GPU: {@code sparkDecimalBench} has the measurements.
+     */
+    boolean isSlowInSpark() {
+        aggs.any { it.kind in [Kind.SUM_DECIMAL, Kind.AVG_DECIMAL] && it.sumType().precision() > Decimal.MAX_LONG_DIGITS() }
+    }
+
+    /**
      * One task's groups and buffers. Rows arrive a batch at a time; each batch's group ids are found
      * first, then each aggregate runs over the batch in one typed loop, so every group still sees its
      * values in row order.
@@ -211,6 +220,21 @@ class SparkPartialAgg implements Serializable {
         final Map<Object, Integer> groups = new HashMap<>()
         final List<Object> keyOf = []
         int size, capacity = 64
+        long rowsIn
+        private long keyBytes, counted
+
+        /** what the groups took at the last count */
+        long getBytes() { counted }
+
+        /** about how many bytes the groups have come to take since the last call */
+        long grown() {
+            long b = keyBytes
+            for (int a = 0; a < d.length; a++) b += capacity * (lo[a] == null ? 17L : 34L)
+            b += slots.length * 20L   // the table: ids, whole keys and references to the others
+            long more = b - counted
+            counted = b
+            more
+        }
         double[][] d
         long[][] l
         boolean[][] has
@@ -240,7 +264,17 @@ class SparkPartialAgg implements Serializable {
             }
             groups.put(key, size)
             keyOf << key
+            keyBytes += bytes(key)
             size++
+        }
+
+        /** a key in the map and the list: the object, its entry and references, and a string's two copies */
+        private static long bytes(Object key) {
+            if (key instanceof UTF8String) return 160L + 2L * ((UTF8String) key).numBytes()
+            if (!(key instanceof List)) return 96L
+            long b = 120L
+            for (Object k : (List<Object>) key) b += bytes(k)
+            b
         }
 
         private static Object key(ColumnVector cv, DataType t, int r) {
@@ -257,6 +291,7 @@ class SparkPartialAgg implements Serializable {
          * null where only Spark's vector is (read through it).
          */
         void add(ColumnVector[] cols, FieldVector[] arrow, StringCodes codes, int[] sel, int n) {
+            rowsIn += n
             if (gid.length < n) { gid = new int[n]; dv = new double[n]; lv = new long[n]; nv = new boolean[n] }
             if (codes != null) codedGroupIds(codes, sel, n)
             else {

@@ -61,7 +61,7 @@ case class XolveOverrides(session: SparkSession) extends Rule[SparkPlan] {
     val batchSize = conf.get("spark.xolve.batchSize", "65536").toInt
     val allowDrift = conf.get("spark.xolve.allowDrift", "false").toBoolean
 
-    def replace(node: SparkPlan, projectList: Seq[NamedExpression], condition: Option[Expression], child: SparkPlan): SparkPlan = {
+    def replace(node: SparkPlan, projectList: Seq[NamedExpression], condition: Option[Expression], child: SparkPlan, backend: String): SparkPlan = {
       val d = XolvePlanning.decide(projectList.asJava, condition.orNull, child.output.asJava, ansi, backend, minCost, allowDrift)
       if (d.isAccepted) XolveCalcExec(node.output, d.getTranslation, d.getBackend, child, rowEval(d.getTranslation, projectList, condition, child)) else node
     }
@@ -84,7 +84,7 @@ case class XolveOverrides(session: SparkSession) extends Rule[SparkPlan] {
       else if (s.bucketedScan) "bucketed scan"
       else null
 
-    def replaceScan(node: SparkPlan, projectList: Seq[NamedExpression], condition: Option[Expression], s: FileSourceScanExec): SparkPlan = {
+    def replaceScan(node: SparkPlan, projectList: Seq[NamedExpression], condition: Option[Expression], s: FileSourceScanExec, backend: String): SparkPlan = {
       val problem = scanProblem(s)
       val files = if (problem == null) s.relation.location.inputFiles.toSeq.sorted else Seq.empty[String]
       val d = XolvePlanning.decideScan(projectList.asJava, condition.orNull, s.output.asJava, ansi, backend, minCost,
@@ -133,18 +133,19 @@ case class XolveOverrides(session: SparkSession) extends Rule[SparkPlan] {
       else XolveJoinExec(j.output, spec, backend, left, right, buildRight, j.requiredChildDistribution, streamed.outputPartitioning)
     }
 
-    val calcRule: PartialFunction[SparkPlan, SparkPlan] = {
-      case p @ ProjectExec(upper, ProjectExec(lower, FilterExec(cond, s: FileSourceScanExec))) => replaceScan(p, collapse(upper, lower), Some(cond), s)
-      case p @ ProjectExec(upper, ProjectExec(lower, s: FileSourceScanExec)) => replaceScan(p, collapse(upper, lower), None, s)
-      case p @ ProjectExec(upper, ProjectExec(lower, FilterExec(cond, child))) if child.supportsColumnar => replace(p, collapse(upper, lower), Some(cond), child)
-      case p @ ProjectExec(upper, ProjectExec(lower, child)) if child.supportsColumnar && !child.isInstanceOf[XolveCalcExec] => replace(p, collapse(upper, lower), None, child)
-      case p @ ProjectExec(list, FilterExec(cond, s: FileSourceScanExec)) => replaceScan(p, list, Some(cond), s)
-      case f @ FilterExec(cond, s: FileSourceScanExec) => replaceScan(f, s.output, Some(cond), s)
-      case p @ ProjectExec(list, s: FileSourceScanExec) => replaceScan(p, list, None, s)
-      case p @ ProjectExec(list, FilterExec(cond, child)) if child.supportsColumnar => replace(p, list, Some(cond), child)
-      case f @ FilterExec(cond, child) if child.supportsColumnar => replace(f, child.output, Some(cond), child)
-      case p @ ProjectExec(list, child) if child.supportsColumnar && !child.isInstanceOf[XolveCalcExec] => replace(p, list, None, child)
+    def calcRuleOn(backend: String): PartialFunction[SparkPlan, SparkPlan] = {
+      case p @ ProjectExec(upper, ProjectExec(lower, FilterExec(cond, s: FileSourceScanExec))) => replaceScan(p, collapse(upper, lower), Some(cond), s, backend)
+      case p @ ProjectExec(upper, ProjectExec(lower, s: FileSourceScanExec)) => replaceScan(p, collapse(upper, lower), None, s, backend)
+      case p @ ProjectExec(upper, ProjectExec(lower, FilterExec(cond, child))) if child.supportsColumnar => replace(p, collapse(upper, lower), Some(cond), child, backend)
+      case p @ ProjectExec(upper, ProjectExec(lower, child)) if child.supportsColumnar && !child.isInstanceOf[XolveCalcExec] => replace(p, collapse(upper, lower), None, child, backend)
+      case p @ ProjectExec(list, FilterExec(cond, s: FileSourceScanExec)) => replaceScan(p, list, Some(cond), s, backend)
+      case f @ FilterExec(cond, s: FileSourceScanExec) => replaceScan(f, s.output, Some(cond), s, backend)
+      case p @ ProjectExec(list, s: FileSourceScanExec) => replaceScan(p, list, None, s, backend)
+      case p @ ProjectExec(list, FilterExec(cond, child)) if child.supportsColumnar => replace(p, list, Some(cond), child, backend)
+      case f @ FilterExec(cond, child) if child.supportsColumnar => replace(f, child.output, Some(cond), child, backend)
+      case p @ ProjectExec(list, child) if child.supportsColumnar && !child.isInstanceOf[XolveCalcExec] => replace(p, list, None, child, backend)
     }
+    val calcRule = calcRuleOn(backend)
 
     // First, a partial aggregate (the HashAggregateExec below the shuffle) whose input Xolve can
     // compute: Spark evaluates the aggregate's inputs (SUM(price * qty)) and computed keys inside the
@@ -165,8 +166,17 @@ case class XolveOverrides(session: SparkSession) extends Rule[SparkPlan] {
         case (a: Attribute, _) => a
         case (e, i) => Alias(e, s"_xolve_agg$i")()
       }
-      ProjectExec(list, h.child).transformDown(calcRule) match {
-        case x @ (_: XolveScanExec | _: XolveCalcExec) =>
+      def taken(p: SparkPlan): Boolean = p.isInstanceOf[XolveScanExec] || p.isInstanceOf[XolveCalcExec]
+      val input = ProjectExec(list, h.child)
+      val first = input.transformDown(calcRule)
+      // too cheap for the GPU, or no GPU: still worth it on the CPU for the DECIMAL sums Spark is slow at
+      val calc = if (taken(first) || backend == "cpu" || !spec.isSlowInSpark) first
+        else {
+          XolvePlanning.record("...but Spark is slow at these DECIMAL sums: on the CPU then")
+          input.transformDown(calcRuleOn("cpu"))
+        }
+      calc match {
+        case x if taken(x) =>
           XolvePlanning.record(s"partial aggregate in Xolve: $spec")
           XolvePartialAggExec(h.output, spec, x)
         case _ =>

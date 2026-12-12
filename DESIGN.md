@@ -3805,7 +3805,7 @@ dimensions, local[2], Apple M4 Pro, best of 3 in each of two runs, ms):
 * **What's left is arithmetic.** The scoring and a top 10 alone, in a plain loop over arrays on two
   threads, took 507 ms for 100 queries, without reading the table.
 
-**Tested** (`SparkNearestTest`, `SparkNearestMemoryTest`): against Spark alone, with adaptive execution on
+**Tested** (`SparkNearestTest`, `SparkMemoryTest`): against Spark alone, with adaptive execution on
 and off, the same rows in the same order within each query:
 * the three metrics, greatest and least, `EXACT` and `APPROX`, the arguments either way round;
 * NULL and zero vectors, NULL elements, a NaN, a value of 1e38, and Spark's error for a wrong length;
@@ -3867,8 +3867,8 @@ every answer the same as Spark's):
 * **This is coverage, not speed.** Xolve is level with Spark overall: up to a third faster on q17, and
   slower by up to 65% on short queries such as q6, q11 and q14. Cheap filters are what Spark's own code
   generation is best at.
-* **By default nothing changes for these queries.** `spark.xolve.backend=gpu` leaves expressions below
-  `spark.xolve.minCost` to Spark, and these are far below it.
+* **By default these stay with Spark.** `spark.xolve.backend=gpu` leaves expressions below
+  `spark.xolve.minCost` to it, and these are far below. (DECIMAL sums have since become an exception: §5zz.)
 * **DECIMAL sums are where the time is.** q1 takes Spark 1,161 ms with DECIMAL amounts and 264 ms with
   DOUBLE.
 
@@ -3928,9 +3928,29 @@ two runs, ms; every answer the same as Spark's):
 * **The gain is in the sums.** The other queries are level, within about 60 ms either way: their aggregates
   sit above joins whose output is rows, where Xolve's partial aggregate doesn't reach.
 * **With DOUBLE amounts** the 22 queries are 6% slower with Xolve in this session (6,503 against 6,865).
-* **Only with `spark.xolve.backend=cpu`.** The default (`gpu`) leaves expressions below `spark.xolve.minCost`
-  to Spark, on the grounds that Spark's generated code is faster for cheap ones. For DECIMAL sums it isn't,
-  so that rule needs another look.
+
+**On by default.** The default backend (`gpu`) leaves expressions below `spark.xolve.minCost` to Spark, whose
+generated code is faster for cheap ones. DECIMAL sums are the exception, so a partial aggregate with a SUM or
+AVG that Spark keeps in more than 18 digits now goes to Xolve's CPU backend when the GPU doesn't want it.
+(Spark sums shorter ones as BIGINT, which is fast, so they stay.) The answers are the same either way; only
+who computes them changes. `gradle :xolve-spark:sparkDecimalBench` is where the rule comes from (TPC-H's
+lineitem, 6M rows, ms, Spark alone / default settings):
+
+| rows kept, groups | 1 sum | 2 sums | 4 sums |
+|---|---|---|---|
+| all, 7 groups | 193 / 53 | 425 / 73 | 759 / 92 |
+| all, 1.5M groups | 507 / 346 | 906 / 569 | 1,517 / 956 |
+| 30%, 7 groups | 103 / 52 | 191 / 73 | 282 / 83 |
+| 2%, 7 groups | 61 / 51 | 75 / 66 | 92 / 85 |
+
+It was never more than a few ms slower there. TPC-H at scale 1 with default settings took 6,971 and 7,026 ms
+against Spark's 8,201 and 8,242: better than `backend=cpu`, as the cheap filters and joins stay with Spark.
+The costs are small ones: q6 is about 13 ms slower and q15 about 20 to 30. With DOUBLE amounts nothing is
+taken, and the times are level (6,629 against 6,568).
+
+**Memory.** The partial aggregate kept every group on the heap, whatever their number. It now asks Spark for
+the memory as the groups grow, and when there is no more it puts them out and starts again, as the nearest-by
+join does (§5zx): they are partial results, which the final aggregate merges.
 
 **Tested** (`SparkDecimalTest`), digit for digit against Spark alone:
 * arithmetic, comparisons across scales, CASE and casts;
@@ -3938,7 +3958,9 @@ two runs, ms; every answer the same as Spark's):
   mix both kinds are right;
 * aggregates by INT, string and DECIMAL keys, over no rows and over nothing but NULLs;
 * sums past 38 digits, for good and only for a while, with and without ANSI mode;
-* joins, and each refusal.
+* joins, and each refusal;
+* the default settings: which sums are taken, and which stay;
+* 200,000 groups in a Spark with 38 MB of execution memory (`SparkMemoryTest`), put out early many times.
 
 Dropping the overflow test, the carry between the two halves of a sum, the 38-digit limit or the mark for an
 empty sum each makes a test fail. `sparkDecimalGpu` checks four queries on this Mac's GPU, which has no fp64.
@@ -4001,8 +4023,7 @@ builds on.
 5. **Types:** string predicates and DATE columns are built (§5zm), and under the Spark rule BIGINT, DATE,
    NULL tests of any type and Spark's string dictionaries (§5zy, with what TPC-H still asks for). Next:
    * DECIMAL is built under the Spark rule (§5zz). Next for it: the partial aggregate over rows, to reach sums
-     above Spark's joins; a cost rule that knows Spark's decimal sums are slow, so the default backend takes
-     them; and DECIMAL in Xolve's own queries;
+     above Spark's joins; and DECIMAL in Xolve's own queries;
    * string-filtered GROUP BYs fused with the aggregate (§5d), with the codes' answers on the device;
    * functions of strings (`UPPER`, `SUBSTRING`, `LENGTH`) and string-to-string comparisons;
    * date arithmetic and `EXTRACT`, then TIMESTAMP with int64 on the device, which Superset's time

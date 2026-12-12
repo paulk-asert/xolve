@@ -526,8 +526,8 @@ To see what Xolve would take of a Spark workload, and why it leaves the rest, re
 
 [§5zy](DESIGN.md#5zy-built-tpc-h-under-the-spark-rule-and-the-types-it-asked-for)
 
-DECIMAL sums are where it helps an ordinary query most. With `spark.xolve.backend=cpu`, TPC-H's q1 ran four
-times faster than on Spark alone, with the same digits:
+DECIMAL sums are where it helps an ordinary query most. With the default settings TPC-H's q1 ran four times
+faster than on Spark alone, with the same digits and nothing to change in the query:
 
 ```sql
 SELECT l_returnflag, l_linestatus, sum(l_extendedprice * (1 - l_discount)) AS sum_disc_price, avg(l_quantity) AS avg_qty

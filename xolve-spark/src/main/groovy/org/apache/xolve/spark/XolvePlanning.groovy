@@ -27,6 +27,9 @@ import java.util.concurrent.CopyOnWriteArrayList
  *   <li>{@code spark.xolve.backend=cpu}: Xolve's CPU backend for anything it can translate (useful to
  *   check semantics; for cheap expressions Spark's own codegen is the better choice)</li>
  * </ul>
+ * One exception to the cost floor: the input of a partial aggregate with DECIMAL sums that Spark is slow at
+ * ({@link SparkPartialAgg#isSlowInSpark}) is decided again for the CPU when the GPU doesn't take it (§5zz).
+ * <p>
  * On the GPU, an expression calling a function whose device result may differ from java.lang.Math
  * in its last bits (SIN, EXP, POW...: Functions.DRIFT_SENSITIVE) stays with Spark, so the results are
  * Spark's exactly, unless {@code spark.xolve.allowDrift=true} accepts the difference. Xolve's CPU

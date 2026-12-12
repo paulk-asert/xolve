@@ -7,10 +7,10 @@ import static org.junit.jupiter.api.Assertions.*
 import static org.junit.jupiter.api.Assumptions.assumeTrue
 
 /**
- * {@link SparkNearest} in a Spark with 19 MB of execution memory: the rows kept are more than that, so a
+ * Nodes that keep partial results, in a Spark with little memory. First {@link SparkNearest}, in a Spark with 19 MB of execution memory: the rows kept are more than that, so a
  * task puts its queries' rows out part way and starts again, and the answer is the same.
  */
-class SparkNearestMemoryTest {
+class SparkMemoryTest {
     @Test
     void outOfMemoryPutsTheRowsSoFarOutAndGoesOn() {
         assumeTrue(SparkTranslator.SparkArithmetic.PROBLEM == null, 'a Spark with other vector arithmetic (xolve-gluten)')
@@ -43,6 +43,40 @@ class SparkNearestMemoryTest {
             assertEquals(best(false), actual)
         } finally {
             spark.stop()
+        }
+    }
+
+    @Test
+    void aPartialAggregateOfManyGroupsPutsThemOutAndGoesOn() {
+        def spark = SparkSession.builder().master('local[2]').appName('xolve-aggregate-memory')
+                .config('spark.sql.extensions', 'org.apache.xolve.spark.XolveSparkExtensions')
+                .config('spark.ui.enabled', 'false').config('spark.xolve.backend', 'cpu')
+                .config('spark.sql.shuffle.partitions', '2')
+                .config('spark.testing.memory', String.valueOf(64L << 20)).config('spark.testing.reservedMemory', '0')
+                .getOrCreate()
+        def dir = java.nio.file.Files.createTempDirectory('xolve-aggregate-memory')
+        try {
+            spark.sparkContext().setLogLevel('ERROR')
+            spark.conf().set('spark.xolve.enabled', 'false')
+            // 200,000 groups, each in both files and twice in each
+            spark.range(0, 800_000, 1, 2).selectExpr("concat('group ', id * 7 % 200000) AS k", 'CAST(id % 1000 / 8 AS DECIMAL(12, 3)) AS x', 'CAST(id AS INT) AS id')
+                    .write().mode('overwrite').parquet(dir.toString())
+            spark.read().parquet(dir.toString()).createOrReplaceTempView('many')
+            def best = { boolean xolve ->
+                spark.conf().set('spark.xolve.enabled', xolve.toString())
+                spark.sql('SELECT count(*) AS groups, sum(s) AS s, sum(a) AS a, min(n) AS least, max(n) AS most, sum(hash(k, s, a, n)) AS h FROM ' +
+                        '(SELECT k, sum(x) AS s, avg(x) AS a, count(*) AS n FROM many WHERE id >= 0 GROUP BY k)').collectAsList()*.toString()
+            }
+            def expected = best(false)
+            XolvePlanning.decisions.clear()
+            long before = XolveBatchIterator.groupsPutOut.get()
+            assertEquals(expected, best(true))
+            assertTrue(XolvePlanning.decisions.any { it.startsWith('partial aggregate in Xolve') }, XolvePlanning.decisions.toString())
+            assertTrue(XolveBatchIterator.groupsPutOut.get() > before, 'no task ran out of memory')
+            println "groups put out early ${XolveBatchIterator.groupsPutOut.get() - before} times"
+        } finally {
+            spark.stop()
+            dir.toFile().deleteDir()
         }
     }
 }

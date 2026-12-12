@@ -167,7 +167,6 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
      * read in place: no compaction and no output batches, one row per group out.
      */
     Iterator<org.apache.spark.sql.catalyst.InternalRow> aggregate(SparkPartialAgg spec) {
-        def state = spec.newState()
         // as the scan, a single string key passed through from the files: the scan gives its rows
         // scan-wide codes (StringCodes), and the groups are found by code rather than by hashing bytes
         String coded = null
@@ -176,6 +175,45 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
             if (p >= 0) coded = scanColumns[p]
         }
         if (coded != null && scan == null) codedColumns << coded
+        def task = org.apache.spark.TaskContext.get()
+        def memory = task == null ? null : new TaskMemory(task.taskMemoryManager())
+        if (task != null) task.addTaskCompletionListener({ org.apache.spark.TaskContext t -> memory.release(Long.MAX_VALUE) } as org.apache.spark.util.TaskCompletionListener)
+        String byCode = coded
+        new Iterator<org.apache.spark.sql.catalyst.InternalRow>() {
+            private Iterator<org.apache.spark.sql.catalyst.InternalRow> rows
+            private boolean more = true
+            /** a group's part of the memory, given back as the groups go out, some at a time */
+            private long share
+            private int out
+
+            boolean hasNext() {
+                while (rows == null || !rows.hasNext()) {
+                    if (!more) return false
+                    boolean first = rows == null
+                    def state = spec.newState()
+                    memory?.release(Long.MAX_VALUE)          // the last lot has gone
+                    more = addBatches(state, byCode, memory)
+                    memory?.release(0L)
+                    share = state.size == 0 ? 0L : state.bytes.intdiv(state.size) as long
+                    // a global aggregate has a row for no input, once
+                    rows = first || state.size > 0 && state.rowsIn > 0 ? state.rows() : Collections.<org.apache.spark.sql.catalyst.InternalRow> emptyIterator()
+                }
+                true
+            }
+
+            org.apache.spark.sql.catalyst.InternalRow next() {
+                if (!hasNext()) throw new NoSuchElementException()
+                if ((++out & 1023) == 0) memory?.release(share * 1024L)
+                rows.next()
+            }
+        }
+    }
+
+    /** times a partial aggregate put its groups out early, for want of memory */
+    static final AtomicLong groupsPutOut = new AtomicLong()
+
+    /** batches into the groups until there are no more (false), or no memory for more groups (true) */
+    private boolean addBatches(SparkPartialAgg.State state, String coded, TaskMemory memory) {
         int arity = t.passthrough.size()
         ColumnVector[] cols = new ColumnVector[arity]
         FieldVector[] arrow = new FieldVector[arity]
@@ -196,8 +234,12 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
             state.add(cols, arrow, coded == null ? null : stepScan.stringCodes[coded], sel, k)
             outputNanos.addAndGet(System.nanoTime() - start)
             rowsOut.addAndGet(k)
+            if (memory != null && !memory.use(state.grown()) && state.size > 0) {
+                groupsPutOut.incrementAndGet()
+                return true
+            }
         }
-        state.rows()
+        false
     }
 
     /**

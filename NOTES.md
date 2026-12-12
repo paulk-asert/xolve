@@ -308,6 +308,9 @@ roadmap item 11 has what Xolve would need.
   same idea would serve BIGINT arithmetic, which is still refused.
 * *§5zz: Spark's partial DECIMAL sum has state beyond its value:* `isEmpty` tells "no values" from "passed 38
   digits", both of which are NULL at the end in their own way, and an overflow stays even if the sum returns.
+* *§5zz: a cost floor needs to know what the other engine is bad at.* `minCost` compares an expression with
+  Spark's generated code in general, and DECIMAL sums are where that code is slow: Spark keeps them as objects
+  past 18 digits. A grid of sums, rows kept and groups showed no case worth an extra condition.
 * *§5zv: staging isn't the cost of a vector query under Spark, reading is*: about 85 ms of task time
   against 13 ms staging and 20 ms in the kernel. A bulk copy and Xolve's own scan were both measured
   before building anything, and neither would have helped.

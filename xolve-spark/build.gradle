@@ -156,6 +156,16 @@ tasks.register('sparkTpch', JavaExec) {
     args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
 }
 
+tasks.register('sparkDecimalBench', JavaExec) {
+    group = 'application'
+    description = "When DECIMAL sums are worth taking from Spark: by sums, rows kept and groups"
+    mainClass = 'org.apache.xolve.spark.SparkDecimalBench'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = java21
+    jvmArgs(jvmFlags + extra + ['-Xmx8g'])
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}
+
 // Apache Kyuubi in front of Spark with Xolve's extension (DESIGN.md §5zh). kyuubiDist downloads Kyuubi and
 // Spark's binary releases into the root build directory once (checked against their SHA-512 files);
 // kyuubiDemo starts a Kyuubi server on localhost, whose Spark engine loads the extension from

@@ -153,6 +153,24 @@ class SparkDecimalTest {
     }
 
     @Test
+    void theDefaultSettingsTakeTheSumsSparkIsSlowAt() {
+        // backend=gpu is the default; there is no GPU runtime in this JVM, and these are too cheap for one
+        spark.conf().set('spark.xolve.backend', 'gpu')
+        try {
+            same('SELECT g, sum(price * (1 - discount)) AS s, avg(price) AS a FROM t WHERE id > 5 GROUP BY g', 'offload to cpu')
+            assertTrue(XolvePlanning.decisions.any { it.startsWith(AGG) }, XolvePlanning.decisions.toString())
+            // what Spark is quick at stays with it: short DECIMALs (summed as BIGINT), DOUBLEs, filters
+            ['SELECT g, sum(tiny) AS s FROM t WHERE id > 5 GROUP BY g', 'SELECT g, sum(CAST(id AS DOUBLE)) AS s, max(price) AS m FROM t WHERE id > 5 GROUP BY g',
+             'SELECT id FROM t WHERE price > 10'].each {
+                XolvePlanning.decisions.clear()
+                def actual = rows(it, true)
+                assertFalse(XolvePlanning.decisions.any { it.startsWith('offload') }, "$it: ${XolvePlanning.decisions}")
+                assertEquals(rows(it, false), actual)
+            }
+        } finally { spark.conf().set('spark.xolve.backend', 'cpu') }
+    }
+
+    @Test
     void joinsCarryDecimals() {
         String d = "(SELECT id AS n, tiny AS t2, price AS p2, concat('row ', id) AS name FROM t WHERE id < 900)"
         same("SELECT t.id, t.tiny, t.price, t.mixed, d.t2, d.p2, d.name FROM t JOIN $d d ON t.mixed = d.n", 'keep')   // a DECIMAL key is Spark's
