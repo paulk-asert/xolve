@@ -239,6 +239,67 @@ class JoinValue extends Expr {
 }
 
 /**
+ * {@code +}, {@code -} or {@code *} in 64-bit whole numbers: a DECIMAL's unscaled values, under the Spark
+ * rule. The kernel doesn't check for overflow: whoever runs it must first know, from the batch's
+ * largest values, that nothing can ({@link LongBounds}).
+ */
+@CompileStatic
+@TupleConstructor
+@EqualsAndHashCode
+class LongArith extends Expr {
+    String op
+    Expr left, right
+    boolean isPredicate() { false }
+    void collectColumns(Set<String> into) { left.collectColumns(into); right.collectColumns(into) }
+    String toString() { "($left $op $right)" }
+}
+
+/** whether an expression's 64-bit arithmetic can overflow, given how large each column's values are */
+@CompileStatic
+class LongBounds {
+    /** below 2^63 by more than the rounding of a few double operations */
+    private static final double LIMIT = 9.2e18d
+
+    static boolean fits(Expr e, Map<String, Double> largest) { bound(e, largest) <= LIMIT }
+
+    /** the largest magnitude of a whole-number expression; infinite if anything inside it may not fit */
+    private static double bound(Expr e, Map<String, Double> largest) {
+        switch (e) {
+            case Col: return largest.getOrDefault(((Col) e).name, 0d)
+            case Lit: return ((Lit) e).value == null ? 0d : Math.abs(((Lit) e).value.doubleValue())
+            case LongArith:
+                def a = (LongArith) e
+                double l = bound(a.left, largest), r = bound(a.right, largest)
+                return checked(a.op == '*' ? l * r : l + r)
+            case Cast: return bound(((Cast) e).operand, largest)
+            case Case:
+                def c = (Case) e
+                double most = 0d
+                for (Expr x : c.conditions) most = Math.max(most, inner(x, largest))
+                for (Expr x : c.values) most = Math.max(most, bound(x, largest))
+                return c.otherwise == null ? most : Math.max(most, bound(c.otherwise, largest))
+            default: return inner(e, largest)
+        }
+    }
+
+    /** a node that isn't a whole number itself: 0, unless something under it may not fit */
+    private static double inner(Expr e, Map<String, Double> largest) {
+        List<Expr> parts = new ArrayList<>()
+        if (e instanceof Cmp) { parts.add(((Cmp) e).left); parts.add(((Cmp) e).right) }
+        else if (e instanceof Logic) { parts.add(((Logic) e).left); parts.add(((Logic) e).right) }
+        else if (e instanceof Arith) { parts.add(((Arith) e).left); parts.add(((Arith) e).right) }
+        else if (e instanceof Not) parts.add(((Not) e).operand)
+        else if (e instanceof IsNull) parts.add(((IsNull) e).operand)
+        else if (e instanceof Call) parts.addAll(((Call) e).args)
+        else if (e instanceof Case) parts.add(e)
+        for (Expr x : parts) if (bound(x, largest) > LIMIT) return Double.POSITIVE_INFINITY
+        0d
+    }
+
+    private static double checked(double v) { v <= LIMIT ? v : Double.POSITIVE_INFINITY }
+}
+
+/**
  * A string column against constant strings: {@code ==}, {@code !=}, {@code <}, {@code <=}, {@code >},
  * {@code >=} (one value; strings ordered by their UTF-8 bytes, unsigned, as Spark and Parquet's
  * statistics order them), {@code in} (the values), {@code like} (one SQL pattern: % and _),

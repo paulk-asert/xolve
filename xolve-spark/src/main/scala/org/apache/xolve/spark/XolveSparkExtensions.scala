@@ -66,10 +66,10 @@ case class XolveOverrides(session: SparkSession) extends Rule[SparkPlan] {
       if (d.isAccepted) XolveCalcExec(node.output, d.getTranslation, d.getBackend, child, rowEval(d.getTranslation, projectList, condition, child)) else node
     }
 
-    // with vector inputs, Spark's own expressions for the rows the kernel can't take (XolveRowEval)
+    // with vector inputs or DECIMAL arithmetic, Spark's own expressions for what the kernel can't take (XolveRowEval)
     def rowEval(t: SparkTranslator.Translation, projectList: Seq[NamedExpression], condition: Option[Expression],
                 child: SparkPlan): Option[XolveRowEval] =
-      if (t.getVectorDims.isEmpty) None
+      if (t.getVectorDims.isEmpty && !t.isExact) None
       else {
         val computed = projectList.zipWithIndex.collect {
           case (e, j) if t.getPassthrough.get(j) < 0 => e match { case a: Alias => a.child; case x => x }

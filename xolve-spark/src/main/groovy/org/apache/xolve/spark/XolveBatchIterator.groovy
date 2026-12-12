@@ -14,6 +14,8 @@ import org.apache.spark.sql.vectorized.ColumnarBatch
 import org.apache.xolve.exec.Backend
 import org.apache.xolve.exec.CpuBackend
 import org.apache.xolve.exec.TornadoBackend
+import org.apache.xolve.expr.Expr
+import org.apache.xolve.expr.LongBounds
 import org.apache.xolve.memory.DeviceBatch
 import org.apache.xolve.memory.DeviceColumn
 import org.apache.xolve.memory.Compaction
@@ -149,7 +151,12 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
     ColumnarBatch next() {
         step()
         long start = System.nanoTime()
-        def result = t.filter == null ? assemble(stepIn, stepOut, stepN) : compact(stepIn, stepOut, stepN)
+        ColumnarBatch result
+        if (t.filter == null) result = assemble(stepIn, stepN)
+        else {
+            int[] sel = selected == null || selected.length < stepN ? (selected = new int[stepN]) : selected
+            result = compact(stepIn, stepN, sel, selectedRows(stepN, sel))
+        }
         outputNanos.addAndGet(System.nanoTime() - start)
         rowsOut.addAndGet(result.numRows())
         result
@@ -179,12 +186,12 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
             int[] sel = null
             if (t.filter != null) {
                 sel = selected == null || selected.length < n ? (selected = new int[n]) : selected
-                k = selectedRows(stepOut, n, sel)
+                k = selectedRows(n, sel)
             }
             for (int j = 0; j < arity; j++) {
                 int p = t.passthrough[j]
-                arrow[j] = p >= 0 ? (inArrow != null ? inArrow[p] : null) : stepOut.vector("o$j".toString())
-                cols[j] = p >= 0 ? stepIn[p] : new Borrowed(arrow[j])
+                arrow[j] = p >= 0 ? (inArrow != null ? inArrow[p] : null) : computedVector(j)
+                cols[j] = p >= 0 ? stepIn[p] : computedColumn(j)
             }
             state.add(cols, arrow, coded == null ? null : stepScan.stringCodes[coded], sel, k)
             outputNanos.addAndGet(System.nanoTime() - start)
@@ -212,14 +219,97 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
         long start = System.nanoTime()
         int n = stepN
         int[] sel = selected == null || selected.length < n ? (selected = new int[n]) : selected
-        int k = selectedRows(stepOut, n, sel)
+        int k = selectedRows(n, sel)
         int p = t.passthrough[spec.column]
-        FieldVector arrow = p >= 0 ? (inArrow != null ? inArrow[p] : null) : stepOut.vector("o$spec.column".toString())
-        k = bar.keep(p >= 0 ? stepIn[p] : new Borrowed(arrow), arrow, sel, k)
-        def result = compact(stepIn, stepOut, n, sel, k)
+        FieldVector arrow = p >= 0 ? (inArrow != null ? inArrow[p] : null) : computedVector(spec.column)
+        k = bar.keep(p >= 0 ? stepIn[p] : computedColumn(spec.column), arrow, sel, k)
+        def result = compact(stepIn, n, sel, k)
         outputNanos.addAndGet(System.nanoTime() - start)
         rowsOut.addAndGet(k)
         result
+    }
+
+    // ---- what the current step computed: the kernel's output, or Spark's for a batch it couldn't take (bySpark)
+
+    /** computed column j's Arrow vector, or null if Spark evaluated the batch */
+    private FieldVector computedVector(int j) { bySpark ? null : stepOut.vector("o$j".toString()) }
+
+    private ColumnVector computedColumn(int j) {
+        if (bySpark) return sparkColumns[j]
+        def v = stepOut.vector("o$j".toString())
+        t.outputTypes[j] instanceof DecimalType ? new Unscaled(v) : new Borrowed(v)
+    }
+
+    private int selectedRows(int n, int[] sel) {
+        if (!bySpark) return selectedRows(stepOut, n, sel)
+        System.arraycopy(sparkSelected, 0, sel, 0, sparkCount)
+        sparkCount
+    }
+
+    /** batches whose DECIMAL arithmetic might not fit 64 bits, evaluated by Spark, for the tests and demos */
+    static final AtomicLong batchesBySpark = new AtomicLong()
+
+    /** the current batch was too large for 64-bit arithmetic: Spark's own columns, and the rows its filter kept */
+    private boolean bySpark
+    private WritableColumnVector[] sparkColumns
+    private int[] sparkSelected = new int[0]
+    private int sparkCount
+
+    private void evaluateBySpark(ColumnarBatch sparkBatch, int n) {
+        if (fallback == null) throw new IllegalStateException('DECIMAL values too large for 64 bits, and no Spark evaluation to hand them to')
+        int arity = t.passthrough.size()
+        sparkColumns?.each { it?.close() }
+        sparkColumns = new WritableColumnVector[arity]
+        for (int j = 0; j < arity; j++) if (t.passthrough[j] < 0) sparkColumns[j] = new OnHeapColumnVector(Math.max(1, n), t.outputTypes[j])
+        if (sparkSelected.length < n) sparkSelected = new int[n]
+        sparkCount = 0
+        for (int r = 0; r < n; r++) {
+            def row = sparkBatch.getRow(r)
+            if (t.filter != null && !fallback.select(row)) continue
+            sparkSelected[sparkCount++] = r
+            if (t.computed.isEmpty()) continue
+            def values = fallback.compute(row)
+            int c = 0
+            for (int j = 0; j < arity; j++) {
+                def to = sparkColumns[j]
+                if (to == null) continue
+                def type = t.outputTypes[j]
+                if (values.isNullAt(c)) to.putNull(r)
+                else if (type instanceof DecimalType) to.putDecimal(r, values.getDecimal(c, ((DecimalType) type).precision(), ((DecimalType) type).scale()), ((DecimalType) type).precision())
+                else if (type instanceof FloatType) to.putFloat(r, values.getFloat(c))
+                else if (type instanceof DoubleType) to.putDouble(r, values.getDouble(c))
+                else if (type instanceof LongType) to.putLong(r, values.getLong(c))
+                else if (type instanceof BooleanType) to.putBoolean(r, values.getBoolean(c))
+                else throw new IllegalStateException("a computed column of type $type")
+                c++
+            }
+        }
+        batchesBySpark.incrementAndGet()
+        rowsBySpark.addAndGet(n)
+    }
+
+    /** by kernel input, the largest magnitude in the current batch, where 64-bit arithmetic needs to know */
+    private final Map<String, Double> largest = [:]
+
+    /** whether this batch's 64-bit arithmetic can't overflow */
+    private boolean fits() {
+        if (t.filter != null && !LongBounds.fits(t.filter, largest)) return false
+        for (Expr e : t.computed.values()) if (!LongBounds.fits(e, largest)) return false
+        true
+    }
+
+    private static double largest(DeviceColumn dc, int n) {
+        if (dc.kernelType != 'long') return 2147483648d
+        def seg = ((LongArray) dc.values).segment
+        boolean nulls = dc.vector.nullCount > 0
+        long most = 0L, least = 0L
+        for (int r = 0; r < n; r++) {
+            if (nulls && dc.vector.isNull(r)) continue
+            long v = seg.getAtIndex(ValueLayout.JAVA_LONG, r)
+            most = Math.max(most, v)
+            least = Math.min(least, v)
+        }
+        Math.max((double) most, -(double) least)
     }
 
     /** the filter's selected row numbers, a byte of the bitmap at a time */
@@ -256,7 +346,10 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
             deviceCols.each { Integer idx, DeviceColumn dc ->
                 if (DeviceColumn.isVector(dc.field)) stageVectors(batch.column(idx), dc, n)
                 else if (idx in t.nullTests) stageValidity(batch.column(idx), dc, n)
-                else stage(batch.column(idx), dc, n)
+                else if (t.inputTypes[idx] instanceof DecimalType) {
+                    MemorySegment.copy(unscaledValues(batch.column(idx), n, (DecimalType) t.inputTypes[idx]), 0, ((LongArray) dc.values).segment, ValueLayout.JAVA_LONG, 0, n)
+                    stageValidity(batch.column(idx), dc, n)
+                } else stage(batch.column(idx), dc, n)
             }
             hostTests.each { String name, org.apache.xolve.expr.HostStringTest test ->
                 def cv = batch.column(SparkTranslator.Translation.position(test.matcher.pred))
@@ -286,6 +379,19 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
             in = inArrow.collect { FieldVector v -> (ColumnVector) new Borrowed(v) } as ColumnVector[]
             stepScan = scanned
             scanned = null
+        }
+        bySpark = false
+        if (t.exact) {
+            if (sparkBatch == null) throw new IllegalStateException('64-bit arithmetic over files Xolve scans itself')
+            deviceCols.each { Integer idx, DeviceColumn dc -> if (dc.kernelType in ['int', 'long'] && !(idx in t.nullTests)) largest.put(SparkTranslator.Translation.col(idx), largest(dc, n)) }
+            if (!fits()) {
+                bySpark = true
+                evaluateBySpark(sparkBatch, n)
+                batches.incrementAndGet()
+                rowsIn.addAndGet(n)
+                stepIn = in; stepOut = null; stepN = n
+                return
+            }
         }
         source.armed = true
         long start = System.nanoTime()
@@ -495,15 +601,14 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
     }
 
     /** no filter: computed columns are Arrow vectors over Xolve's buffers, the rest are the child's */
-    private ColumnarBatch assemble(ColumnVector[] in, DeviceBatch out, int n) {
+    private ColumnarBatch assemble(ColumnVector[] in, int n) {
         int arity = t.passthrough.size()
         ColumnVector[] cols = new ColumnVector[arity]
         def targets = t.outputTypes.any { it instanceof BooleanType } ? vectors(n) : null
         for (int j = 0; j < arity; j++) {
             int p = t.passthrough[j]
             if (p >= 0) { cols[j] = in[p]; continue }
-            FieldVector v = out.vector("o$j".toString())
-            cols[j] = t.outputTypes[j] instanceof BooleanType ? booleans((IntVector) v, targets[j], n) : new Borrowed(v)
+            cols[j] = t.outputTypes[j] instanceof BooleanType && !bySpark ? booleans((IntVector) computedVector(j), targets[j], n) : computedColumn(j)
         }
         new ColumnarBatch(cols, n)
     }
@@ -516,31 +621,23 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
         target
     }
 
-    /** a filter: the selected row numbers once, then every output column copied in one tight loop */
-    private ColumnarBatch compact(ColumnVector[] in, DeviceBatch out, int n) {
-        int[] sel = selected == null || selected.length < n ? (selected = new int[n]) : selected
-        int k = 0
-        for (int r = 0; r < n; r++) if (out.isSelected(r)) sel[k++] = r
-        compact(in, out, n, sel, k)
-    }
-
-    /** these rows (sel[0..k), of a batch of n) of every output column */
-    private ColumnarBatch compact(ColumnVector[] in, DeviceBatch out, int n, int[] sel, int k) {
+    /** these rows (sel[0..k), of a batch of n) of every output column, each copied in one tight loop */
+    private ColumnarBatch compact(ColumnVector[] in, int n, int[] sel, int k) {
         int arity = t.passthrough.size()
         def targets = vectors(n)
         if (arrowTargets == null) arrowTargets = new FieldVector[arity]
         ColumnVector[] cols = new ColumnVector[arity]
         for (int j = 0; j < arity; j++) {
             int p = t.passthrough[j]
-            FieldVector arrow = p >= 0 ? (inArrow != null ? inArrow[p] : null) : out.vector("o$j".toString())
+            FieldVector arrow = p >= 0 ? (inArrow != null ? inArrow[p] : null) : computedVector(j)
             if (arrow != null && Compaction.supports(arrow)) {
                 // Arrow in, Arrow out: compacted on raw memory
                 if (arrowTargets[j] == null) arrowTargets[j] = Compaction.target(arrow, t.outputTypes[j] instanceof BooleanType, batch.capacity)
                 Compaction.compact(arrow, sel, k, arrowTargets[j])
-                cols[j] = new Borrowed(arrowTargets[j])
+                cols[j] = p < 0 && t.outputTypes[j] instanceof DecimalType ? new Unscaled(arrowTargets[j]) : new Borrowed(arrowTargets[j])
             } else {
-                ColumnVector src = p >= 0 ? in[p] : new Borrowed(out.vector("o$j".toString()))
-                copyColumn(src, sel, k, targets[j], t.outputTypes[j], p < 0)
+                ColumnVector src = p >= 0 ? in[p] : computedColumn(j)
+                copyColumn(src, sel, k, targets[j], t.outputTypes[j], p < 0 && !bySpark)
                 cols[j] = targets[j]
             }
         }
@@ -610,6 +707,8 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
     }
 
     void close() {
+        sparkColumns?.each { it?.close() }
+        sparkColumns = null
         compacted?.each { it.close() }
         arrowTargets?.each { it?.close() }
         arrowTargets = null
@@ -634,6 +733,31 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
         Borrowed(FieldVector v) { super(v) }
 
         void close() {}
+    }
+
+    /** DECIMALs held as their unscaled values in a BIGINT vector, of whatever type Spark gives them */
+    @CompileStatic
+    static class Unscaled extends Borrowed {
+        Unscaled(FieldVector v) { super(v) }
+
+        Decimal getDecimal(int r, int precision, int scale) { isNullAt(r) ? null : Decimal.createUnsafe(getLong(r), precision, scale) }
+    }
+
+    /** a DECIMAL of at most 18 digits, as its unscaled value: Spark's own vectors hold an int or a long */
+    static long unscaled(ColumnVector cv, int r, DecimalType type) {
+        cv instanceof WritableColumnVector ? (type.precision() <= Decimal.MAX_INT_DIGITS() ? (long) cv.getInt(r) : cv.getLong(r)) :
+                cv.getDecimal(r, type.precision(), type.scale()).toUnscaledLong()
+    }
+
+    /** the unscaled values of n rows of a DECIMAL column of at most 18 digits (anything where NULL) */
+    static long[] unscaledValues(ColumnVector cv, int n, DecimalType type) {
+        if (cv instanceof WritableColumnVector && type.precision() > Decimal.MAX_INT_DIGITS()) return cv.getLongs(0, n)
+        long[] v = new long[n]
+        if (cv instanceof WritableColumnVector) {
+            int[] narrow = cv.getInts(0, n)
+            for (int r = 0; r < n; r++) v[r] = narrow[r]
+        } else for (int r = 0; r < n; r++) if (!cv.isNullAt(r)) v[r] = cv.getDecimal(r, type.precision(), type.scale()).toUnscaledLong()
+        v
     }
 
     @CompileStatic

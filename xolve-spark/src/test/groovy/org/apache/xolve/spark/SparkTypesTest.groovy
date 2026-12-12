@@ -143,7 +143,7 @@ class SparkTypesTest {
 
     @Test
     void whatIsStillSparksWithTheReason() {
-        [['SELECT id FROM t WHERE money > 100', 'decimal(15,2)'], ["SELECT id FROM t WHERE at > TIMESTAMP'1970-01-02 00:00:00'", 'timestamp'],
+        [["SELECT id FROM t WHERE at > TIMESTAMP'1970-01-02 00:00:00'", 'timestamp'],
          ['SELECT id, CAST(id AS BIGINT) + 1 AS x FROM t', 'bigint'], ["SELECT id FROM t WHERE big IN (${(1..20).join(', ')})".toString(), 'IN with 20 values']].each { String sql, String reason ->
             def expected = rows(sql, false)
             XolvePlanning.decisions.clear()

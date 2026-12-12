@@ -303,6 +303,11 @@ roadmap item 11 has what Xolve would need.
 * *§5zy: TornadoVM and long literals:* Groovy puts a `long` constant in a static field (`$const$0`),
   which the kernel compiler refuses (TC-E1003), and the query quietly falls back to the CPU. Check where a
   kernel ran, not only what it answered.
+* *[§5zz](DESIGN.md#5zz-built-decimal-under-the-spark-rule): prove a batch can't overflow, rather than check each row.* A DECIMAL's type
+  promises far less than its values deliver, and the largest value in a batch costs one pass to find. The
+  same idea would serve BIGINT arithmetic, which is still refused.
+* *§5zz: Spark's partial DECIMAL sum has state beyond its value:* `isEmpty` tells "no values" from "passed 38
+  digits", both of which are NULL at the end in their own way, and an overflow stays even if the sum returns.
 * *§5zv: staging isn't the cost of a vector query under Spark, reading is*: about 85 ms of task time
   against 13 ms staging and 20 ms in the kernel. A bulk copy and Xolve's own scan were both measured
   before building anything, and neither would have helped.

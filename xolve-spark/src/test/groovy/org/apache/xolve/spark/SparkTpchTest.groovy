@@ -37,8 +37,8 @@ class SparkTpchTest {
                     assertTrue(SparkTpch.same(expected, actual), "q$q, DOUBLE amounts: $doubles")
                     if (!XolvePlanning.decisions.any { it.startsWith('offload') }) without << q
                 }
-                // q6 and q22 filter on DECIMAL values; q22 also looks for substrings in a list
-                assertEquals(doubles ? [22] : [6, 22], without)
+                // q22 looks for substrings in a list
+                assertEquals([22], without)
             }
         } finally {
             spark.stop()

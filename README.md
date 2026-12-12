@@ -183,7 +183,7 @@ are in its header comment).
 | `xolve-ginq/` | GINQ's SQL backend (GEP-26, a Groovy 7 preview) over Xolve's Flight SQL service and Apache Doris; only built when the Groovy 7 snapshot is in `~/.m2`, see DESIGN.md §5zk |
 | `xolve-airflow/` | the demo query as an Airflow 3.4 Dag (Java SDK, declared in Groovy), see its README |
 | `xolve-hop/` | Apache Hop (a spike): a Xolve query as a transform of a Hop pipeline, against Hop's own transforms, see DESIGN.md §5zs |
-| `xolve-spark/` | Xolve under Spark SQL: a `ColumnarRule` extension (Scala glue, Groovy translator and runtime) with partial aggregates inside Xolve's node, Spark's vector functions in Spark's arithmetic, a head start on `ORDER BY ... LIMIT`, Spark 4.3's nearest-by join, the same behind Apache Kyuubi and with Apache Celeborn's shuffle, see DESIGN.md §5e, §5zg, §5zh, §5zj, §5zv, §5zw, §5zx, §5zy |
+| `xolve-spark/` | Xolve under Spark SQL: a `ColumnarRule` extension (Scala glue, Groovy translator and runtime) with partial aggregates inside Xolve's node, Spark's vector functions in Spark's arithmetic, a head start on `ORDER BY ... LIMIT`, Spark 4.3's nearest-by join, exact DECIMAL sums, the same behind Apache Kyuubi and with Apache Celeborn's shuffle, see DESIGN.md §5e, §5zg, §5zh, §5zj, §5zv, §5zw, §5zx, §5zy, §5zz |
 | `xolve-jitnn/` | jitNN models inside queries: zero-copy tensors over Arrow columns, k-means demo (needs jitNN installed locally and JDK 25, see DESIGN.md §5c) |
 
 ## Running

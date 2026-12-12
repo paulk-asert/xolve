@@ -16,8 +16,11 @@ import org.apache.spark.sql.catalyst.expressions.aggregate.Max
 import org.apache.spark.sql.catalyst.expressions.aggregate.Min
 import org.apache.spark.sql.catalyst.expressions.aggregate.Partial$
 import org.apache.spark.sql.catalyst.expressions.aggregate.Sum
+import org.apache.spark.sql.types.BooleanType$
 import org.apache.spark.sql.types.DataType
 import org.apache.spark.sql.types.DateType
+import org.apache.spark.sql.types.Decimal
+import org.apache.spark.sql.types.DecimalType
 import org.apache.spark.sql.types.DoubleType
 import org.apache.spark.sql.types.DoubleType$
 import org.apache.spark.sql.types.FloatType
@@ -52,11 +55,14 @@ import scala.jdk.javaapi.CollectionConverters
  *   <li>COUNT(*) and COUNT(columns); AVG of FLOAT/DOUBLE/INT/BIGINT (a DOUBLE sum and a BIGINT count);
  *   MIN and MAX of FLOAT/DOUBLE/INT/BIGINT (NaN greatest, the first of equal values kept)</li>
  * </ul>
+ * DECIMAL keys of up to 18 digits, and SUM, AVG, MIN and MAX of any DECIMAL: kept in 128 bits, as
+ * unscaled values. Spark's running sum turns NULL, for good, when it passes its type's digits; so does this.
+ * <p>
  * Anything else, or a buffer laid out differently from what this expects, keeps Spark's operator.
  */
 @CompileStatic
 class SparkPartialAgg implements Serializable {
-    enum Kind { SUM_DOUBLE, SUM_LONG, COUNT, AVG, MIN, MAX }
+    enum Kind { SUM_DOUBLE, SUM_LONG, COUNT, AVG, MIN, MAX, SUM_DECIMAL, AVG_DECIMAL, MIN_DECIMAL, MAX_DECIMAL }
 
     @CompileStatic
     static class Agg implements Serializable {
@@ -64,6 +70,12 @@ class SparkPartialAgg implements Serializable {
         /** the value column (child output position), or for COUNT the columns that must be non-null */
         int[] cols
         DataType input
+
+        boolean isDecimal() { input instanceof DecimalType && kind != Kind.COUNT }
+
+        /** the type of a DECIMAL SUM or AVG's running sum */
+        DecimalType sumType() { new DecimalType(Math.min(38, ((DecimalType) input).precision() + 10), ((DecimalType) input).scale()) }
+
         String toString() { "$kind(${cols.join(',')})" }
     }
 
@@ -130,7 +142,8 @@ class SparkPartialAgg implements Serializable {
     }
 
     private static boolean isKeyType(DataType t) {
-        t instanceof IntegerType || t instanceof DateType || t instanceof LongType || t instanceof StringType
+        t instanceof IntegerType || t instanceof DateType || t instanceof LongType || t instanceof StringType ||
+                t instanceof DecimalType && ((DecimalType) t).precision() <= Decimal.MAX_LONG_DIGITS()
     }
 
     private static boolean isNumber(DataType t) {
@@ -151,6 +164,11 @@ class SparkPartialAgg implements Serializable {
         Expression child = f.children().head()
         int c = column(child, childOutput)
         DataType t = child.dataType()
+        if (t instanceof DecimalType) {
+            Kind decimal = f instanceof Sum ? Kind.SUM_DECIMAL : f instanceof Average ? Kind.AVG_DECIMAL : f instanceof Min ? Kind.MIN_DECIMAL : f instanceof Max ? Kind.MAX_DECIMAL : null
+            if (decimal == null) throw new Refused("${f.prettyName()} is not one Xolve aggregates")
+            return new Agg(kind: decimal, cols: [c] as int[], input: t)
+        }
         if (!isNumber(t)) throw new Refused("${f.sql()} over ${t.simpleString()}")
         Kind kind
         if (f instanceof Sum) kind = isFloating(t) ? Kind.SUM_DOUBLE : Kind.SUM_LONG
@@ -167,6 +185,8 @@ class SparkPartialAgg implements Serializable {
             case Kind.SUM_LONG: return [(DataType) LongType$.MODULE$]
             case Kind.COUNT: return [(DataType) LongType$.MODULE$]
             case Kind.AVG: return [(DataType) DoubleType$.MODULE$, (DataType) LongType$.MODULE$]
+            case Kind.SUM_DECIMAL: return [(DataType) a.sumType(), (DataType) BooleanType$.MODULE$]
+            case Kind.AVG_DECIMAL: return [(DataType) a.sumType(), (DataType) LongType$.MODULE$]
             default: return [a.input]
         }
     }
@@ -194,12 +214,17 @@ class SparkPartialAgg implements Serializable {
         double[][] d
         long[][] l
         boolean[][] has
+        /** DECIMAL aggregates' 128-bit values: the low 64 bits, and the high; and a sum that has passed its type */
+        long[][] lo, hi
+        boolean[][] over
         int[] gid = new int[0]
 
         State(SparkPartialAgg spec) {
             this.spec = spec
             int m = spec.aggs.size()
             d = new double[m][capacity]; l = new long[m][capacity]; has = new boolean[m][capacity]
+            lo = new long[m][]; hi = new long[m][]; over = new boolean[m][]
+            for (int a = 0; a < m; a++) if (spec.aggs[a].decimal) { lo[a] = new long[capacity]; hi[a] = new long[capacity]; over[a] = new boolean[capacity] }
             if (spec.keys.length == 0) group(null)   // a global aggregate has its one row even with no input
         }
 
@@ -210,6 +235,7 @@ class SparkPartialAgg implements Serializable {
                 capacity *= 2
                 for (int a = 0; a < d.length; a++) {
                     d[a] = Arrays.copyOf(d[a], capacity); l[a] = Arrays.copyOf(l[a], capacity); has[a] = Arrays.copyOf(has[a], capacity)
+                    if (lo[a] != null) { lo[a] = Arrays.copyOf(lo[a], capacity); hi[a] = Arrays.copyOf(hi[a], capacity); over[a] = Arrays.copyOf(over[a], capacity) }
                 }
             }
             groups.put(key, size)
@@ -221,6 +247,7 @@ class SparkPartialAgg implements Serializable {
             if (cv.isNullAt(r)) return null
             if (t instanceof StringType) return cv.getUTF8String(r)
             if (t instanceof LongType) return cv.getLong(r)
+            if (t instanceof DecimalType) return Decimal.createUnsafe(XolveBatchIterator.unscaled(cv, r, (DecimalType) t), ((DecimalType) t).precision(), ((DecimalType) t).scale())
             cv.getInt(r)
         }
 
@@ -249,6 +276,8 @@ class SparkPartialAgg implements Serializable {
         /** a column's selected values, once per batch: as double (FLOAT, DOUBLE) or long (INT, BIGINT), and its nulls */
         private double[] dv
         private long[] lv
+        /** a DECIMAL's high 64 bits ({@code lv} the low), when some value in the batch needs them; else null */
+        private long[] hv
         private boolean[] nv
         private boolean anyNull
 
@@ -266,6 +295,7 @@ class SparkPartialAgg implements Serializable {
             }
             double[] dv = this.dv
             long[] lv = this.lv
+            if (t instanceof DecimalType) { stageDecimal(cv, v, (DecimalType) t, sel, n); return }
             if (v instanceof Float4Vector) {
                 def s = seg(v.dataBuffer.memoryAddress(), v.valueCount * 4L)
                 for (int i = 0; i < n; i++) dv[i] = (double) s.getAtIndex(ValueLayout.JAVA_FLOAT, sel == null ? i : sel[i])
@@ -291,6 +321,27 @@ class SparkPartialAgg implements Serializable {
             if (!(t instanceof FloatType || t instanceof DoubleType)) for (int i = 0; i < n; i++) dv[i] = (double) lv[i]
         }
 
+        private void stageDecimal(ColumnVector cv, FieldVector v, DecimalType t, int[] sel, int n) {
+            long[] lv = this.lv
+            boolean nulls = anyNull
+            hv = null
+            if (v instanceof BigIntVector) {
+                def s = seg(v.dataBuffer.memoryAddress(), v.valueCount * 8L)
+                for (int i = 0; i < n; i++) lv[i] = s.getAtIndex(ValueLayout.JAVA_LONG, sel == null ? i : sel[i])
+            } else if (t.precision() <= Decimal.MAX_LONG_DIGITS()) {
+                for (int i = 0; i < n; i++) if (!(nulls && nv[i])) lv[i] = XolveBatchIterator.unscaled(cv, sel == null ? i : sel[i], t)
+            } else {
+                long[] high = new long[n]
+                for (int i = 0; i < n; i++) {
+                    if (nulls && nv[i]) continue
+                    BigInteger b = cv.getDecimal(sel == null ? i : sel[i], t.precision(), t.scale()).toJavaBigDecimal().unscaledValue()
+                    lv[i] = b.longValue()
+                    high[i] = b.shiftRight(64).longValue()
+                }
+                hv = high
+            }
+        }
+
         private static MemorySegment seg(long address, long bytes) {
             MemorySegment.ofAddress(address).reinterpret(Math.max(1L, bytes))
         }
@@ -308,7 +359,75 @@ class SparkPartialAgg implements Serializable {
             }
         }
 
+        /** by digits: the first 128-bit magnitude past a DECIMAL of so many, as (high, low) */
+        private static final long[][] TOO_MANY = (0..38).collect { int p -> def b = BigInteger.TEN.pow(p); [b.shiftRight(64).longValue(), b.longValue()] as long[] } as long[][]
+
+        private void updateDecimal(int a, Agg agg, int n) {
+            long[] lo = this.lo[a], hi = this.hi[a], lv = this.lv, hv = this.hv
+            boolean[] has = this.has[a], nv = this.nv, over = this.over[a]
+            boolean nulls = anyNull
+            int[] gid = this.gid
+            if (agg.kind == Kind.MIN_DECIMAL || agg.kind == Kind.MAX_DECIMAL) {
+                boolean max = agg.kind == Kind.MAX_DECIMAL
+                for (int i = 0; i < n; i++) {
+                    if (nulls && nv[i]) continue
+                    int g = gid[i]
+                    long l = lv[i], h = hv == null ? l >> 63 : hv[i]
+                    int c = !has[g] ? 0 : h != hi[g] ? Long.compare(h, hi[g]) : Long.compareUnsigned(l, lo[g])
+                    if (!has[g] || (max ? c > 0 : c < 0)) { lo[g] = l; hi[g] = h; has[g] = true }
+                }
+                return
+            }
+            long[] counts = this.l[a]
+            if (hv == null && !wide) {
+                // 64-bit values alone: it would take billions of them to pass any type's digits
+                for (int i = 0; i < n; i++) {
+                    if (nulls && nv[i]) continue
+                    int g = gid[i]
+                    long l = lv[i], sum = lo[g] + l
+                    hi[g] = hi[g] + (l >> 63) + (Long.compareUnsigned(sum, l) < 0 ? 1L : 0L)
+                    lo[g] = sum
+                    has[g] = true
+                    counts[g]++
+                }
+                return
+            }
+            wide = true
+            int digits = agg.sumType().precision()
+            for (int i = 0; i < n; i++) {
+                if (nulls && nv[i]) continue
+                int g = gid[i]
+                counts[g]++
+                has[g] = true
+                if (over[g]) continue
+                long l = lv[i], x = hv == null ? l >> 63 : hv[i], sum = lo[g] + l, h = hi[g] + x + (Long.compareUnsigned(sum, l) < 0 ? 1L : 0L)
+                // two values of the same sign and a result of the other: past 127 bits, so past 38 digits too
+                over[g] = ((hi[g] ^ h) & (x ^ h)) < 0 || passed(h, sum, digits)
+                hi[g] = h
+                lo[g] = sum
+            }
+        }
+
+        /** some batch had values of more than 64 bits */
+        private boolean wide
+
+        private static boolean passed(long high, long low, int digits) {
+            if (high < 0) {   // the magnitude
+                low = -low
+                high = low == 0L ? -high : ~high
+            }
+            long[] most = TOO_MANY[digits]
+            high != most[0] ? Long.compareUnsigned(high, most[0]) > 0 : Long.compareUnsigned(low, most[1]) >= 0
+        }
+
+        private static Decimal decimal(long high, long low, DecimalType t) {
+            if (high == low >> 63 && t.precision() <= Decimal.MAX_LONG_DIGITS()) return Decimal.createUnsafe(low, t.precision(), t.scale())
+            def b = BigInteger.valueOf(high).shiftLeft(64).or(new BigInteger(Long.toUnsignedString(low)))
+            Decimal.apply(new BigDecimal(b, t.scale()), t.precision(), t.scale())
+        }
+
         private void update(int a, Agg agg, int n) {
+            if (agg.decimal) { updateDecimal(a, agg, n); return }
             double[] d = this.d[a], dv = this.dv
             long[] l = this.l[a], lv = this.lv
             boolean[] has = this.has[a], nv = this.nv
@@ -432,6 +551,13 @@ class SparkPartialAgg implements Serializable {
                 }
             } else {
                 boolean lg = kt instanceof LongType
+                if (kt instanceof DecimalType) {
+                    for (int i = 0; i < n; i++) {
+                        int r = sel == null ? i : sel[i]
+                        gid[i] = kc.isNullAt(r) ? nullGroupId() : longGroup(XolveBatchIterator.unscaled(kc, r, (DecimalType) kt), true)
+                    }
+                    return
+                }
                 for (int i = 0; i < n; i++) {
                     int r = sel == null ? i : sel[i]
                     if (kc.isNullAt(r)) { gid[i] = nullGroupId(); continue }
@@ -540,7 +666,8 @@ class SparkPartialAgg implements Serializable {
                 InternalRow next() {
                     Object[] v = new Object[width]
                     Object key = keyOf[g]
-                    if (nk == 1) v[0] = key
+                    if (nk == 1) v[0] = key instanceof Long && spec.keyTypes[0] instanceof DecimalType ?
+                            Decimal.createUnsafe((long) (Long) key, ((DecimalType) spec.keyTypes[0]).precision(), ((DecimalType) spec.keyTypes[0]).scale()) : key
                     else if (nk > 1) { List<Object> ks = (List<Object>) key; for (int j = 0; j < nk; j++) v[j] = ks[j] }
                     int p = nk
                     for (int a = 0; a < spec.aggs.size(); a++) {
@@ -551,6 +678,10 @@ class SparkPartialAgg implements Serializable {
                             case Kind.SUM_LONG: v[p++] = h ? (Object) l[a][g] : null; break
                             case Kind.COUNT: v[p++] = l[a][g]; break
                             case Kind.AVG: v[p++] = d[a][g]; v[p++] = l[a][g]; break
+                            case Kind.SUM_DECIMAL: v[p++] = over[a][g] ? null : decimal(hi[a][g], lo[a][g], agg.sumType()); v[p++] = !h; break
+                            case Kind.AVG_DECIMAL: v[p++] = over[a][g] ? null : decimal(hi[a][g], lo[a][g], agg.sumType()); v[p++] = l[a][g]; break
+                            case Kind.MIN_DECIMAL:
+                            case Kind.MAX_DECIMAL: v[p++] = h ? decimal(hi[a][g], lo[a][g], (DecimalType) agg.input) : null; break
                             default:
                                 if (!h) v[p++] = null
                                 else if (agg.input instanceof FloatType) v[p++] = (float) d[a][g]

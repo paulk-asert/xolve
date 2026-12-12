@@ -526,6 +526,16 @@ To see what Xolve would take of a Spark workload, and why it leaves the rest, re
 
 [§5zy](DESIGN.md#5zy-built-tpc-h-under-the-spark-rule-and-the-types-it-asked-for)
 
+DECIMAL sums are where it helps an ordinary query most. With `spark.xolve.backend=cpu`, TPC-H's q1 ran four
+times faster than on Spark alone, with the same digits:
+
+```sql
+SELECT l_returnflag, l_linestatus, sum(l_extendedprice * (1 - l_discount)) AS sum_disc_price, avg(l_quantity) AS avg_qty
+FROM lineitem WHERE l_shipdate <= DATE '1998-09-02' GROUP BY l_returnflag, l_linestatus
+```
+
+[§5zz](DESIGN.md#5zz-built-decimal-under-the-spark-rule)
+
 ### Semantic filters: a model's yes/no per row, after the cheap work
 
 ```groovy

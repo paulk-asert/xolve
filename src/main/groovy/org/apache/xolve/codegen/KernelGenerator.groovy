@@ -334,7 +334,7 @@ ${gpuCapable ? hostPlanAggregate(className, groups, nAggs) : ''}}
             def v = emit(e)
             // booleans are written as int 0/1, computed ints are widened to float; a join's INT build
             // column, passed through as it is, stays INT (its SQL type, and a GROUP BY key)
-            String type = v.type == 'bool' ? 'bool' : v.type == 'double' ? 'double'
+            String type = v.type == 'bool' ? 'bool' : v.type == 'double' ? 'double' : v.type == 'long' ? 'long'
                     : v.type == 'int' && e instanceof org.apache.xolve.expr.JoinValue ? 'int' : 'float'
             outputTypes[name] = type
             params << new GeneratedKernel.Param("out$k", type == 'bool' ? 'IntArray' : arrayType(type), GeneratedKernel.Role.OUT_VALUES, name)
@@ -446,6 +446,7 @@ $hostPlan}
             case Col: case Lit: case PredLit: return 0
             case Cast: return cost(((Cast) e).operand)
             case Arith: def a = (Arith) e; return (a.op.startsWith('/') ? 4 : 1) + cost(a.left) + cost(a.right)
+            case LongArith: return 1 + cost(((LongArith) e).left) + cost(((LongArith) e).right)
             case Cmp: return 1 + cost(((Cmp) e).left) + cost(((Cmp) e).right)
             case Logic: return 1 + cost(((Logic) e).left) + cost(((Logic) e).right)
             case Not: return 1 + cost(((Not) e).operand)
@@ -604,6 +605,13 @@ $hostPlan}
                 return new Val(t, v.valid, c.type)
             case Arith:
                 return arith((Arith) e)
+            case LongArith:
+                def la = (LongArith) e
+                def ll = emit(la.left), lr = emit(la.right)
+                String lt = fresh()
+                String lok = okVar(and(ll.valid, lr.valid))
+                line "long $lt = ${conv(ll, 'long')} ${la.op} ${conv(lr, 'long')}"
+                return new Val(lt, lok, 'long')
             case Cmp:
                 def c = (Cmp) e
                 def l = emit(c.left), r = emit(c.right)
@@ -1082,7 +1090,7 @@ $hostPlan}
         List<Val> vals = c.values.collect { emit(it) }
         Val other = c.otherwise != null ? emit(c.otherwise) : null
         List<Val> results = other != null ? vals + [other] : vals
-        String type = c.predicate ? 'bool' : results.collect { it.type }.inject('float') { String a, String b -> wider(a, b) }
+        String type = c.predicate ? 'bool' : results.every { it.type == 'long' } ? 'long' : results.collect { it.type }.inject('float') { String a, String b -> wider(a, b) }
         def value = { Val v -> type == 'bool' ? pred(v) : conv(v, type) }
         String t = fresh(), tok = t + 'ok', done = t + 'done'
         line "${javaType(type)} $t = ${type == 'bool' ? '0' : zero(type)}"

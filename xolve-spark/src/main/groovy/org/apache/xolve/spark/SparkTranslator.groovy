@@ -14,6 +14,7 @@ import org.apache.xolve.expr.Functions
 import org.apache.xolve.expr.IsNull as XIsNull
 import org.apache.xolve.expr.Lit
 import org.apache.xolve.expr.Logic
+import org.apache.xolve.expr.LongArith
 import org.apache.xolve.expr.Not as XNot
 import org.apache.xolve.expr.PredLit
 import org.apache.xolve.expr.Shape
@@ -30,13 +31,17 @@ import scala.jdk.javaapi.CollectionConverters
  * columnar child. Whatever would not give Spark's answer is refused with the reason, and Spark keeps
  * its own operator:
  * <ul>
- *   <li>integer and decimal arithmetic (Spark wraps or fails on overflow; Xolve computes in float/double)</li>
+ *   <li>integer arithmetic (Spark wraps or fails on overflow), and decimal arithmetic that rounds</li>
  *   <li>division in ANSI mode (Spark's default since 4.0): division by zero must raise an error.
  *   Outside ANSI mode x / 0 is NULL, which is what Xolve's '/' does</li>
  *   <li>LOG with a base (LN is translated as CASE WHEN x > 0 THEN ln(x) END: NULL for x <= 0, as
  *   in Spark), LEAST/GREATEST (Spark skips NULLs), casts to integers</li>
  *   <li>a filter using a function whose device result may differ from java.lang.Math</li>
  * </ul>
+ * A DECIMAL is computed as its unscaled value, in 64-bit whole numbers: exactly, or not at all. The
+ * batch's largest values say whether that is enough ({@link org.apache.xolve.expr.LongBounds}); if not, Spark evaluates the
+ * batch (§5zz).
+ * <p>
  * Floating point comparisons use Spark's total order (NaN = NaN, NaN above everything).
  * <p>
  * String columns against constants (=, <>, <, <=, >, >=, IN, InSet, LIKE, StartsWith, EndsWith,
@@ -78,6 +83,8 @@ class SparkTranslator {
         /** per output column: the input position passed through, or -1 if computed (name o<j>) */
         List<Integer> passthrough = []
         List<DataType> outputTypes = []
+        /** 64-bit (DECIMAL) arithmetic: each batch's values must be shown to fit first, or Spark evaluates it */
+        boolean exact
 
         static String col(int i) { "f$i" }
 
@@ -127,6 +134,14 @@ class SparkTranslator {
                 t.passthrough << tr.indexOf((AttributeReference) e)
                 return
             }
+            if (e.dataType() instanceof DecimalType || e.dataType() instanceof LongType) {
+                // a DECIMAL as its unscaled value, which fits 64 bits whatever its type allows (see exact)
+                def v = tr.expr(e)
+                if (e.dataType() instanceof LongType && !t.exact) throw new Refused("computed column of type ${e.dataType().simpleString()}")
+                t.passthrough << -1
+                t.computed["o$j".toString()] = v.expr
+                return
+            }
             String want = kernelType(e.dataType())
             if (!(want in ['float', 'double', 'bool'])) throw new Refused("computed column of type ${e.dataType().simpleString()}")
             t.passthrough << -1
@@ -159,7 +174,9 @@ class SparkTranslator {
     private static class Typed {
         final Expr expr
         final String type
-        Typed(Expr expr, String type) { this.expr = expr; this.type = type }
+        /** a DECIMAL (type 'long', its unscaled value): digits after the point; -1 for anything else */
+        final int scale
+        Typed(Expr expr, String type, int scale = -1) { this.expr = expr; this.type = type; this.scale = scale }
     }
 
     private final Translation t
@@ -180,6 +197,7 @@ class SparkTranslator {
     }
 
     private Typed fit(Typed x, String want) {
+        if (x.scale >= 0) throw new Refused("a DECIMAL converted to ${want.toUpperCase()}")
         if (x.type == want) return x
         if (want == 'bool' || x.type == 'bool') throw new Refused("can't convert ${x.type} to $want")
         new Typed(new XCast(x.expr, want), want)
@@ -187,6 +205,7 @@ class SparkTranslator {
 
     private Typed numeric(Expression e) {
         def v = expr(e)
+        if (v.scale >= 0) throw new Refused("a DECIMAL used with another kind of number: ${e.sql()}")
         if (v.type == 'bool') throw new Refused('a boolean used as a number')
         v
     }
@@ -198,8 +217,13 @@ class SparkTranslator {
     }
 
     private Typed expr(Expression e) {
+        if (e.dataType() instanceof DecimalType) return decimal(e)
         String out = kernelType(e.dataType())
         switch (e) {
+            case UnscaledValue:
+                // what Spark sums for a short DECIMAL: the unscaled value as a BIGINT
+                t.exact = true
+                return new Typed(decimal(((UnscaledValue) e).child()).expr, 'long')
             case AttributeReference:
                 int i = indexOf((AttributeReference) e)
                 if (out == null || out == 'bool') throw new Refused("column ${((AttributeReference) e).name()} of type ${e.dataType().simpleString()} can't be read on the device")
@@ -413,12 +437,13 @@ class SparkTranslator {
 
     /** value IN (constants), for whole numbers and dates: equal to one of them */
     private Typed oneOf(Expression value, List<?> constants) {
-        String type = kernelType(value.dataType())
+        boolean decimals = value.dataType() instanceof DecimalType
+        String type = decimals ? 'long' : kernelType(value.dataType())
         if (!(type in ['int', 'long'])) throw new Refused("IN over ${value.dataType().simpleString()}")
         if (constants.any { it == null }) throw new Refused('IN with a NULL value')
         if (constants.empty || constants.size() > MAX_IN) throw new Refused("IN with ${constants.size()} values")
         def v = expr(value).expr
-        new Typed(constants.collect { (Expr) new Cmp('==', v, new Lit((Number) it, type)) }.inject { Expr a, Expr b -> (Expr) new Logic('or', a, b) }, 'bool')
+        new Typed(constants.collect { (Expr) new Cmp('==', v, new Lit(decimals ? unscaled((Decimal) it) : (Number) it, type)) }.inject { Expr a, Expr b -> (Expr) new Logic('or', a, b) }, 'bool')
     }
 
     /** the input position of an ARRAY<FLOAT> column, or -1 */
@@ -544,7 +569,93 @@ class SparkTranslator {
         String lv = stringLiteral(c.left()), rv = stringLiteral(c.right())
         if (lc >= 0 && rv != null) return host(lc, op, [rv])
         if (rc >= 0 && lv != null) return host(rc, FLIP[op], [lv])
+        if (c.left().dataType() instanceof DecimalType && c.right().dataType() instanceof DecimalType) {
+            def l = decimal(c.left()), r = decimal(c.right())
+            int scale = Math.max(l.scale, r.scale)
+            return new Typed(new Cmp(op, rescale(l, scale), rescale(r, scale)), 'bool')
+        }
         new Typed(new Cmp(op, numeric(c.left()).expr, numeric(c.right()).expr, true), 'bool')
+    }
+
+    // ---- DECIMAL: the unscaled value as a whole number in 64 bits, with its scale known here (§5zz) ----
+
+    private static long unscaled(Decimal d) {
+        def v = d.toJavaBigDecimal().unscaledValue()
+        if (v.bitLength() > 62) throw new Refused("the constant $d, too long for 64 bits")
+        v.longValue()
+    }
+
+    /** x with this many digits after the point, never fewer */
+    private Expr rescale(Typed x, int scale) {
+        if (scale == x.scale) return x.expr
+        if (scale - x.scale > 18) throw new Refused("a DECIMAL rescaled by ${scale - x.scale} digits")
+        t.exact = true
+        new LongArith('*', x.expr, new Lit(BigInteger.TEN.pow(scale - x.scale).longValue(), 'long'))
+    }
+
+    /**
+     * A DECIMAL expression in exact whole-number arithmetic. The scales are the ones Spark's types give,
+     * and where Spark would round (a result of more than 38 digits that loses some after the point, a
+     * division, a narrowing cast) it is refused.
+     */
+    private Typed decimal(Expression e) {
+        def type = (DecimalType) e.dataType()
+        int scale = type.scale()
+        switch (e) {
+            case AttributeReference:
+                int i = indexOf((AttributeReference) e)
+                if (type.precision() > Decimal.MAX_LONG_DIGITS()) throw new Refused("column ${((AttributeReference) e).name()} of type ${type.simpleString()}, of more than 18 digits")
+                t.deviceInputs[i] = 'long'
+                t.nullTests.remove(i)
+                return new Typed(new Col(Translation.col(i)), 'long', scale)
+            case Literal:
+                def value = (Decimal) ((Literal) e).value()
+                return new Typed(new Lit(value == null ? null : unscaled(value), 'long'), 'long', scale)
+            case Add:
+            case Subtract:
+                def b = (BinaryArithmetic) e
+                def l = decimal(b.left()), r = decimal(b.right())
+                int natural = Math.max(l.scale, r.scale)
+                if (natural != scale) throw new Refused("${b.symbol()} producing ${type.simpleString()}, which rounds")
+                t.exact = true
+                return new Typed(new LongArith(e instanceof Add ? '+' : '-', rescale(l, natural), rescale(r, natural)), 'long', scale)
+            case Multiply:
+                def m = (Multiply) e
+                def l = decimal(m.left()), r = decimal(m.right())
+                if (l.scale + r.scale != scale) throw new Refused("* producing ${type.simpleString()}, which rounds")
+                t.exact = true
+                return new Typed(new LongArith('*', l.expr, r.expr), 'long', scale)
+            case UnaryMinus:
+                t.exact = true
+                return new Typed(new LongArith('-', new Lit(0L, 'long'), decimal(((UnaryMinus) e).child()).expr), 'long', scale)
+            case org.apache.spark.sql.catalyst.expressions.Cast:
+                def from = ((org.apache.spark.sql.catalyst.expressions.Cast) e).child()
+                int digits = type.precision() - scale   // before the point
+                Typed x
+                if (from.dataType() instanceof DecimalType) {
+                    def f = (DecimalType) from.dataType()
+                    if (f.scale() > scale || f.precision() - f.scale() > digits) throw new Refused("CAST from ${f.simpleString()} to ${type.simpleString()}")
+                    x = decimal(from)
+                } else if (from.dataType() instanceof IntegerType && digits >= 10 || from.dataType() instanceof LongType && digits >= 19) {
+                    x = new Typed(fit(expr(from), 'long').expr, 'long', 0)
+                } else throw new Refused("CAST from ${from.dataType().simpleString()} to ${type.simpleString()}")
+                return new Typed(rescale(x, scale), 'long', scale)
+            case If:
+                def i = (If) e
+                return decimalCase([i.predicate()], [i.trueValue()], i.falseValue(), scale)
+            case CaseWhen:
+                def cw = (CaseWhen) e
+                def branches = CollectionConverters.asJava(cw.branches())
+                return decimalCase(branches.collect { it._1() }, branches.collect { it._2() }, cw.elseValue().isDefined() ? cw.elseValue().get() : null, scale)
+            default:
+                throw new Refused("${e.prettyName().toUpperCase()} producing ${type.simpleString()}")
+        }
+    }
+
+    private Typed decimalCase(List<Expression> conds, List<Expression> values, Expression otherwise, int scale) {
+        def cs = conds.collect { predicate(it) }
+        def vs = values.collect { rescale(decimal(it), scale) }
+        new Typed(new Case(cs, vs, otherwise == null ? new Lit(null, 'long') : rescale(decimal(otherwise), scale)), 'long', scale)
     }
 
     static final Map<String, String> FLIP = ['>': '<', '>=': '<=', '<': '>', '<=': '>=', '==': '==', '!=': '!=']

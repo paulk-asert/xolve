@@ -3880,11 +3880,72 @@ every answer the same as Spark's):
 * **`sparkTypesGpu`:** seven of the filters on this Mac's GPU, with Spark's rows.
 
 **Not yet:**
-* DECIMAL arithmetic, comparisons, sums and averages, which keep nearly every aggregate with Spark;
-* joins that carry DECIMAL columns, or have a condition besides the keys;
-* GROUP BY a DOUBLE or DECIMAL, `YEAR(date)`, and `SUBSTRING`;
+* ~~DECIMAL arithmetic, comparisons, sums and averages, and joins that carry DECIMAL columns~~ (built: §5zz);
+* joins with a condition besides the keys;
+* GROUP BY a DOUBLE, `YEAR(date)`, and `SUBSTRING`;
 * joins above something Spark kept, whose rows are no longer columnar: the reason given most often now
   (16 queries), though mostly a consequence of the others.
+
+## 5zz. Built: DECIMAL under the Spark rule
+
+Money is DECIMAL in most warehouses, and Spark sums it slowly: TPC-H's q1 takes about four times as long
+with DECIMAL amounts as with DOUBLE (§5zy). Xolve now computes with DECIMALs under the Spark rule, to the
+last digit, and q1 takes about the same time with either.
+
+**A DECIMAL is a whole number.** The kernel sees the unscaled value as a 64-bit integer and the scale is
+known when the kernel is generated, so `price * (1 - discount)` is `price * (100 - discount)`. It is exact,
+and it needs no double precision, so it runs on GPUs without fp64 too.
+
+**Overflow is ruled out a batch at a time.** The types can't rule it out: DECIMAL(12,2) times DECIMAL(13,2)
+allows 25 digits, and 64 bits hold 18. The values nearly always can. While staging a batch, Xolve notes
+the largest magnitude in each column and works out from those how large each step of the expression can get
+(`LongBounds`). If everything fits, the kernel runs with no check per row. If it might not, Spark's own
+expressions evaluate that batch, as they already do for odd vectors (§5zv).
+
+**SUM, AVG, MIN and MAX** are kept in 128 bits by the partial aggregate (§5zg) and leave it as Spark's own
+buffers, for DECIMALs of any precision. Spark's running sum becomes NULL when it passes 38 digits and stays
+NULL even if later values would bring it back; so does this one, and the query then gives Spark's NULL or,
+in ANSI mode, Spark's error.
+
+**Also:** comparisons, `IN`, `CASE`, casts that widen, GROUP BY a DECIMAL of up to 18 digits, and DECIMAL
+columns carried by either side of a broadcast join.
+
+**What stays with Spark, with the reason:** whatever rounds (division, `ROUND`, narrowing casts, products
+that lose digits after the point), values computed from a column of more than 18 digits (its plain SUM is
+taken), DECIMAL mixed with DOUBLE, and DECIMAL join keys. DECIMAL arithmetic also keeps Spark's scan, since a
+batch may have to go back to Spark.
+
+**Measured** (TPC-H at scale 1, DECIMAL amounts, local[4], CPU backend, Apple M4 Pro, best of 5 in each of
+two runs, ms; every answer the same as Spark's):
+
+| | Spark alone | with Xolve |
+|---|---|---|
+| q1 (eight sums and averages over 6M rows) | 1,104, 1,125 | **282, 270** |
+| q17 (an average per part, then a join) | 740, 730 | **405, 414** |
+| q6 (one sum over 2% of the rows) | 64, 64 | 73, 76 |
+| all 22 queries | 8,221, 8,230 | **7,340, 7,280** |
+
+* **The gain is in the sums.** The other queries are level, within about 60 ms either way: their aggregates
+  sit above joins whose output is rows, where Xolve's partial aggregate doesn't reach.
+* **With DOUBLE amounts** the 22 queries are 6% slower with Xolve in this session (6,503 against 6,865).
+* **Only with `spark.xolve.backend=cpu`.** The default (`gpu`) leaves expressions below `spark.xolve.minCost`
+  to Spark, on the grounds that Spark's generated code is faster for cheap ones. For DECIMAL sums it isn't,
+  so that rule needs another look.
+
+**Tested** (`SparkDecimalTest`), digit for digit against Spark alone:
+* arithmetic, comparisons across scales, CASE and casts;
+* a column of small values with two of 18 digits: Spark evaluates 2 batches of 20, and the rows and sums that
+  mix both kinds are right;
+* aggregates by INT, string and DECIMAL keys, over no rows and over nothing but NULLs;
+* sums past 38 digits, for good and only for a while, with and without ANSI mode;
+* joins, and each refusal.
+
+Dropping the overflow test, the carry between the two halves of a sum, the 38-digit limit or the mark for an
+empty sum each makes a test fail. `sparkDecimalGpu` checks four queries on this Mac's GPU, which has no fp64.
+
+**Not yet:** the partial aggregate over rows as well as over Xolve's columns, which would reach the sums above
+Spark's joins (18 of the 22 queries have one it can't take); division and `ROUND`; DECIMAL in Xolve's own
+queries and scan.
 
 ## 6. Orchestration (the Hamilton / Airflow question)
 
@@ -3925,7 +3986,7 @@ every answer the same as Spark's):
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zy; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zz; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -3939,9 +4000,9 @@ builds on.
 4. **A Vector API CPU backend** for the generated kernels (jitNN's CPU backend is the model).
 5. **Types:** string predicates and DATE columns are built (§5zm), and under the Spark rule BIGINT, DATE,
    NULL tests of any type and Spark's string dictionaries (§5zy, with what TPC-H still asks for). Next:
-   * DECIMAL under the Spark rule, on the CPU: comparisons, arithmetic, SUM and AVG with Spark's
-     precision and overflow rules, and join columns. It keeps nearly every aggregate in TPC-H with Spark, and Spark's own
-     decimal sums are slow;
+   * DECIMAL is built under the Spark rule (§5zz). Next for it: the partial aggregate over rows, to reach sums
+     above Spark's joins; a cost rule that knows Spark's decimal sums are slow, so the default backend takes
+     them; and DECIMAL in Xolve's own queries;
    * string-filtered GROUP BYs fused with the aggregate (§5d), with the codes' answers on the device;
    * functions of strings (`UPPER`, `SUBSTRING`, `LENGTH`) and string-to-string comparisons;
    * date arithmetic and `EXTRACT`, then TIMESTAMP with int64 on the device, which Superset's time

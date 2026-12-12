@@ -68,7 +68,7 @@ class XolvePlanning {
                                boolean allowDrift = false) {
         def d = decide(projectList, condition, input, ansi, backend, minCost, allowDrift)
         if (!d.accepted) return d
-        String problem = scanProblem ?: problemReading(input, files)
+        String problem = scanProblem ?: d.translation.exact ? "DECIMAL arithmetic may need Spark's evaluation of a batch" : problemReading(input, files)
         if (problem) {
             log("  ...over Spark's scan: $problem")
             return d

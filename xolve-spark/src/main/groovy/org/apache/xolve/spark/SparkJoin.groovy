@@ -52,6 +52,7 @@ class SparkJoin {
         boolean direct
         /** per output column: p<i> (streamed column i) or b<j> (build column j) */
         List<String> outputs = []
+        List<DataType> outputTypes = []
         String text
 
         String toString() { text }
@@ -67,7 +68,8 @@ class SparkJoin {
         if (t instanceof DateType) return DeviceColumn.date32(name)
         if (t instanceof FloatType) return DeviceColumn.float4(name)
         if (t instanceof DoubleType) return DeviceColumn.float8(name)
-        if (t instanceof LongType) return new Field(name, FieldType.nullable(new ArrowType.Int(64, true)), null)
+        // a DECIMAL of up to 18 digits travels as its unscaled value
+        if (t instanceof LongType || t instanceof DecimalType && ((DecimalType) t).precision() <= Decimal.MAX_LONG_DIGITS()) return new Field(name, FieldType.nullable(new ArrowType.Int(64, true)), null)
         if (t instanceof StringType) return new Field(name, FieldType.nullable(ArrowType.Utf8.INSTANCE), null)
         null
     }
@@ -114,6 +116,7 @@ class SparkJoin {
         spec.direct = streamedKeys.size() == 1 && streamedKeys[0].dataType() instanceof IntegerType && buildKeys[0].dataType() instanceof IntegerType
         streamed.each { Attribute a -> if (field('x', a.dataType()) == null) refuse("a streamed column ${a.name()} of type ${a.dataType().simpleString()}") }
         output.each { Attribute a ->
+            spec.outputTypes << a.dataType()
             int i = streamed.findIndexOf { Attribute s -> s.exprId() == a.exprId() }
             if (i >= 0) { spec.outputs << probe(i); return }
             int j = buildSide.findIndexOf { Attribute b -> b.exprId() == a.exprId() }
@@ -206,7 +209,7 @@ class SparkJoin {
             def cb = input.next()
             int n = cb.numRows()
             if (batch == null || capacity < n) bind(n)
-            for (int c = 0; c < types.size(); c++) copy(cb.column(c), batch.vector(probe(c)), n)
+            for (int c = 0; c < types.size(); c++) copy(cb.column(c), types[c], batch.vector(probe(c)), n)
             batch.rowCount = n
             stats.batches++
             stats.rowsOut += n
@@ -230,7 +233,7 @@ class SparkJoin {
             }
         }
 
-        private static void copy(ColumnVector from, FieldVector to, int n) {
+        private static void copy(ColumnVector from, DataType type, FieldVector to, int n) {
             if (to instanceof VarCharVector) {
                 def v = (VarCharVector) to
                 v.reset()
@@ -238,7 +241,8 @@ class SparkJoin {
             } else {
                 // Spark's vectors hand out a range as an array; NULL rows have some value there, hidden by the validity
                 def data = MemorySegment.ofAddress(to.dataBuffer.memoryAddress()).reinterpret(to.dataBuffer.capacity())
-                if (to instanceof BigIntVector) MemorySegment.copy(from.getLongs(0, n), 0, data, ValueLayout.JAVA_LONG, 0L, n)
+                if (type instanceof DecimalType) MemorySegment.copy(XolveBatchIterator.unscaledValues(from, n, (DecimalType) type), 0, data, ValueLayout.JAVA_LONG, 0L, n)
+                else if (to instanceof BigIntVector) MemorySegment.copy(from.getLongs(0, n), 0, data, ValueLayout.JAVA_LONG, 0L, n)
                 else if (to instanceof Float4Vector) MemorySegment.copy(from.getFloats(0, n), 0, data, ValueLayout.JAVA_FLOAT, 0L, n)
                 else if (to instanceof Float8Vector) MemorySegment.copy(from.getDoubles(0, n), 0, data, ValueLayout.JAVA_DOUBLE, 0L, n)
                 else MemorySegment.copy(from.getInts(0, n), 0, data, ValueLayout.JAVA_INT, 0L, n)
@@ -297,13 +301,14 @@ class SparkJoin {
             int n = b.rowCount, k = 0
             int[] sel = new int[n]
             for (int r = 0; r < n; r++) if (b.isSelected(r)) sel[k++] = r
-            ColumnVector[] cols = spec.outputs.collect { String name ->
-                def src = b.vector(name)
+            ColumnVector[] cols = new ColumnVector[spec.outputs.size()]
+            for (int c = 0; c < cols.length; c++) {
+                def src = b.vector(spec.outputs[c])
                 def dst = Compaction.target(src, false, Math.max(8, k))
                 Compaction.compact(src, sel, k, dst)
                 outVectors << dst
-                (ColumnVector) new ArrowColumnVector(dst)
-            } as ColumnVector[]
+                cols[c] = spec.outputTypes[c] instanceof DecimalType ? new XolveBatchIterator.Unscaled(dst) : new ArrowColumnVector(dst)
+            }
             new ColumnarBatch(cols, k)
         }
 
@@ -317,6 +322,7 @@ class SparkJoin {
 
     /** a broadcast row's value as the table holds it */
     static Object value(Object v) {
+        if (v instanceof Decimal) return ((Decimal) v).precision() <= Decimal.MAX_LONG_DIGITS() ? (Object) ((Decimal) v).toUnscaledLong() : v
         v instanceof org.apache.spark.unsafe.types.UTF8String ? v.toString() : v
     }
 }

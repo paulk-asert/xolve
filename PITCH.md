@@ -137,7 +137,7 @@ Xolve is the engine they call for the work in the middle.
   Flink and Spark runners.
 - **Flink:** a planner rule hands supported steps of a query to Xolve.
 - **Spark:** an optimizer rule that takes over broadcast hash joins, the sifting for an ORDER BY ... LIMIT, the nearest-by join of embeddings and Spark's partial aggregate
-  (to Spark's bits, up to 2.1× faster on a GROUP BY), and a backend for Gluten. Behind Apache
+  (to Spark's bits, up to 2.1× faster on a GROUP BY, and 4× on TPC-H's q1 with its DECIMAL sums), and a backend for Gluten. Behind Apache
   Kyuubi, and with Apache Celeborn as Spark's shuffle, it needs only configuration; and Xolve's own
   SQL is a Kyuubi engine too, beside engines such as Apache Doris.
 - **Wayang:** a Xolve platform that Wayang's cost-based optimizer can pick, including for
