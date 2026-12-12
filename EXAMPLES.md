@@ -720,6 +720,10 @@ def whiskies = new XolveIgnite(ignite, 'whiskies', 'Whisky')
 new IgniteKMeans(whiskies, features, 5).fit(startingCentres).centres       // jitNN on each node
 ```
 
+Optional, and only when you call it: add `xolve-ignite`, and use `XolveIgnite` on a cache. Xolve never
+picks Ignite by itself, Ignite's own SQL doesn't go through Xolve, and `XolveSql` can't name a cache yet.
+Every node that holds the cache needs the same jars, and the JVM flags in `xolve-ignite/build.gradle`.
+
 A spike. Ignite 2 sends the work to the nodes that hold the rows; Xolve runs a GROUP BY over each
 node's partitions, and only the groups come back to be merged. k-means works the same way, with jitNN
 doing each iteration's sums on the CPU or the GPU, in the place of the machine learning library Ignite

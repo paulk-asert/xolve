@@ -4006,6 +4006,10 @@ sales.aggregate('price > 20', ['region'], [['COUNT_STAR', null, 'n'], ['SUM', 'p
 new IgniteKMeans(new XolveIgnite(ignite, 'whiskies', 'Whisky'), features, 5).fit(startingCentres)   // xolve-jitnn
 ```
 
+**Using it.** It's a separate module, and nothing happens unless code calls it: Xolve doesn't choose to run on
+Ignite, and Ignite doesn't choose Xolve. The job runs on Ignite's nodes, so each needs the same jars and the
+JVM flags in `xolve-ignite/build.gradle`. GROUP BYs run on Xolve's CPU backend; k-means takes the CPU or the GPU.
+
 **How.** Ignite broadcasts a job to the nodes that hold the cache. On each, `IgniteScan` reads the node's
 primary partitions into Xolve batches, a share of them on each thread; a Xolve query runs over them; and the
 partial aggregates come back to be merged (COUNT, SUM, MIN, MAX and AVG). Only groups cross the network.

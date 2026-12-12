@@ -336,9 +336,10 @@ roadmap item 11 has what Xolve would need.
   avoids needing the class. Several nodes in one JVM share its statics, so anything a job keeps must be
   keyed by node.
 * *Merging partial aggregates in Groovy:* `x ?: y` takes a sum of 0 for a missing one. Compare with null.
-* *A static field read in a closure is slow in hot loops*, even under `@CompileStatic` (Groovy 6.0.1): a stack sample
-  showed `Closure.getProperty` on each read. §5zza's reference k-means took over an hour that way; with a
-  local and a plain loop the whole demo takes 4 minutes.
+* *A static property read in a closure in a static method is slow*, even under `@CompileStatic`: from Groovy 5 it
+  compiles to `Closure.getProperty` (in 4, and still in an instance method, to a direct call), about ten times
+  slower in a loop. `ClassName.D`, a private field or a local avoids it. §5zza's reference k-means took over an
+  hour that way; with a local and a plain loop the whole demo takes 4 minutes.
 * *Gradle says the directory "does not contain a Gradle build"* when `settings.gradle` is there: seen once, on a
   very busy machine, from a daemon with a stale view of the files. `--no-daemon --no-watch-fs` got past it.
 
