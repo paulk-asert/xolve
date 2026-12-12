@@ -968,6 +968,34 @@ Xolve alone. The module is only part of the build when Groovy 7's `groovy-ginq-s
 
 [§5zk](DESIGN.md#5zk-built-ginq-over-xolve-results-and-ginqs-sql-backend-over-xolve)
 
+### The Groovy shell, with charts inline
+
+Groovy 6's `groovysh` can add Xolve's jars to a running session, and its `/img` command draws a chart
+in the terminal. Here the fraud model scores 4M transactions, XChart comes from Maven Central with
+`/grab`, and the frauds the model expects are drawn against the labels:
+
+![A groovysh session: Xolve's jars added, the fraud model and the labels summed by region, and an XChart bar chart drawn in the terminal. Expected and actual frauds agree in every region but the islands](docs/img/groovysh-xchart.png)
+
+Seven regions agree to within 2%. The islands don't: 11,618 frauds expected, 16,811 labelled. That is
+the blind spot planted in the data, because the model isn't given the region.
+
+To run it, from the top of the repo with Groovy 6.0.1 on Java 25:
+
+```bash
+./gradlew :xolve-sql:notebookLib       # Xolve and its jars, in build/notebook-lib
+JAVA_OPTS='--add-opens=java.base/java.nio=ALL-UNNAMED --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow' groovysh
+```
+
+The GPU notebook below writes the transactions if they aren't there. So does this, after the `tx = ...` line:
+
+```groovy
+TransactionData.write(java.nio.file.Path.of(tx), 1_000_000, 4)
+```
+
+`/img` needs a terminal that can show pictures (this is WezTerm); in others, `/img --gui $img` opens
+a window.
+[§5t](DESIGN.md#5t-built-xolve-in-jupyter-notebooks-groovy-jupyter)
+
 ### Jupyter notebooks, in Groovy
 
 [`notebooks/xolve-tour.ipynb`](notebooks/xolve-tour.ipynb) runs Xolve in Jupyter on the

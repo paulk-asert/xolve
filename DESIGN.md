@@ -1501,6 +1501,11 @@ figure (369 ms) uses the default batches. The fixed cost per batch is on both si
 scheduling the cores and combining partial sums on the CPU), and 64K rows is a poor default for a
 query this heavy on either.
 
+**The Groovy shell.** The same jars work in Groovy 6's `groovysh`: `/classloader --add=build/notebook-lib`
+adds them to the session, and `/img` draws a chart in the terminal.
+[EXAMPLES.md](EXAMPLES.md#the-groovy-shell-with-charts-inline) has a session that scores 4M transactions
+on the CPU and charts the result with XChart.
+
 **Charts.** The notebooks draw their charts as SVG. groovy-jupyter 0.2 also attaches a 2x PNG copy
 of each (`SvgFallbackRenderer`), which front ends that don't render SVG, such as IntelliJ's notebook
 viewer, and untrusted notebooks in JupyterLab show instead; the notebooks were run on it.

@@ -125,7 +125,7 @@ answers exactly or refuses with the reason, Doris indexes and serves, and a loca
   fraud scores to user- and agent-facing queries in milliseconds ([§5zf](DESIGN.md#5zf-built-apache-pinot-as-the-serving-layer-xolve-pinot));
   Spark behind Apache Kyuubi, with Xolve's extension from configuration alone, and Xolve as a Kyuubi
   JDBC engine beside Apache Doris ([§5zh](DESIGN.md#5zh-built-apache-kyuubi-in-front-of-spark-with-xolve)), and Apache Celeborn as Spark's shuffle under it
-  ([§5zj](DESIGN.md#5zj-built-apache-celeborn-as-sparks-shuffle-under-xolve)); Jupyter, Airflow and DolphinScheduler.
+  ([§5zj](DESIGN.md#5zj-built-apache-celeborn-as-sparks-shuffle-under-xolve)); Jupyter, the Groovy shell, Airflow and DolphinScheduler.
 
 A query, written both ways (filter, computed column and GROUP BY, fused into one kernel):
 
