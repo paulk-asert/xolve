@@ -311,6 +311,9 @@ roadmap item 11 has what Xolve would need.
 * *§5zz: a cost floor needs to know what the other engine is bad at.* `minCost` compares an expression with
   Spark's generated code in general, and DECIMAL sums are where that code is slow: Spark keeps them as objects
   past 18 digits. A grid of sums, rows kept and groups showed no case worth an extra condition.
+* *§5zz: count rows, not refusals.* Aggregates above Spark's joins were the most common thing Xolve refused in
+  TPC-H, and looked like the next thing to build. Spark's own row counts showed they hold almost no time.
+  A profile that mixes runs with and without Xolve misleads as well: record one mode at a time.
 * *§5zv: staging isn't the cost of a vector query under Spark, reading is*: about 85 ms of task time
   against 13 ms staging and 20 ms in the kernel. A bulk copy and Xolve's own scan were both measured
   before building anything, and neither would have helped.

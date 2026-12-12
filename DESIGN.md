@@ -3965,9 +3965,16 @@ join does (§5zx): they are partial results, which the final aggregate merges.
 Dropping the overflow test, the carry between the two halves of a sum, the 38-digit limit or the mark for an
 empty sum each makes a test fail. `sparkDecimalGpu` checks four queries on this Mac's GPU, which has no fp64.
 
-**Not yet:** the partial aggregate over rows as well as over Xolve's columns, which would reach the sums above
-Spark's joins (18 of the 22 queries have one it can't take); division and `ROUND`; DECIMAL in Xolve's own
-queries and scan.
+**Measured, and not worth building: sums above Spark's joins.** 18 of the 22 queries still have a partial
+aggregate Xolve refuses, most of them because a Spark join feeds it rows. Few rows get that far: 319,000 at
+most (q9), under 160,000 in every other query but q18 and q13, which at about 100 ns of CPU per row and sum
+is some 8 ms on four cores. Counting refusals overstated it; counting rows didn't.
+
+**Not yet:**
+* a DECIMAL sum straight over a table, with no filter or expression. Xolve refuses it as having nothing to
+  compute. It is q18's large aggregate (6M rows into 1.5M groups), which took 471 ms on Spark and 336 ms on
+  Xolve once given a filter that keeps every row;
+* division and `ROUND`; DECIMAL in Xolve's own queries and scan.
 
 ## 6. Orchestration (the Hamilton / Airflow question)
 
@@ -4022,8 +4029,8 @@ builds on.
 4. **A Vector API CPU backend** for the generated kernels (jitNN's CPU backend is the model).
 5. **Types:** string predicates and DATE columns are built (§5zm), and under the Spark rule BIGINT, DATE,
    NULL tests of any type and Spark's string dictionaries (§5zy, with what TPC-H still asks for). Next:
-   * DECIMAL is built under the Spark rule (§5zz). Next for it: the partial aggregate over rows, to reach sums
-     above Spark's joins; and DECIMAL in Xolve's own queries;
+   * DECIMAL is built under the Spark rule (§5zz). Next for it: sums straight over a table, with nothing
+     else to compute; and DECIMAL in Xolve's own queries;
    * string-filtered GROUP BYs fused with the aggregate (§5d), with the codes' answers on the device;
    * functions of strings (`UPPER`, `SUBSTRING`, `LENGTH`) and string-to-string comparisons;
    * date arithmetic and `EXTRACT`, then TIMESTAMP with int64 on the device, which Superset's time
