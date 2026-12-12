@@ -8,6 +8,10 @@ Parquet + Groovy + TornadoVM + jitLLM.
 
 Use your existing platforms, existing analytics tools, existing storage, and existing APIs if you want. Or optionally use a Groovy API for Python-level simplicity but with improved compile-time type checking for your queries.
 
+Support for: Apache Airflow, Arrow (including Flight SQL), Beam, Calcite, Celeborn, DataFusion, DataSketches, DolphinScheduler,
+Doris, Flink, Fluss, Gluten, Groovy, Hamilton, Hop, Iceberg, Kafka, Kyuubi, OpenDAL, ORC, Paimon, Parquet, Pinot, Sedona, Spark,
+Superset and Wayang; and LangChain4j, Spring AI, the Model Context Protocol (MCP), jitLLM, jitNN and TornadoVM.
+
 ## How is it done?
 
 * **GPU Acceleration**: Automatic GPU Offloading, Cost-Based Placement
