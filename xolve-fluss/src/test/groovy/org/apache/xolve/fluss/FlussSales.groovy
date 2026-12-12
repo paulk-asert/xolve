@@ -31,8 +31,23 @@ class FlussSales {
                 .column('placed', DataTypes.BIGINT())
                 .build()
         admin.createTable(path, TableDescriptor.builder().schema(schema).distributedBy(buckets).properties(properties).build(), false).get()
+        awaitLeaders(c, path, buckets)
         append(c, path, 0, rows)
         path
+    }
+
+    /** createTable returns while the buckets' leaders are still being elected; waits until each bucket answers */
+    static void awaitLeaders(Connection c, TablePath path, int buckets) {
+        long deadline = System.nanoTime() + 60_000_000_000L
+        while (true) {
+            try {
+                c.admin.listOffsets(path, (0..<buckets).toList(), new OffsetSpec.LatestSpec()).all().get()
+                return
+            } catch (Exception e) {
+                if (System.nanoTime() > deadline) throw e
+                Thread.sleep(200)
+            }
+        }
     }
 
     /** rows [from, from + n), the same values for the same ids */
