@@ -108,7 +108,7 @@ svg.append(band(y, 46, 'SEMANTIC LAYER', [('APACHE OSSIE (incubating): one defin
 y += 58
 svg.append(band(y, 46, 'ORCHESTRATION', [('APACHE AIRFLOW (Java SDK): schedules whole jobs', False),
                                          ('APACHE DOLPHINSCHEDULER: Shell tasks', False),
-                                         ('APACHE HOP: a Xolve query transform (spike)', False)],
+                                         ('APACHE HOP: a Xolve query transform', False)],
                 '#e0f2fe', '#0284c7', '#075985'))
 y += 46 + 62
 
