@@ -164,7 +164,7 @@ svg.append(band(y, 46, 'MODELS IN THE QUERY', [('NEURAL NET in the fused kernel:
                 '#fdf4ff', '#a21caf', '#701a75'))
 y += 58
 svg.append(band(y, 46, 'STORAGE', [('APACHE PARQUET', False), ('APACHE ORC', False), ('APACHE ICEBERG · KAFKA', False), ('APACHE PAIMON tables', False),
-                                   ('APACHE FLUSS log tables', False), ('APACHE OPENDAL: S3 · GCS · Azure', False)],
+                                   ('APACHE FLUSS log tables', False), ('APACHE IGNITE (spike)', False), ('APACHE OPENDAL: S3 · GCS · Azure', False)],
                 '#fafaf9', '#78716c', '#44403c'))
 y += 46 + 44
 

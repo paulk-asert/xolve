@@ -710,6 +710,22 @@ row scanner; with Fluss's default writer against an in-process cluster (about 9 
 the loop was faster. Primary-key tables are refused with the reason.
 [§5zi](DESIGN.md#5zi-built-apache-fluss-log-tables-xolve-fluss)
 
+### Apache Ignite
+
+```groovy
+def sales = new XolveIgnite(ignite, 'sales', 'Sale')          // a cache of binary objects
+sales.aggregate('price > 20', ['region'], [['COUNT_STAR', null, 'n'], ['SUM', 'price', 'total']])
+
+def whiskies = new XolveIgnite(ignite, 'whiskies', 'Whisky')
+new IgniteKMeans(whiskies, features, 5).fit(startingCentres).centres       // jitNN on each node
+```
+
+A spike. Ignite 2 sends the work to the nodes that hold the rows; Xolve runs a GROUP BY over each
+node's partitions, and only the groups come back to be merged. k-means works the same way, with jitNN
+doing each iteration's sums on the CPU or the GPU, in the place of the machine learning library Ignite
+moved out of its core. `./gradlew :xolve-ignite:igniteDemo` and `:xolve-jitnn:igniteWhiskyDemo` start
+three nodes on this machine: a GROUP BY over 3M rows took **157 ms** against 314 ms for Ignite's SQL. [§5zza](DESIGN.md#5zza-built-a-spike-apache-ignite-2-with-xolve-and-jitnn-on-its-nodes-xolve-ignite)
+
 ### Apache ORC
 
 ```groovy

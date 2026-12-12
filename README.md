@@ -15,7 +15,7 @@ it, and [PITCH.md](PITCH.md) says why other Apache projects might care.
 **Status:** Xolve is an experimental prototype, exploring a Velox-style shared execution layer for the JVM. It is not production hardened.
 
 **Currently supported**: Apache Airflow, Arrow (including Flight SQL), Beam, Calcite, Celeborn, DataFusion, DataSketches, DolphinScheduler,
-Doris, Flink, Fluss, Gluten, Groovy, Hamilton, Hop, Iceberg, Kafka, Kyuubi, OpenDAL, ORC, Paimon, Parquet, Pinot, Sedona, Spark,
+Doris, Flink, Fluss, Gluten, Groovy, Hamilton, Hop, Iceberg, Ignite, Kafka, Kyuubi, OpenDAL, ORC, Paimon, Parquet, Pinot, Sedona, Spark,
 Superset and Wayang; and LangChain4j, Spring AI, the Model Context Protocol (MCP), jitLLM, jitNN and TornadoVM.
 
 <picture>
@@ -105,7 +105,8 @@ answers exactly or refuses with the reason, Doris indexes and serves, and a loca
 - **Spatial, with JTS's answers:** OGC predicates under Wayang and Sedona, and row groups skipped by
   bounding box, 3 of 16 read in the test ([§5y](DESIGN.md#5y-built-spatial-predicates-the-subset-wayang-and-sedona-share)).
 - **Your data, where it lives:** Parquet, ORC, Iceberg, Paimon, Fluss log tables (read as Fluss's own Arrow
-  batches, [§5zi](DESIGN.md#5zi-built-apache-fluss-log-tables-xolve-fluss)) and object stores through OpenDAL. Row-group
+  batches, [§5zi](DESIGN.md#5zi-built-apache-fluss-log-tables-xolve-fluss)), Ignite caches (queried on the nodes that hold
+  them, a spike, [§5zza](DESIGN.md#5zza-built-a-spike-apache-ignite-2-with-xolve-and-jitnn-on-its-nodes-xolve-ignite)) and object stores through OpenDAL. Row-group
   pruning read 1 of 12 groups, 9 ms against 24 ms ([§5w](DESIGN.md#5w-built-parquet-row-group-pruning)), and four parallel writers
   wrote 4M rows in 313 ms ([§5v](DESIGN.md#5v-built-writing-query-results-parquet-and-orc)). An opt-in table cache keeps decoded
   column chunks for repeated queries (agents, dashboards): 1.4–1.9× faster warm ([§5zq](DESIGN.md#5zq-built-a-table-cache-for-repeated-queries)).
@@ -187,6 +188,7 @@ are in its header comment).
 | `xolve-paimon/` | Apache Paimon 2.1 tables: Paimon plans and prunes the splits, Xolve scans those that need no merge; SQL over Paimon tables, see DESIGN.md §5zc |
 | `xolve-kyuubi/` | Xolve as an Apache Kyuubi JDBC engine (a dialect over its Arrow Flight SQL service), demonstrated beside Apache Doris behind one Kyuubi server, see DESIGN.md §5zh |
 | `xolve-fluss/` | Apache Fluss 1.0 log tables, read as Fluss's own Arrow batches (a bounded snapshot), tested on Fluss's in-process cluster, see DESIGN.md §5zi |
+| `xolve-ignite/` | Apache Ignite 2 caches (a spike): GROUP BYs run by Xolve on the nodes that hold the partitions, and merged; with `xolve-jitnn`, k-means the same way, see DESIGN.md §5zza |
 | `xolve-pinot/` | Apache Pinot as the serving layer: Xolve scores and aggregates, writing hourly rows with KLL and CPC sketches Pinot merges at query time, see DESIGN.md §5zf |
 | `xolve-gluten/` | Xolve as an Apache Gluten 1.8 backend (Spark 4.2): a plain Gluten `Backend`, no Substrait or JNI; Gluten's release downloaded and verified by the build, see DESIGN.md §5k |
 | `xolve-flight/` | Xolve as an Arrow Flight service (SQL in, Arrow out); a Python client, an Apache Hamilton dataflow and a pyarrow check in `python/`, see DESIGN.md §5j |
@@ -301,13 +303,14 @@ Apache DataFusion Java as a peer engine:
 ./gradlew startupLib                   # jars for a JDK 25 AOT cache; with -Dxolve.kernelCache=dir, a one-query process ~63% faster (DESIGN.md §5zd)
 ```
 
-Storage: Apache Iceberg, Apache Paimon, Apache Fluss, object stores through Apache OpenDAL (Apache ORC: `./gradlew :xolve-orc:test`):
+Storage: Apache Iceberg, Apache Paimon, Apache Fluss, Apache Ignite, object stores through Apache OpenDAL (Apache ORC: `./gradlew :xolve-orc:test`):
 
 ```
 ./gradlew :xolve-opendal:test -Dxolve.s3.endpoint=http://127.0.0.1:9000   # Xolve over S3 (a local S3 server in Docker, see DESIGN.md §5p)
 ./gradlew :xolve-iceberg:icebergDemo -Pargs="rows=2000000"   # SQL over an Iceberg table, pruned, against Iceberg's own reader
 ./gradlew :xolve-paimon:paimonDemo -Pargs="rows=2000000"     # the same over a Paimon table, against Paimon's own reader
 ./gradlew :xolve-fluss:flussDemo                              # a Fluss log table (in-process cluster): Xolve over its Arrow batches, against its row scanner
+./gradlew :xolve-ignite:igniteDemo -Pargs="rows=3000000 nodes=3"   # a GROUP BY over an Ignite cache: Ignite's two SQL engines, and Xolve on each node
 ./gradlew :xolve-kafka:kafkaIcebergDemo                       # Avro records through Kafka and Iceberg's Kafka Connect sink (Docker), Xolve over the table
 ./gradlew :xolve-mcp:installDist                              # Xolve as an MCP server: then claude mcp add xolve -- <path>/xolve-mcp/build/install/xolve-mcp/bin/xolve-mcp sales=<path>/build/sales
 ./gradlew :xolve-mcp:mcpDemo                                  # what an agent sees: tables, a query, a refusal with its reason
@@ -336,6 +339,7 @@ jitNN models inside a query (once jitNN is in `~/.m2`, see DESIGN.md §5c):
 
 ```
 ./gradlew :xolve-jitnn:whiskyDemo -Pargs="rows=4000000 runs=3"   # k-means on GPU and CPU backends
+./gradlew :xolve-jitnn:igniteWhiskyDemo -Pargs="rows=3000000 nodes=3"   # the same over an Ignite cache, a step on each node (§5zza)
 ```
 
 With an unpacked SDK (`-PtornadoHome=...` or `TORNADOVM_HOME`) there are also `runGpuSdk` and

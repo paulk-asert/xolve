@@ -13,7 +13,7 @@ shapes are built: Spark (§5e, §5f; through Gluten, §5k; behind Kyuubi, §5zh;
 Arrow Flight with Apache Hamilton (§5j), SQL through Calcite (§5h; behind Kyuubi's JDBC engine, §5zh), the
 Groovy DSL (§2), Airflow (§6), Parquet, and, under every Xolve brick, Arrow columns shared with
 TornadoVM, generated kernels for the GPU or the CPU (§3), the C Data export through FFM (§5l),
-Iceberg tables (§5m), Paimon tables (§5zc), Fluss log tables (§5zi), Apache Pinot serving Xolve's results (§5zf), DataSketches
+Iceberg tables (§5m), Paimon tables (§5zc), Fluss log tables (§5zi), Ignite caches (§5zza), Apache Pinot serving Xolve's results (§5zf), DataSketches
 sketches (§5ze), DataFusion Java as a peer engine (§5n), object stores through OpenDAL (§5p), ORC files (§5q), DolphinScheduler workflows (§5r), Apache Superset dashboards over Arrow Flight SQL (§5s), Jupyter notebooks in Groovy (§5t), and models in the query: a trained
 neural network compiled into the fused kernel, the same model under every engine (§5o), and jitNN
 models (§5c), vector search with a jitLLM judge (§5z, §5za). Dashed shapes are the roadmap (§7):
@@ -3991,6 +3991,81 @@ is some 8 ms on four cores. Counting refusals overstated it; counting rows didn'
 **Not yet:**
 * division and `ROUND`; DECIMAL in Xolve's own queries and scan.
 
+## 5zza. Built (a spike): Apache Ignite 2, with Xolve and jitNN on its nodes (xolve-ignite)
+
+Apache Ignite 2 keeps a cache's rows in the memory of a cluster's nodes, split into partitions, and sends
+code to the node that holds the data. It once had a machine learning library that worked that way; 2.16 moved
+it out of the core, into an extension released once (January 2024). The spike asks two things: whether Ignite
+is a place Xolve can read from, and whether jitNN can take the machine learning's place. Yes to both: Ignite
+is **storage that also runs the work**, not an engine whose operators Xolve replaces.
+
+```groovy
+def sales = new XolveIgnite(ignite, 'sales', 'Sale')                 // a cache of binary objects
+sales.aggregate('price > 20', ['region'], [['COUNT_STAR', null, 'n'], ['SUM', 'price', 'total'], ['AVG', 'qty', 'avg']])
+
+new IgniteKMeans(new XolveIgnite(ignite, 'whiskies', 'Whisky'), features, 5).fit(startingCentres)   // xolve-jitnn
+```
+
+**How.** Ignite broadcasts a job to the nodes that hold the cache. On each, `IgniteScan` reads the node's
+primary partitions into Xolve batches, a share of them on each thread; a Xolve query runs over them; and the
+partial aggregates come back to be merged (COUNT, SUM, MIN, MAX and AVG). Only groups cross the network.
+Every node says which partitions it read, and the query fails unless each was read exactly once, as happens
+if a node joins or leaves meanwhile. That check also caught a mistake in the spike itself.
+
+Ignite stores rows (binary objects), so this is where rows become columns. `IgniteScan` does it two ways:
+through Ignite's public `BinaryField`, which boxes every number, or from the objects' bytes, whose layout is
+internal to Ignite.
+
+**k-means.** `IgniteKMeans` is Lloyd's algorithm, as jitNN's `KMeans` has it. Each node turns its rows into
+one jitNN tensor, once. Then each iteration sends the centres out and brings back each cluster's count and
+sums, added in double. The rows stay where they are.
+
+**Checked.** `XolveIgniteTest` (4 tests, three nodes in one JVM, a backup copy of every partition): 20,000
+rows with NULLs and strings come back value for value both ways, backups not counted twice; GROUP BYs by
+number, by string and over everything agree with the rows; a sum of 0 merged with NULLs stays 0; other types and
+functions are refused, with the reason. `IgniteKMeansTest` (needs jitNN, so not in CI) compares the centres with a
+double-precision k-means: the three nodes' are within 1e-5 of it. jitNN's own, over all the rows in one
+tensor, are up to 0.003 away, as its float sums tip a few rows that lie between two centres.
+
+**Results.** M4 Pro, three nodes, each its own JVM on this one laptop, so they share its cores and its GPU: these
+compare the engines, and say nothing about scaling. `./gradlew :xolve-ignite:igniteDemo`: 3M rows, a GROUP BY
+by region, 4 threads a node for H2 and for Xolve, median of 6 runs after the first, the same answers from all:
+
+| | `price > 20` | a filter with a polynomial and a square root |
+|---|---|---|
+| Ignite SQL, H2 engine (the default in 2.18) | 314 ms | 663 ms |
+| Ignite SQL, Calcite engine (the default from 2.19) | 340 ms | 379 ms |
+| Xolve, fields through Ignite's API | 159 ms | 181 ms |
+| Xolve, fields from the objects' bytes | **157 ms** | **159 ms** |
+| Xolve, from the bytes, 1 thread a node | 369 ms | 382 ms |
+
+Turning rows into columns is not what costs. Ignite's own scan, with no object read, takes 92 ms; with three
+columns decoded, 101 ms from the bytes and 107 ms through the API; with all six, 107 and 150 ms. So the
+public API is nearly as good when a query uses few columns, and Ignite's scan is the floor for both.
+
+`./gradlew :xolve-jitnn:igniteWhiskyDemo`: 3M whisky profiles of 12 flavours, 5 clusters, 100 iterations:
+
+| | rows to tensors | an iteration |
+|---|---|---|
+| jitNN on 3 nodes, CPU | 213 ms | 169 ms |
+| jitNN on 3 nodes, GPU | 273 ms | 64 ms |
+| jitNN in one JVM, rows already in memory, CPU | | 211 ms |
+| jitNN in one JVM, rows already in memory, GPU | | **23 ms** |
+| Ignite ML 1.0 on 3 nodes (10 iterations) | in its iterations | 862 ms |
+
+On one machine with one GPU, one JVM is the right choice if the rows fit: three nodes sharing the GPU took
+2.7 times as long. Spreading the work is for rows that don't fit on one machine, or already live in Ignite.
+Ignite ML's time includes its own loading, and it can't be given starting centres, so only the time per
+iteration compares, roughly. All four jitNN runs ended within 0.001 of the double-precision centres.
+
+**Not done.**
+* Types beyond INT, FLOAT, DOUBLE and String: other fields are left out, and named.
+* Transactions: a partition is scanned as it stands, as Ignite's own scan queries do.
+* SQL: Xolve isn't behind Ignite's SQL. Its Calcite engine (the default from 2.19) lets a plugin change its
+  planner, but only through internal classes.
+* A real cluster. Every run here had all its nodes on one laptop.
+* Ignite 3, a different codebase with a different API.
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -4255,3 +4330,8 @@ builds on.
     Fluss's Arrow log. In Kafka every record is decoded row by row, on one thread per partition,
     before a kernel sees it; in Fluss no record is decoded at all. Avro container files as a storage
     format fit the same way, as a reader like ORC's (§5q), but without column pruning or statistics.
+39. **Apache Ignite** (§5zza runs Xolve and jitNN on Ignite 2's nodes, a spike): a real cluster, where the
+    nodes don't share cores, is the first thing to measure. Then the remaining types, keys as columns, and
+    caches as Xolve SQL tables. For machine learning, jitNN has a `Collective` (`ai.beestream.jitnn.dist`,
+    sums across devices in one process, or NVIDIA GPUs across processes): one over Ignite's messaging
+    could let its own training loops run where the rows are, beyond k-means.

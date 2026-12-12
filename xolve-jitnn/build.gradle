@@ -20,11 +20,16 @@ configurations {
 
 dependencies {
     implementation rootProject
+    implementation project(':xolve-ignite')                       // IgniteKMeans: k-means over a cache, a step on each node
     implementation "org.apache.groovy:groovy:$groovyVersion"
     implementation "org.apache.arrow:arrow-vector:$arrowVersion"
     implementation "ai.beestream:jitnn-core:$jitnnVersion"
     implementation "ai.beestream:jitnn-nn:$jitnnVersion"
     implementation "io.github.beehive-lab:tornado-api:$tornado22"
+    testImplementation 'org.apache.ignite:ignite-ml-ext:1.0.0'      // Ignite's former ML library, to compare with
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+
     tornadoRuntime "io.github.beehive-lab:tornado-runtime:$tornado22"
     tornadoRuntime "io.github.beehive-lab:tornado-drivers-${rootProject.ext.tornadoDriver}:$tornado22"
 }
@@ -42,5 +47,26 @@ tasks.register('whiskyDemo', JavaExec) {
     classpath = sourceSets.main.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
     jvmArgs(jvmFlags + extra)
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}
+
+evaluationDependsOn(':xolve-ignite')
+def igniteFlags = project(':xolve-ignite').ext.igniteJvmFlags + ['--add-modules', 'jdk.incubator.vector', '--sun-misc-unsafe-memory-access=allow']
+
+tasks.named('test') {
+    useJUnitPlatform()
+    maxHeapSize = '2g'
+    jvmArgs igniteFlags
+}
+
+// the whisky profiles in an Ignite cache on three nodes (each its own JVM): k-means with jitNN's step on each
+// node, against jitNN on one node and Ignite's former ML library
+tasks.register('igniteWhiskyDemo', JavaExec) {
+    group = 'application'
+    description = 'Distributed k-means over an Ignite cache, with jitNN on each node'
+    mainClass = 'org.apache.xolve.jitnn.IgniteWhiskyDemo'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+    jvmArgs(igniteFlags + ['-Xmx6g'] + extra)
     args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
 }

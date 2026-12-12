@@ -331,6 +331,16 @@ roadmap item 11 has what Xolve would need.
   core leaves it out, so its users add `tornado-api` for their Java, while `xolve-sql` and most other modules
   bring the `jdk21` one, which Java 25 won't load. And Grape looks in its own cache before `~/.m2`, so a
   snapshot published again isn't seen until `~/.groovy/grapes/io.github.paulk-asert/xolve*` is deleted.
+* *[§5zza](DESIGN.md#5zza-built-a-spike-apache-ignite-2-with-xolve-and-jitnn-on-its-nodes-xolve-ignite), Ignite.* Its former ML library hangs, rather than fails, when a node can't load a
+  cached object's class: its retry loop swallows the exception. `withKeepBinary(true)` on the dataset builder
+  avoids needing the class. Several nodes in one JVM share its statics, so anything a job keeps must be
+  keyed by node.
+* *Merging partial aggregates in Groovy:* `x ?: y` takes a sum of 0 for a missing one. Compare with null.
+* *A static field read in a closure is slow in hot loops*, even under `@CompileStatic` (Groovy 6.0.1): a stack sample
+  showed `Closure.getProperty` on each read. §5zza's reference k-means took over an hour that way; with a
+  local and a plain loop the whole demo takes 4 minutes.
+* *Gradle says the directory "does not contain a Gradle build"* when `settings.gradle` is there: seen once, on a
+  very busy machine, from a daemon with a stale view of the files. `--no-daemon --no-watch-fs` got past it.
 
 ## Upstream asks
 

@@ -153,6 +153,8 @@ Xolve is the engine they call for the work in the middle.
   or through their read-optimized view.
 - **Fluss:** log tables read as Fluss's own Arrow batches, with no row decoded between Fluss and
   Xolve's kernels.
+- **Ignite (a spike):** GROUP BYs run by Xolve on the nodes that hold a cache's partitions, and k-means
+  by jitNN the same way, where Ignite's own machine learning library used to be.
 - **Pinot:** Xolve does the heavy work behind Pinot's user- and agent-facing analytics: it scores
   transactions with a fraud model and writes hourly rows with DataSketches sketches, which Pinot
   merges at query time in milliseconds, with answers that match Xolve's own.
