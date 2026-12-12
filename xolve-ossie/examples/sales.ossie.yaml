@@ -1,0 +1,61 @@
+# An Apache Ossie (incubating) semantic model over the demos' sales files (build/sales, written by ./gradlew run)
+version: 0.3.0.dev0
+name: sales_model
+description: Sales by region and product category
+ai_context:
+  instructions: Revenue is always net_revenue unless the question says before discounts or gross.
+datasets:
+  - name: sales
+    source: sales
+    primary_key: [id]
+    fields:
+      - name: id
+        datatype: Integer
+        expression: {sql: id}
+        extended_metadata: {hidden: true}
+      - name: region
+        description: Sales region, numbered 0 to 7
+        datatype: Integer
+        expression: {sql: region}
+        ai_context: {synonyms: [territory, area]}
+      - name: category
+        description: "Product category: books, garden, kitchen, music and so on"
+        datatype: String
+        expression: {sql: category}
+        ai_context: {synonyms: [department, product line]}
+      - name: price
+        description: Price of one item
+        datatype: Float
+        expression: {sql: price}
+      - name: qty
+        description: Items in the sale; unknown for some
+        datatype: Float
+        expression: {sql: qty}
+      - name: review
+        description: The customer's review, if they left one
+        datatype: String
+        expression: {sql: review}
+    metrics:
+      - name: gross_revenue
+        description: Price times quantity, with tax not taken off
+        datatype: Float
+        expression: {sql: SUM(price * qty)}
+      - name: net_revenue
+        description: Revenue as finance reports it, price times quantity less the tax share, where the quantity is known
+        datatype: Float
+        expression: {sql: SUM(price * qty * (1 - source.tax))}
+        ai_context: {synonyms: [revenue, sales, turnover]}
+        extended_metadata: {desired_direction: higher_is_better}
+      - name: sale_count
+        description: Number of sales
+        datatype: Integer
+        expression: {sql: COUNT(*)}
+        ai_context: {synonyms: [orders, transactions]}
+      - name: average_basket
+        description: Net revenue for each sale with a known quantity
+        datatype: Float
+        expression: {sql: SUM(price * qty * (1 - source.tax)) / COUNT(qty)}
+      - name: median_price
+        description: Middle price
+        datatype: Float
+        expression: {sql: MEDIAN(price)}

@@ -36,10 +36,14 @@ import java.util.function.Function
 @CompileStatic
 class XolveOssie {
     final OssieModel model
-    final XolveSql sql = new XolveSql()
+    /** where the models' sources are tables; it can be shared, with other models or with SQL */
+    final XolveSql sql
     Backend backend = Query.backend('auto')
 
-    XolveOssie(OssieModel model) { this.model = model }
+    XolveOssie(OssieModel model, XolveSql sql = new XolveSql()) {
+        this.model = model
+        this.sql = sql
+    }
 
     /** the table that a dataset's {@code source} names */
     XolveOssie table(String source, Path path) { table(source, new ParquetTable(path)) }
@@ -125,6 +129,70 @@ class XolveOssie {
     /** values to compare as SQL does, NULLs equal and 0.0 the same as -0.0 */
     private static List<Object> normal(List<Object> values) {
         values.collect { Object v -> v instanceof Double ? (Object) ((double) v + 0d) : v instanceof Float ? (Object) (((Float) v).floatValue() + 0f) : v }
+    }
+
+    /** plans a question without running it: throws what asking it would, short of what only the data shows */
+    void check(Map<String, Object> q) {
+        def lowered = lower(q)
+        declining {
+            if (lowered.metrics == null) return sql.plan(lowered.sql)
+            Map<String, SqlTypeName> types = [:]
+            lowered.parts.each { Part p ->
+                def planned = sql.plan(p.sql).types
+                p.names.eachWithIndex { String n, int i -> types[n] = p.distinct == 'COUNT' ? SqlTypeName.BIGINT : planned[lowered.dimensions + i] }
+            }
+            new Combine(types, lowered.metrics)
+        }
+    }
+
+    /**
+     * What can be asked, for a person or an agent to choose from: the metrics and the dimensions, each as a query
+     * names it, with what the model says of it. A metric has the datasets it reaches, whose fields
+     * can be its dimensions or in its filter, and if Xolve can't compute it, why. Those the model hides are left out, as it asks;
+     * they can still be named.
+     */
+    Map<String, Object> describe() {
+        List<Map<String, Object>> metrics = [], dimensions = []
+        def metric = { String reference, Member m ->
+            def it = about(reference, m)
+            try {
+                check([metrics: [reference]] as Map<String, Object>)
+            } catch (OssieException e) {
+                it.unavailable = e.message - "$e.code: "
+            }
+            def direction = ((Map<String, Object>) m.yaml.extended_metadata)?.desired_direction
+            if (direction) it.desired_direction = direction
+            def homes = reference.contains('.') ? [Expression.reference(reference)[0]] : homes(Expression.reference(reference))
+            it.reaches = model.datasets.values().findAll { Dataset d -> homes && homes.every { String h -> model.paths(h, d.name).size() == 1 } }.collect { Dataset d -> d.yaml.name }
+            metrics << it
+        }
+        model.datasets.values().each { Dataset d ->
+            d.fields.values().each { Member f -> if (!hidden(f) && f.expression != null) dimensions << about("${d.yaml.name}.${f.name}", f) }
+            d.metrics.values().each { Member m -> if (!hidden(m)) metric("${d.yaml.name}.${m.name}".toString(), m) }
+        }
+        model.metrics.values().each { Member m -> if (!hidden(m)) metric(m.name, m) }
+        def out = [model: model.name] as Map<String, Object>
+        ['description', 'ai_context'].each { if (model.yaml[it]) out[it] = model.yaml[it] }
+        out.metrics = metrics
+        out.dimensions = dimensions
+        out
+    }
+
+    private static boolean hidden(Member m) { ((Map<String, Object>) m.yaml.extended_metadata)?.hidden == true }
+
+    private static Map<String, Object> about(String reference, Member m) {
+        def out = [name: reference.toString()] as Map<String, Object>
+        ['display_name', 'description', 'datatype', 'ai_context'].each { if (m.yaml[it]) out[it] = m.yaml[it] }
+        out
+    }
+
+    /** the datasets a model's metric aggregates, if it can be told */
+    private List<String> homes(List<String> metric) {
+        try {
+            model.resolveMetric(metric).expression?.aggregates?.collect { home(new Entry(text: metric[0], ref: metric), it) }?.unique() ?: (List<String>) []
+        } catch (OssieException ignored) {
+            []
+        }
     }
 
     /** what Xolve refuses, as Ossie's way to say so */

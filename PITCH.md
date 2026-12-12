@@ -123,7 +123,7 @@ filters, on the CPU or the GPU. They aren't called per row over the network.
   Claude Code or any other MCP client launches it with one command.
 - **Governed metrics (a spike),** through Apache Ossie (incubating), the semantic layer: ask for a metric by
   name, and Xolve answers it exactly, or declines. All 53 cases of Ossie's own wide table compliance
-  suite pass. Offering the metrics to agents comes next.
+  suite pass. The MCP server offers the metrics to agents, so they needn't work out "revenue" for themselves.
 
 **What Xolve leaves to others:**
 - **Storage and serving:** full-text search, BM25, approximate nearest-neighbour indexes and

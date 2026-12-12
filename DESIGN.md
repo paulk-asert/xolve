@@ -3059,7 +3059,7 @@ stdio client, and checks:
 
 **Next.**
 * the Streamable HTTP transport, bound to localhost, for agents that don't launch processes;
-* Apache Ossie metrics (§5zzb) as tools or resources (roadmap item 24);
+* ~~Apache Ossie metrics as tools~~: `list_metrics` and `query_metrics`, with a model (§5zzb);
 * ~~LLM functions in SQL (roadmap item 22), so an agent can ask for a judgment as part of a query~~:
   `AI_FILTER` and `AI_CLASSIFY` (§5zr). With models registered on the server's `XolveSql`, its
   instructions tell the agent how to use them.
@@ -4119,6 +4119,27 @@ of datasets, a composite key, computed fields, sums past an INTEGER, repeated ke
 lacks. Leaving out any of five of the steps above makes a test fail. That found two wrong
 answers in Xolve itself, for large integers (§5d). Ossie's lists of valid and invalid expressions parse as they say.
 
+**For agents.** Started with `model=sales.ossie.yaml`, Xolve's MCP server (§5zn) has two more tools. `list_metrics` gives the
+metrics and dimensions with the model's descriptions, synonyms and instructions, the datasets each metric reaches, and
+which metrics Xolve can't compute, and why; it leaves out what the model hides. `query_metrics` asks for metrics by name. The
+specification leaves the order of rows open, so they come largest first by the first metric, and a limit gives the top
+ones. The server's instructions send an agent to the metrics before SQL, and have it say when a number is its own.
+
+`./gradlew :xolve-agent:metricAgentDemo -Pargs="chat=<qwen3:8b GGUF>"` asks a local model five questions over the 4M-row sales
+files, with Xolve's SQL tools alone and then with `xolve-ossie/examples/sales.ossie.yaml` too. pyarrow gives
+the figures in the last column:
+
+| question | SQL alone | with the model | by the definition |
+|---|---|---|---|
+| top region's revenue from books | 477,600,606 (left out the books filter) | 63,352,139 | 63,352,143 |
+| turnover on garden and music | 1,089,940,711 (before tax is taken off) | 1,008,127,559 | 1,008,127,560 |
+| average basket in region 3 | 1,061.39 (the same) | 981.73 | 981.73 |
+| median price by region | no answer | no answer (MEDIAN declined) | |
+| toys sales with no review | 570,547 | 570,547 | 570,547 |
+
+The SQL ran exactly as written each time: only the questions it answered weren't quite those asked. This is one run
+of one small model on questions that use the example model's synonyms, so it shows what can happen, not how often.
+
 **Not done.**
 * Much of the expression language that Ossie requires: MEDIAN and percentiles, STDDEV and VARIANCE, dates,
   `||` and the other string functions, `ROUND`, window functions.
@@ -4297,8 +4318,8 @@ builds on.
      when not), then summaries and free completion, whose text can't be checked and would be
      marked as generated in the plan.
 23. **Superset:** time columns (Superset's time grains) and joins (§5s).
-24. **Apache Ossie (incubating)** (§5zzb passes Ossie's wide table suite, a spike): next, the metrics as an MCP tool,
-    with the model's `ai_context`, so that an agent picks a governed metric rather than writing SQL. The fraud
+24. **Apache Ossie (incubating)** (§5zzb passes Ossie's wide table suite and offers the metrics to agents through MCP, a
+    spike): next, the rest of the required expression language, medians and dates first. The fraud
     demo's outputs (expected frauds, amount at risk) would make a model to show it with. Superset
     needs a design of its own: in Ossie a model isn't a SQL table. Ossie has no release yet, so each
     step follows a pinned commit; and Xolve's results on its suite are worth taking to the podling.

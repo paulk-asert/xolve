@@ -810,7 +810,17 @@ ossie.query(dimensions: ['customers.region'], metrics: ['orders.total_revenue', 
 A spike. The model says what `total_revenue` means and how orders relate to customers; the question names them, with
 no SQL. Xolve answers it, with one query for each dataset that has metrics, or declines with Ossie's error code and the reason: a customers table
 with a repeated key is declined, as its orders would count twice. On Ossie's own compliance suite
-(`./gradlew :xolve-ossie:test`), all 53 cases pass. [§5zzb](DESIGN.md#5zzb-built-a-spike-apache-ossie-metrics-answered-by-xolve-xolve-ossie)
+(`./gradlew :xolve-ossie:test`), all 53 cases pass.
+
+For an agent, give the MCP server below the model too, and it gets `list_metrics` and `query_metrics`:
+
+```
+claude mcp add xolve -- $PWD/xolve-mcp/build/install/xolve-mcp/bin/xolve-mcp sales=$PWD/build/sales model=$PWD/xolve-ossie/examples/sales.ossie.yaml
+```
+
+Asked for revenue from books, a local qwen3:8b with SQL alone left out the books filter and gave 477.6M for the top
+region. With the model it asked for `sales.net_revenue` and gave 63.4M, as pyarrow does (one run:
+`:xolve-agent:metricAgentDemo`). [§5zzb](DESIGN.md#5zzb-built-a-spike-apache-ossie-metrics-answered-by-xolve-xolve-ossie)
 
 ### An MCP server, for agents
 
@@ -820,7 +830,7 @@ claude mcp add xolve -- $PWD/xolve-mcp/build/install/xolve-mcp/bin/xolve-mcp sal
 ```
 
 Any MCP client (Claude Code, Claude Desktop, an agent framework) can launch Xolve this way and
-use three read-only tools: `list_tables`, `explain` and `query`. The answers are exact, or a
+use three read-only tools: `list_tables`, `explain` and `query` (and two more with an Ossie model, above). The answers are exact, or a
 refusal that says why, which the agent can read and act on. `./gradlew :xolve-mcp:mcpDemo` shows
 what an agent sees:
 

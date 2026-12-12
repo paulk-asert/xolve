@@ -11,6 +11,7 @@ java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
 dependencies {
     implementation rootProject
     implementation project(':xolve-sql')
+    implementation project(':xolve-ossie')       // Ossie models' metrics as tools
     compileOnly("org.apache.hadoop:hadoop-common:$hadoopVersion") { transitive = false }
     implementation "org.apache.groovy:groovy:$groovyVersion"
     implementation "org.apache.arrow:arrow-vector:$arrowVersion"
@@ -30,6 +31,8 @@ tasks.named('test') {
     jvmArgs jvmFlags
     // the test launches the server over stdio, as an MCP client does
     doFirst { systemProperty 'xolve.mcp.cp', sourceSets.main.runtimeClasspath.asPath }
+    systemProperty 'xolve.ossie.example', rootProject.file('xolve-ossie/examples/sales.ossie.yaml').path
+    inputs.file(rootProject.file('xolve-ossie/examples/sales.ossie.yaml'))
 }
 
 // the server as a command an MCP client launches: build/install/xolve-mcp/bin/xolve-mcp sales=/data/sales ...
@@ -66,6 +69,7 @@ tasks.register('mcpDemo', JavaExec) {
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     doFirst {
         def sales = rootProject.layout.buildDirectory.dir('sales').get().asFile
-        args = [layout.buildDirectory.file('install/xolve-mcp/bin/xolve-mcp').get().asFile.path, "sales=${sales}".toString(), 'backend=cpu']
+        args = [layout.buildDirectory.file('install/xolve-mcp/bin/xolve-mcp').get().asFile.path, "sales=${sales}".toString(), 'backend=cpu',
+                "model=${rootProject.file('xolve-ossie/examples/sales.ossie.yaml')}".toString()]
     }
 }

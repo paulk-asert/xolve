@@ -69,6 +69,23 @@ tasks.register('agentDemo', JavaExec) {
     }
 }
 
+// does a local model ask for the governed metric? (chat=GGUF) the same questions with Xolve's SQL tools alone, and with an Ossie model too
+tasks.register('metricAgentDemo', JavaExec) {
+    group = 'application'
+    description = 'A local model with Xolve\'s MCP tools, asked about revenue with and without an Apache Ossie model'
+    dependsOn ':xolve-mcp:installDist'
+    mainClass = 'org.apache.xolve.agent.MetricAgentDemo'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = java21
+    jvmArgs jvmFlags + ['-Duse.tornadovm=true', '-Dtornado.device.memory=12GB']
+    doFirst {
+        args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([]) +
+                ["mcp=${project(':xolve-mcp').layout.buildDirectory.file('install/xolve-mcp/bin/xolve-mcp').get().asFile}".toString(),
+                 "sales=${rootProject.layout.buildDirectory.dir('sales').get().asFile}".toString(),
+                 "model=${rootProject.file('xolve-ossie/examples/sales.ossie.yaml')}".toString()]
+    }
+}
+
 // semantic search in Xolve SQL with a real model: reviews embedded by Query.embed (jitLLM, GPU), searched with EMBED
 tasks.register('sqlSearchDemo', JavaExec) {
     group = 'application'
