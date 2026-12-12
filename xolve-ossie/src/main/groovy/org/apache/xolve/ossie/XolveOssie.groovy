@@ -1,0 +1,293 @@
+package org.apache.xolve.ossie
+
+import groovy.json.JsonSlurper
+import groovy.transform.CompileStatic
+import org.antlr.v4.runtime.tree.ParseTree
+import org.apache.calcite.tools.ValidationException
+import org.apache.xolve.Query
+import org.apache.xolve.exec.Backend
+import org.apache.xolve.ossie.OssieExpressionParser.FunctionCallContext
+import org.apache.xolve.ossie.OssieModel.Dataset
+import org.apache.xolve.ossie.OssieModel.Member
+import org.apache.xolve.ossie.OssieModel.Step
+import org.apache.xolve.sql.FileTable
+import org.apache.xolve.sql.ParquetTable
+import org.apache.xolve.sql.RexToXolve
+import org.apache.xolve.sql.XolveSql
+
+import java.nio.file.Path
+
+/**
+ * Questions of an Apache Ossie (incubating) semantic model, answered by Xolve: Ossie's Wide Table Query
+ * Interface (its Layer 3), where a query names dimensions, metrics and at most one filter, and the model
+ * says what they mean and how its datasets join.
+ * <pre>
+ *   def ossie = new XolveOssie(OssieModel.load(path)).table('retail.orders', orders).table('retail.customers', customers)
+ *   ossie.query(dimensions: ['customers.region'], metrics: ['orders.total_revenue'], filters: ['orders.amount &gt; 100'])
+ * </pre>
+ * A spike: the metrics of one query must all come from one dataset. The query becomes one Xolve SQL
+ * query, that dataset left joined to those of the dimensions and the filter. What the specification
+ * rejects is rejected with its error code; what it allows and Xolve can't compute is declined with
+ * E_UNSUPPORTED_QUERY and the reason.
+ */
+@CompileStatic
+class XolveOssie {
+    final OssieModel model
+    final XolveSql sql = new XolveSql()
+    Backend backend = Query.backend('auto')
+
+    XolveOssie(OssieModel model) { this.model = model }
+
+    /** the table that a dataset's {@code source} names */
+    XolveOssie table(String source, Path path) { table(source, new ParquetTable(path)) }
+
+    XolveOssie table(String source, FileTable table) {
+        sql.table(source, table)
+        this
+    }
+
+    @CompileStatic
+    static class Answer {
+        /** by position: two can have the same name */
+        List<String> columns
+        List<List<Object>> rows
+        /** the Xolve SQL that was run */
+        String lowering
+    }
+
+    Answer query(String json) {
+        def q
+        try {
+            q = new JsonSlurper().parseText(json)
+        } catch (RuntimeException e) {
+            throw new OssieException('E_INVALID_QUERY', "not JSON: ${e.message}", e)
+        }
+        if (!(q instanceof Map)) throw new OssieException('E_INVALID_QUERY', 'a query is an object')
+        query((Map<String, Object>) q)
+    }
+
+    Answer query(Map<String, Object> q) {
+        def lowered = lower(q)
+        declining {
+            lowered.joins.each { checkCardinality(it) }
+            new Answer(columns: lowered.columns, rows: sql.execute(lowered.sql, backend).rows, lowering: lowered.sql)
+        }
+    }
+
+    /** what Xolve refuses, as Ossie's way to say so */
+    private static <T> T declining(Closure<T> body) {
+        try {
+            body()
+        } catch (OssieException e) {
+            throw e
+        } catch (Exception e) {
+            for (Throwable t = e; t != null; t = t.cause) {
+                if (t instanceof RexToXolve.Refused || t instanceof ValidationException || t instanceof UnsupportedOperationException) throw OssieException.declined((t.cause ?: t).message, e)
+            }
+            throw e
+        }
+    }
+
+    /**
+     * A join would repeat a row, and a sum count it twice, if a dataset that is joined to has a key
+     * twice. The model's cardinality is only a claim, so the data is checked.
+     */
+    private void checkCardinality(Step s) {
+        def set = model.datasets[s.to]
+        String keys = s.toFields.collect { Expression.quote(it) }.join(', ')
+        def twice = sql.execute("SELECT $keys, COUNT(*) AS n FROM ${relation(set, s.toFields as Set)} WHERE ${s.toFields.collect { Expression.quote(it) + ' IS NOT NULL' }.join(' AND ')} GROUP BY $keys HAVING COUNT(*) > 1", backend)
+        if (twice.rows) throw OssieException.declined("${set.name} has ${twice.rows.size()} key(s) more than once, against ${s.relationship}'s cardinality")
+    }
+
+    // ---- section 3: the query, and section 8: its errors, in order
+
+    @CompileStatic
+    private static class Entry {
+        String text, column
+        List<String> ref
+    }
+
+    @CompileStatic
+    static class Lowered {
+        List<String> columns
+        List<Step> joins
+        String sql
+    }
+
+    private static OssieException invalid(String message) { new OssieException('E_INVALID_QUERY', message) }
+
+    private static List<Entry> entries(Map<String, Object> q, String part, String key) {
+        if (!q.containsKey(part)) return []
+        if (!(q[part] instanceof List)) throw invalid("$part must be an array")
+        ((List) q[part]).collect { Object e ->
+            def m = e instanceof Map ? (Map<String, Object>) e : [(key): e] as Map<String, Object>
+            def extra = m.keySet() - [key, 'alias']
+            if (extra) throw invalid("$part: unsupported property ${extra[0]}")
+            if (!(m[key] instanceof CharSequence)) throw invalid("$part: an entry is a reference, or an object with $key and alias")
+            String text = m[key].toString()
+            def ref = Expression.reference(text)
+            if (ref == null) throw invalid("$part: not a reference: $text")
+            String alias = null
+            if (m.containsKey('alias')) {
+                alias = m.alias instanceof CharSequence ? m.alias.toString() : null
+                if (alias == null || Expression.reference(alias)?.size() != 1) throw invalid("$part: alias ${m.alias} isn't an identifier")
+            }
+            new Entry(text: text, ref: ref, column: spelling(alias ?: text))
+        }
+    }
+
+    /** the last identifier as the query spells it, without quotes */
+    private static String spelling(String reference) {
+        def last = Expression.findAll(new Expression(reference).tree, OssieExpressionParser.QualifiedNameContext)[0].identifier().last().text
+        last.startsWith('"') ? Expression.normalize(last) : last
+    }
+
+    /** the Xolve SQL for a query, and the joins it makes; throws what section 8 says for one that is wrong */
+    Lowered lower(Map<String, Object> q) {
+        def extra = q.keySet() - ['dimensions', 'metrics', 'filters']
+        if (extra) throw invalid("unsupported key ${extra[0]}")
+        def dimensions = entries(q, 'dimensions', 'field'), wanted = entries(q, 'metrics', 'metric')
+        if (q.containsKey('filters') && !(q.filters instanceof List)) throw invalid('filters must be an array')
+        List<Expression> filters = ((List) (q.filters ?: [])).collect { Object f ->
+            if (!(f instanceof CharSequence)) throw invalid('a filter is a string')
+            Expression e
+            try {
+                e = new Expression(f.toString())
+            } catch (IllegalArgumentException x) {
+                throw new OssieException('E_INVALID_QUERY', x.message, x)
+            }
+            if (!e.canBeBoolean()) throw invalid("a filter is a condition: $f")
+            e
+        }
+        if (filters.size() > 1) throw new OssieException('E_DEFERRED_MULTIPLE_FILTERS', "the query has ${filters.size()} filters; this version allows at most one")
+        if (!dimensions && !wanted) throw new OssieException('E_EMPTY_AGGREGATION_QUERY', 'the query has neither dimensions nor metrics')
+        def filter = filters ? filters[0] : null
+
+        def all = (dimensions + wanted).collect { it.ref } + (filter ? filter.references : (List<List<String>>) [])
+        all.each { if (model.resolveField(it) == null && model.resolveMetric(it) == null) throw new OssieException('E_NAME_NOT_FOUND', "${it.join('.')} does not resolve") }
+        dimensions.each { if (model.resolveField(it.ref) == null) throw new OssieException('E_METRIC_IN_DIMENSIONS', "dimension ${it.text} is a metric") }
+        wanted.each { if (model.resolveMetric(it.ref) == null) throw new OssieException('E_FIELD_IN_METRICS', "metric ${it.text} is a field") }
+        List<String> filterSets = []
+        if (filter) {
+            if (filter.aggregates || filter.references.any { model.resolveField(it) == null }) throw new OssieException('E_AGGREGATE_IN_WHERE', "the filter has an aggregate or a metric: ${filter.text}")
+            if (filter.windows) throw new OssieException('E_WINDOW_IN_WHERE', "the filter has a window function: ${filter.text}")
+            filterSets = filter.references*.get(0).unique()
+            if (filterSets.size() > 1) throw new OssieException('E_CROSS_DATASET_FILTER', "the filter reads ${filterSets.join(' and ')}: ${filter.text}")
+        }
+
+        // the model's own metrics, whose aggregates can be of several datasets (section 5.2)
+        def own = wanted.findAll { it.ref.size() == 1 && model.resolveMetric(it.ref).expression != null }
+        own.each {
+            def loose = model.resolveMetric(it.ref).expression.loose
+            if (loose) throw new OssieException('E_UNAGGREGATED_FINER_GRAIN_REFERENCE', "metric ${it.text} has ${loose[0].join('.')} outside every aggregate")
+        }
+        own.each { if (model.resolveMetric(it.ref).expression.windows) throw new OssieException('E_DEFERRED_WINDOWED_METRIC', "metric ${it.text} has a window function") }
+        own.each { Entry e -> model.resolveMetric(e.ref).expression.aggregates.each { home(e, it) } }
+
+        // the datasets each metric aggregates, and what they reach (section 5.3)
+        Map<Entry, List<String>> homes = new LinkedHashMap<>()
+        wanted.each { Entry e ->
+            homes[e] = e.ref.size() == 2 ? [e.ref[0]] : model.resolveMetric(e.ref).expression?.aggregates?.collect { home(e, it) }?.unique() ?: (List<String>) []
+        }
+        def reaches = { Entry e, String set -> homes[e].every { model.paths(it, set) } }
+        if (wanted) {
+            dimensions.each { Entry d ->
+                if (!wanted.any { reaches(it, d.ref[0]) }) throw new OssieException('E_NO_PATH', "no metric reaches ${d.ref[0]}, the dataset of dimension ${d.text}; metric ${wanted[0].text} does not")
+            }
+            dimensions.each { Entry d ->
+                def not = wanted.find { !reaches(it, d.ref[0]) }
+                if (not) throw new OssieException('E_PARTIAL_DIMENSION_REACHABILITY', "metric ${not.text} does not reach ${d.ref[0]}, the dataset of dimension ${d.text}")
+            }
+        }
+        def sets = dimensions*.ref*.get(0).unique(false)
+        List<String> from = wanted ? homes.values().flatten().unique() as List<String> : sets.findAll { String a -> sets.every { model.paths(a, it) } }
+        if (!wanted && !from) throw new OssieException('E_NO_ANCHOR', "none of ${sets.join(', ')} reaches the others")
+        if (filterSets) {
+            def not = from.find { !model.paths(it, filterSets[0]) }
+            if (not && (wanted || from.size() == 1)) {
+                throw new OssieException('E_UNSUPPORTED_FILTER_PATH', "${wanted ? 'metric ' + homes.find { not in it.value }.key.text : "the anchor $not"} does not reach ${filterSets[0]}, the dataset of the filter")
+            }
+        }
+        if (!wanted && from.size() > 1) throw new OssieException('E_AMBIGUOUS_PATH', "each of ${from.join(', ')} reaches the others")
+        List<Step> joins = []
+        from.each { String h ->
+            (sets + filterSets).unique(false).each { String to ->
+                def paths = model.paths(h, to)
+                if (paths.size() > 1) throw new OssieException('E_AMBIGUOUS_PATH', "${paths.size()} paths lead from $h to $to")
+                joins.addAll(paths[0])
+            }
+        }
+        joins.unique()
+
+        // what is right, but more than this does
+        if (from.size() != 1) throw OssieException.declined(from ? "metrics of more than one dataset (${from.join(', ')})" : 'a metric with no aggregate')
+        wanted.each { if (model.resolveMetric(it.ref).expression == null) throw OssieException.declined("metric ${it.text} has no portable expression") }
+        select(dimensions, wanted, filter, from[0], joins)
+    }
+
+    /** the dataset an aggregate of a model's metric belongs to */
+    private String home(Entry metric, FunctionCallContext aggregate) {
+        def ambiguous = { String why -> new OssieException('E_AMBIGUOUS_MEASURE_GRAIN', "in metric ${metric.text}, $why: ${Expression.source(aggregate)}") }
+        List<ParseTree> arguments = new ArrayList<ParseTree>(aggregate.expr())
+        if (aggregate.withinGroup() != null) arguments << aggregate.withinGroup()
+        def read = arguments.collectMany { Expression.references(it) }*.get(0).unique()
+        if (read.size() != 1) throw ambiguous(read ? "the arguments read datasets ${read.join(', ')}" : 'the arguments read no dataset')
+        if (aggregate.filterClause() && Expression.references(aggregate.filterClause()).any { it[0] != read[0] }) throw ambiguous('FILTER reads another dataset')
+        read[0]
+    }
+
+    // ---- section 5: the lowering, for one branch
+
+    /** a dataset as a relation of the fields needed, so that a field of a row with no match is NULL whatever its expression */
+    private String relation(Dataset d, Set<String> needed) {
+        if (!sql.tables.containsKey(d.source)) throw OssieException.declined("no table registered for ${d.source}, the source of ${d.name}")
+        def columns = needed.collect { String n ->
+            if (n.startsWith('SOURCE.')) return "${Expression.quote(n.substring(7))} AS ${Expression.quote(n)}"
+            def f = d.fields[n]
+            if (f.expression == null) throw OssieException.declined("field ${d.name}.$n has no portable expression")
+            String e = f.expression.toSql { List<String> ref ->
+                if (ref.size() != 1) throw OssieException.declined("field ${d.name}.$n: ${ref.join('.')}")
+                Expression.quote(ref[0])
+            }
+            "$e AS ${Expression.quote(n)}"
+        }
+        "(SELECT ${columns ? columns.join(', ') : '*'} FROM ${Expression.quote(d.source)}) AS ${Expression.quote(d.name)}"
+    }
+
+    private Lowered select(List<Entry> dimensions, List<Entry> wanted, Expression filter, String home, List<Step> joins) {
+        Map<String, Set<String>> needed = [:].withDefault { new LinkedHashSet<String>() }
+        def field = { List<String> ref ->
+            needed[ref[0]] << ref[1]
+            "${Expression.quote(ref[0])}.${Expression.quote(ref[1])}".toString()
+        }
+        // a dataset's metric names its fields alone, and its source's columns as source.column
+        def ofDataset = { List<String> ref ->
+            def d = model.datasets[ref[0]]
+            '(' + d.metrics[ref[1]].expression.with { Expression e ->
+                if (e == null) throw OssieException.declined("metric ${ref.join('.')} has no portable expression")
+                if (e.windows) throw OssieException.declined("metric ${ref.join('.')} has a window function")
+                if (e.aggregates.any { Expression.name(it) == 'AGG' }) throw OssieException.declined("metric ${ref.join('.')} evaluates a measure of its source")
+                e.toSql { List<String> r -> field([d.name, r.size() == 1 ? r[0] : 'SOURCE.' + r[1]]) }
+            } + ')'
+        }
+        List<String> select = [], groups = dimensions.collect { field(it.ref) }.unique(false)
+        dimensions.eachWithIndex { Entry d, int i -> select << "${field(d.ref)} AS d$i".toString() }
+        wanted.eachWithIndex { Entry m, int i ->
+            String e = m.ref.size() == 2 ? ofDataset(m.ref) : model.metrics[m.ref[0]].expression.toSql { List<String> ref -> model.resolveField(ref) ? field(ref) : ofDataset(ref) }
+            select << "$e AS m$i".toString()
+        }
+        String where = filter ? "\nWHERE ${filter.toSql { List<String> ref -> field(ref) }}" : ''
+        joins.each { Step s ->
+            s.fromFields.each { needed[s.from] << it }
+            s.toFields.each { needed[s.to] << it }
+        }
+        def text = new StringBuilder("SELECT ${select.join(', ')}\nFROM ${relation(model.datasets[home], needed[home])}")
+        joins.each { Step s ->
+            def on = (0..<s.fromFields.size()).collect { int i -> "${Expression.quote(s.from)}.${Expression.quote(s.fromFields[i])} = ${Expression.quote(s.to)}.${Expression.quote(s.toFields[i])}" }
+            text << "\nLEFT JOIN ${relation(model.datasets[s.to], needed[s.to])} ON ${on.join(' AND ')}"
+        }
+        text << where
+        if (groups) text << "\nGROUP BY ${groups.join(', ')}"
+        new Lowered(columns: (dimensions + wanted).collect { Entry e -> e.column }, joins: joins, sql: text.toString())
+    }
+}

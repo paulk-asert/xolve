@@ -13,13 +13,12 @@ shapes are built: Spark (§5e, §5f; through Gluten, §5k; behind Kyuubi, §5zh;
 Arrow Flight with Apache Hamilton (§5j), SQL through Calcite (§5h; behind Kyuubi's JDBC engine, §5zh), the
 Groovy DSL (§2), Airflow (§6), Parquet, and, under every Xolve brick, Arrow columns shared with
 TornadoVM, generated kernels for the GPU or the CPU (§3), the C Data export through FFM (§5l),
-Iceberg tables (§5m), Paimon tables (§5zc), Fluss log tables (§5zi), Ignite caches (§5zza), Apache Pinot serving Xolve's results (§5zf), DataSketches
+Iceberg tables (§5m), Paimon tables (§5zc), Fluss log tables (§5zi), Ignite caches (§5zza), Apache Ossie metrics (§5zzb), Apache Pinot serving Xolve's results (§5zf), DataSketches
 sketches (§5ze), DataFusion Java as a peer engine (§5n), object stores through OpenDAL (§5p), ORC files (§5q), DolphinScheduler workflows (§5r), Apache Superset dashboards over Arrow Flight SQL (§5s), Jupyter notebooks in Groovy (§5t), and models in the query: a trained
 neural network compiled into the fused kernel, the same model under every engine (§5o), and jitNN
 models (§5c), vector search with a jitLLM judge (§5z, §5za). Dashed shapes are the roadmap (§7):
 embeddings computed in the query through jitLLM,
-Burr, Embabel and Spring AI Agent for AI agents and LLM apps, a semantic layer (Apache Ossie, incubating) between the
-applications and the engines, a Groovy dataflow DAG (the Hamilton question, §6), peer engines exchanging Arrow
+Burr, Embabel and Spring AI Agent for AI agents and LLM apps, a Groovy dataflow DAG (the Hamilton question, §6), peer engines exchanging Arrow
 batches through the C Data interface (Velox).*
 
 ## 1. Why
@@ -3060,7 +3059,7 @@ stdio client, and checks:
 
 **Next.**
 * the Streamable HTTP transport, bound to localhost, for agents that don't launch processes;
-* Apache Ossie metrics as tools or resources, once Ossie has a release (roadmap item 24);
+* Apache Ossie metrics (§5zzb) as tools or resources (roadmap item 24);
 * ~~LLM functions in SQL (roadmap item 22), so an agent can ask for a judgment as part of a query~~:
   `AI_FILTER` and `AI_CLASSIFY` (§5zr). With models registered on the server's `XolveSql`, its
   instructions tell the agent how to use them.
@@ -4074,6 +4073,48 @@ iteration compares, roughly. All four jitNN runs ended within 0.001 of the doubl
 * A real cluster. Every run here had all its nodes on one laptop.
 * Ignite 3, a different codebase with a different API.
 
+## 5zzb. Built (a spike): Apache Ossie metrics, answered by Xolve (xolve-ossie)
+
+Apache Ossie (incubating, formerly Open Semantic Interchange) is a specification for sharing what a metric means
+between BI tools, analytics and AI agents, so each doesn't define "revenue" again. A model, in YAML, has datasets,
+their fields and metrics, and how they relate. Its Wide Table Query Interface (Layer 3) asks a question of one by
+name, with no SQL:
+
+```groovy
+def ossie = new XolveOssie(OssieModel.load(Path.of('retail_model.ossie.yaml')))
+        .table('retail.orders', orders).table('retail.customers', customers)      // the models' sources, as Parquet
+ossie.query(dimensions: ['customers.region'], metrics: ['orders.total_revenue'], filters: ['orders.amount > 100'])
+```
+
+**Why this layer.** Ossie's Layer 2 puts measures into general SQL, with CTEs, correlated subqueries and
+many-to-many joins. A Layer 3 question with metrics of one dataset is that dataset left joined to those of its
+dimensions and filter, then one GROUP BY: the query Xolve already fuses. The specification also lets
+an engine decline a question (`E_UNSUPPORTED_QUERY`), but never "answer the query differently", which is Xolve's own rule.
+
+**How.** Expressions are parsed by Ossie's own ANTLR grammar. The model's names are resolved when it is read. A
+query goes through the specification's checks in their order, and the first that fails gives its error code.
+What is left becomes one Xolve SQL query. Only what means the same in both languages is translated:
+Ossie's `/` keeps the fraction of integers, so it becomes a division in double, and an unknown function is declined.
+A dataset's computed fields are evaluated before the join, so that a row with no match has NULL for them.
+
+A relationship's cardinality is only the model's claim. If the customers table has a key twice, a plain join
+counts that customer's orders twice. So each joined dataset's keys are checked first, at the cost of a GROUP
+BY for each join, and a repeated one is declined.
+
+**Checked.** `WideTableComplianceTest` runs Ossie's own suite, unchanged, at commit `ba526df` (13 December 2026,
+version 0.3.0.dev0). Of 53 cases, **44 pass, 9 are declined and none is wrong**. All 9 have metrics of more
+than one dataset. Of the 44, 27 are questions that must be rejected with the right code, and 17 return rows.
+The suite's tables have a few rows each, so `XolveOssieTest` (11 tests) compares with plain Groovy over 20,000: a chain
+of datasets, a composite key, computed fields, sums past an INTEGER, repeated keys. That found two wrong
+answers in Xolve itself, for large integers (§5d). Ossie's lists of valid and invalid expressions parse as they say.
+
+**Not done.**
+* Metrics of several datasets in one query; `FILTER (WHERE ...)`, `COUNT(DISTINCT ...)` and most functions.
+* Layer 2, ontologies, and metrics over a source that has measures of its own.
+* Tests of NULL on a string field of a joined dataset, which Xolve's kernels refuse.
+* Sources are matched by name to tables given in code. Ossie has no way to name a Parquet file yet (its issue 104).
+* No speed has been measured.
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -4244,18 +4285,13 @@ builds on.
      when not), then summaries and free completion, whose text can't be checked and would be
      marked as generated in the plan.
 23. **Superset:** time columns (Superset's time grains) and joins (§5s).
-24. **Apache Ossie (incubating):** a semantic layer, the specification (formerly Open Semantic
-    Interchange) for sharing metric, dimension and join definitions between BI tools, analytics and
-    AI agents, so each doesn't redefine "revenue" (metric drift; ungrounded LLM answers). It is the
-    Velox argument one layer up: engines shouldn't each rebuild execution, tools shouldn't each
-    redefine metrics. Xolve would be an engine that answers an Ossie model: datasets map to Xolve
-    tables (Parquet, ORC, Iceberg, object stores), a metric request compiles to one fused Xolve
-    query, and what Xolve can't run exactly is refused with the reason. The fraud demo's outputs
-    (expected frauds, amount at risk) as Ossie metrics would let a dashboard and an agent ask for
-    "fraud exposure by region" in governed terms. Ossie has no release yet (its spec example is
-    0.3.0.dev0) and the format is still moving, so: a first integration against the spec and its
-    converters, and a conversation with the podling. Xolve SQL would also need aggregate filters
-    (`COUNT(*) FILTER (WHERE ...)`), which Ossie's own example uses.
+24. **Apache Ossie (incubating)** (§5zzb answers metrics of one dataset, a spike): next, metrics of several
+    datasets in one query, which is most of what is left of Ossie's suite; `FILTER (WHERE ...)` and
+    `COUNT(DISTINCT ...)`, which Ossie requires and Xolve SQL refuses; then the metrics as an MCP tool,
+    with the model's `ai_context`, so that an agent picks a governed metric rather than writing SQL. The fraud
+    demo's outputs (expected frauds, amount at risk) would make a model to show it with. Superset
+    needs a design of its own: in Ossie a model isn't a SQL table. Ossie has no release yet, so each
+    step follows a pinned commit; and Xolve's results on its suite are worth taking to the podling.
 25. **Agents calling Xolve:** any MCP client can call Xolve's tables, plans and SQL now (§5zn).
     Next: the MCP server's Streamable HTTP transport; Apache Burr (incubating) for AI agents and LLM
     apps in Python, and Embabel and Spring AI Agent (typed graph agents, both built on Spring AI) on

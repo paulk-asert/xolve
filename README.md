@@ -15,7 +15,7 @@ it, and [PITCH.md](PITCH.md) says why other Apache projects might care.
 **Status:** Xolve is an experimental prototype, exploring a Velox-style shared execution layer for the JVM. It is not production hardened.
 
 **Currently supported**: Apache Airflow, Arrow (including Flight SQL), Beam, Calcite, Celeborn, DataFusion, DataSketches, DolphinScheduler,
-Doris, Flink, Fluss, Gluten, Groovy, Hamilton, Hop, Iceberg, Ignite, Kafka, Kyuubi, OpenDAL, ORC, Paimon, Parquet, Pinot, Sedona, Spark,
+Doris, Flink, Fluss, Gluten, Groovy, Hamilton, Hop, Iceberg, Ignite, Kafka, Kyuubi, OpenDAL, ORC, Ossie, Paimon, Parquet, Pinot, Sedona, Spark,
 Superset and Wayang; and LangChain4j, Spring AI, the Model Context Protocol (MCP), jitLLM, jitNN and TornadoVM.
 
 <picture>
@@ -26,7 +26,7 @@ Superset and Wayang; and LangChain4j, Spring AI, the Model Context Protocol (MCP
 The same Xolve brick sits under every stack, as Velox does under Presto, Spark (Gluten) and
 PyTorch, and models run inside it: a trained fraud-scoring network compiles into the same fused
 kernel as the analytics around it, under every engine (DESIGN.md §5o). Solid shapes are built and
-tested in this repo; dashed ones are on the roadmap (Apache Ossie, a Groovy dataflow DAG,
+tested in this repo; dashed ones are on the roadmap (a Groovy dataflow DAG,
 agents on Burr, Embabel and Spring AI Agent, and Velox as a peer engine).
 ## How is it done?
 
@@ -199,6 +199,7 @@ are in its header comment).
 | `xolve-langchain4j/` | Xolve as a LangChain4j `EmbeddingStore`, and LangChain4j's chat and decision models behind semantic filters, see DESIGN.md §5z, §5za |
 | `xolve-groovy/` | Xolve expressions as Groovy closures, `filter { price > 20 && qty != null }`: a global AST transform keeps their source, see DESIGN.md §5zb; and GINQ over a Xolve result, §5zk |
 | `xolve-mcp/` | Xolve as a Model Context Protocol server: `list_tables`, `explain` and `query` as read-only tools for agents, refusals as tool errors with the reason, see DESIGN.md §5zn |
+| `xolve-ossie/` | Apache Ossie (incubating) semantic models (a spike): dimensions and metrics asked for by name, checked with Ossie's own compliance suite, see DESIGN.md §5zzb |
 | `xolve-agent/` | An agent loop beside Apache Doris: Xolve embeds reviews (jitLLM, GPU) into Doris's vector index; a local model answers with Doris's search and Xolve's MCP tools; its trace goes to Doris, see DESIGN.md §5zo |
 | `xolve-kafka/` | Apache Kafka, through Iceberg: Avro records in a topic, Apache Iceberg's Kafka Connect sink writing a table, Xolve querying it, see DESIGN.md §5zl |
 | `xolve-ginq/` | GINQ's SQL backend (GEP-26, a Groovy 7 preview) over Xolve's Flight SQL service and Apache Doris; only built when the Groovy 7 snapshot is in `~/.m2`, see DESIGN.md §5zk |
@@ -310,6 +311,7 @@ Storage: Apache Iceberg, Apache Paimon, Apache Fluss, Apache Ignite, object stor
 ./gradlew :xolve-iceberg:icebergDemo -Pargs="rows=2000000"   # SQL over an Iceberg table, pruned, against Iceberg's own reader
 ./gradlew :xolve-paimon:paimonDemo -Pargs="rows=2000000"     # the same over a Paimon table, against Paimon's own reader
 ./gradlew :xolve-fluss:flussDemo                              # a Fluss log table (in-process cluster): Xolve over its Arrow batches, against its row scanner
+./gradlew :xolve-ossie:test                                   # Ossie's wide table compliance suite: what passes, what is declined and why
 ./gradlew :xolve-ignite:igniteDemo -Pargs="rows=3000000 nodes=3"   # a GROUP BY over an Ignite cache: Ignite's two SQL engines, and Xolve on each node
 ./gradlew :xolve-kafka:kafkaIcebergDemo                       # Avro records through Kafka and Iceberg's Kafka Connect sink (Docker), Xolve over the table
 ./gradlew :xolve-mcp:installDist                              # Xolve as an MCP server: then claude mcp add xolve -- <path>/xolve-mcp/build/install/xolve-mcp/bin/xolve-mcp sales=<path>/build/sales

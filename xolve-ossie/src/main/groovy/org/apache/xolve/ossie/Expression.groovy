@@ -1,0 +1,215 @@
+package org.apache.xolve.ossie
+
+import groovy.transform.CompileStatic
+import org.antlr.v4.runtime.BaseErrorListener
+import org.antlr.v4.runtime.CharStreams
+import org.antlr.v4.runtime.CommonTokenStream
+import org.antlr.v4.runtime.ParserRuleContext
+import org.antlr.v4.runtime.RecognitionException
+import org.antlr.v4.runtime.Recognizer
+import org.antlr.v4.runtime.misc.Interval
+import org.antlr.v4.runtime.tree.ParseTree
+import org.apache.xolve.ossie.OssieExpressionParser.*
+
+import java.util.function.Function
+
+/**
+ * An expression in Ossie's language (OSSIE_SQL_2026), parsed by Ossie's own grammar, and its
+ * translation to Xolve SQL. Only what is known to mean the same in both is translated; the rest is
+ * declined, with the reason. Names are kept normalized: a regular identifier in upper case, a quoted
+ * one as written.
+ */
+@CompileStatic
+class Expression {
+    static final Set<String> AGGREGATES = ['SUM', 'COUNT', 'AVG', 'MIN', 'MAX', 'STDDEV', 'STDDEV_POP', 'STDDEV_SAMP', 'VARIANCE', 'VAR_POP',
+            'VAR_SAMP', 'MEDIAN', 'PERCENTILE_CONT', 'PERCENTILE_DISC', 'APPROX_COUNT_DISTINCT', 'APPROX_PERCENTILE', 'AGG'] as Set
+
+    final String text
+    final ExprContext tree
+
+    /** @throws IllegalArgumentException if the text isn't an expression of the language */
+    Expression(String text) {
+        this.text = text
+        def errors = new BaseErrorListener() {
+            void syntaxError(Recognizer<?, ?> r, Object symbol, int line, int at, String message, RecognitionException e) {
+                throw new IllegalArgumentException("not an OSSIE_SQL_2026 expression: $text ($message)".toString())
+            }
+        }
+        def lexer = new OssieExpressionLexer(CharStreams.fromString(text))
+        lexer.removeErrorListeners()
+        lexer.addErrorListener(errors)
+        def parser = new OssieExpressionParser(new CommonTokenStream(lexer))
+        parser.removeErrorListeners()
+        parser.addErrorListener(errors)
+        tree = parser.expression().expr()
+    }
+
+    /** a reference such as {@code orders."Region"}: its parts, normalized, or null if the text isn't one */
+    static List<String> reference(String text) {
+        try {
+            def names = findAll(new Expression(text).tree, QualifiedNameContext)
+            names.size() == 1 && names[0].text == text.trim() ? parts(names[0]) : null
+        } catch (IllegalArgumentException ignored) {
+            null
+        }
+    }
+
+    static String normalize(String identifier) {
+        identifier.startsWith('"') ? identifier[1..<-1].replace('""', '"') : identifier.toUpperCase(Locale.ROOT)
+    }
+
+    static List<String> parts(QualifiedNameContext name) { name.identifier().collect { normalize(it.text) } }
+
+    static String quote(String name) { '"' + name.replace('"', '""') + '"' }
+
+    /** the outermost nodes of a kind, in order */
+    static <T extends ParseTree> List<T> findAll(ParseTree from, Class<T> kind, Function<ParseTree, Boolean> into = { true }) {
+        List<T> out = []
+        if (kind.isInstance(from)) {
+            out << (T) from
+        } else if (into.apply(from)) {
+            for (int i = 0; i < from.childCount; i++) out.addAll(findAll(from.getChild(i), kind, into))
+        }
+        out
+    }
+
+    static String name(FunctionCallContext call) { normalize(call.name.text) }
+
+    static boolean isWindow(ParseTree t) { t instanceof FunctionCallContext && ((FunctionCallContext) t).overClause() != null }
+
+    static boolean isAggregate(ParseTree t) { t instanceof FunctionCallContext && !isWindow(t) && name((FunctionCallContext) t) in AGGREGATES }
+
+    private static List<FunctionCallContext> calls(ParseTree from, Function<ParseTree, Boolean> which) {
+        List<FunctionCallContext> out = []
+        if (which.apply(from)) out << (FunctionCallContext) from
+        for (int i = 0; i < from.childCount; i++) out.addAll(calls(from.getChild(i), which))
+        out
+    }
+
+    List<FunctionCallContext> getAggregates() { calls(tree, { ParseTree t -> isAggregate(t) } as Function<ParseTree, Boolean>) }
+
+    List<FunctionCallContext> getWindows() { calls(tree, { ParseTree t -> isWindow(t) } as Function<ParseTree, Boolean>) }
+
+    static List<List<String>> references(ParseTree from) { findAll(from, QualifiedNameContext).collect { parts(it) } }
+
+    List<List<String>> getReferences() { references(tree) }
+
+    /** the references outside every aggregate */
+    List<List<String>> getLoose() {
+        findAll(tree, QualifiedNameContext, { ParseTree t -> !isAggregate(t) } as Function<ParseTree, Boolean>).collect { parts(it) }
+    }
+
+    /** whether the expression can be a condition, by its form */
+    boolean canBeBoolean() { canBeBoolean(tree) }
+
+    private static boolean canBeBoolean(ParseTree t) {
+        switch (t) {
+            case ValueOnlyExprContext: case PrimaryValueContext: return canBeBoolean(t.getChild(0))
+            case ParenthesizedContext: return canBeBoolean(((ParenthesizedContext) t).expr())
+            case UnaryValueContext: case MultiplicativeValueContext: case AdditiveValueContext: return false
+            case LiteralPrimaryContext:
+                def literal = ((LiteralPrimaryContext) t).literal()
+                return literal instanceof BooleanLiteralContext || literal instanceof NullLiteralContext
+            default: return true
+        }
+    }
+
+    static String source(ParserRuleContext c) { c.start.inputStream.getText(Interval.of(c.start.startIndex, c.stop.stopIndex)) }
+
+    /** this expression in Xolve SQL; {@code names} gives the SQL of a reference (of AGG's argument too) */
+    String toSql(Function<List<String>, String> names) { new Translator(names).sql(tree) }
+
+    @CompileStatic
+    private static class Translator {
+        final Function<List<String>, String> names
+
+        Translator(Function<List<String>, String> names) { this.names = names }
+
+        private static OssieException unknown(ParserRuleContext c) { OssieException.declined("Xolve doesn't translate ${source(c)}".toString()) }
+
+        String sql(ParseTree t) {
+            switch (t) {
+                case ComparisonExprContext:
+                    def c = (ComparisonExprContext) t
+                    return "(${sql(c.valueExpr(0))} ${c.op.text == '!=' ? '<>' : c.op.text} ${sql(c.valueExpr(1))})"
+                case BetweenExprContext:
+                    def b = (BetweenExprContext) t
+                    return "(${sql(b.valueExpr(0))} ${b.NOT() ? 'NOT ' : ''}BETWEEN ${sql(b.valueExpr(1))} AND ${sql(b.valueExpr(2))})"
+                case InListExprContext:
+                    def i = (InListExprContext) t
+                    return "(${sql(i.valueExpr(0))} ${i.NOT() ? 'NOT ' : ''}IN (${i.valueExpr().drop(1).collect { sql(it) }.join(', ')}))"
+                case IsNullExprContext:
+                    def n = (IsNullExprContext) t
+                    return "(${sql(n.valueExpr())} IS ${n.NOT() ? 'NOT ' : ''}NULL)"
+                case IsDistinctFromExprContext:
+                    def d = (IsDistinctFromExprContext) t
+                    // spelled out, never NULL: Calcite's own rewriting uses IS NOT TRUE, which has no kernel
+                    String x = sql(d.valueExpr(0)), y = sql(d.valueExpr(1))
+                    return d.NOT() ? "(($x IS NULL AND $y IS NULL) OR ($x IS NOT NULL AND $y IS NOT NULL AND $x = $y))"
+                            : "(($x IS NULL AND $y IS NOT NULL) OR ($x IS NOT NULL AND $y IS NULL) OR ($x IS NOT NULL AND $y IS NOT NULL AND $x <> $y))"
+                case LikeExprContext:
+                    def l = (LikeExprContext) t
+                    if (l.ILIKE()) throw unknown(l)
+                    return "(${sql(l.valueExpr(0))} ${l.NOT() ? 'NOT ' : ''}LIKE ${sql(l.valueExpr(1))})"
+                case ValueOnlyExprContext: return sql(((ValueOnlyExprContext) t).valueExpr())
+                case NotExprContext: return "(NOT ${sql(((NotExprContext) t).expr())})"
+                case AndExprContext: return "(${sql(((AndExprContext) t).expr(0))} AND ${sql(((AndExprContext) t).expr(1))})"
+                case OrExprContext: return "(${sql(((OrExprContext) t).expr(0))} OR ${sql(((OrExprContext) t).expr(1))})"
+                case PrimaryValueContext: return sql(((PrimaryValueContext) t).primary())
+                case UnaryValueContext: return "(${((UnaryValueContext) t).op.text}${sql(((UnaryValueContext) t).valueExpr())})"
+                case MultiplicativeValueContext:
+                    def m = (MultiplicativeValueContext) t
+                    // Ossie's / keeps the fraction whatever the types; SQL's divides integers to an integer
+                    if (m.op.text == '/') return "(CAST(${sql(m.valueExpr(0))} AS DOUBLE) / ${sql(m.valueExpr(1))})"
+                    if (m.op.text == '%') throw unknown(m)
+                    return "(${sql(m.valueExpr(0))} * ${sql(m.valueExpr(1))})"
+                case AdditiveValueContext:
+                    def a = (AdditiveValueContext) t
+                    if (a.op.text == '||') throw unknown(a)
+                    return "(${sql(a.valueExpr(0))} ${a.op.text} ${sql(a.valueExpr(1))})"
+                case ParenthesizedContext: return sql(((ParenthesizedContext) t).expr())
+                case LiteralPrimaryContext:
+                    def literal = ((LiteralPrimaryContext) t).literal()
+                    if (literal instanceof TypedLiteralContext && !((TypedLiteralContext) literal).DATE()) throw unknown(literal)
+                    return source(literal)
+                case ReferencePrimaryContext: return names.apply(parts(((ReferencePrimaryContext) t).qualifiedName()))
+                case CasePrimaryContext: return sqlCase(((CasePrimaryContext) t).caseExpr())
+                case CastPrimaryContext:
+                    def cast = ((CastPrimaryContext) t).castExpr()
+                    if (cast.TRY_CAST() || !(cast.dataType().text.toUpperCase(Locale.ROOT) in ['DOUBLE', 'FLOAT'])) throw unknown(cast)
+                    return "CAST(${sql(cast.expr())} AS DOUBLE)"
+                case FunctionPrimaryContext: return call(((FunctionPrimaryContext) t).functionCall())
+                default: throw unknown((ParserRuleContext) t)
+            }
+        }
+
+        private String sqlCase(CaseExprContext c) {
+            "CASE ${c.operand ? sql(c.operand) + ' ' : ''}${c.whenClause().collect { "WHEN ${sql(it.condition)} THEN ${sql(it.result)}" }.join(' ')}${c.elseResult ? " ELSE ${sql(c.elseResult)}" : ''} END"
+        }
+
+        private String call(FunctionCallContext c) {
+            if (c.DISTINCT() || c.withinGroup() || c.filterClause() || c.overClause()) throw unknown(c)
+            List<ExprContext> given = c.expr()
+            String fn = name(c)
+            if (fn == 'COUNT' && c.STAR()) return 'COUNT(*)'
+            if (c.STAR()) throw unknown(c)
+            if (fn == 'AGG') return names.apply(references(given[0])[0])
+            List<String> a = given.collect { sql(it) }
+            switch ("$fn/${a.size()}".toString()) {
+                case 'SUM/1': case 'COUNT/1': case 'MIN/1': case 'MAX/1':
+                case 'ABS/1': case 'FLOOR/1': case 'CEIL/1': case 'SQRT/1': case 'NULLIF/2':
+                    return "$fn(${a.join(', ')})"
+                case 'AVG/1': return "AVG(CAST(${a[0]} AS DOUBLE))"           // SQL's average of integers is an integer
+                case 'CEILING/1': return "CEIL(${a[0]})"
+                case 'IFNULL/2': case 'NVL/2': return "COALESCE(${a.join(', ')})"
+                case 'IF/3': case 'IFF/3': return "CASE WHEN ${a[0]} THEN ${a[1]} ELSE ${a[2]} END"
+                case 'NVL2/3': return "CASE WHEN ${a[0]} IS NOT NULL THEN ${a[1]} ELSE ${a[2]} END"
+                case 'ZEROIFNULL/1': return "COALESCE(${a[0]}, 0)"
+                case 'NULLIFZERO/1': return "NULLIF(${a[0]}, 0)"
+                default:
+                    if (fn == 'COALESCE' && a) return "COALESCE(${a.join(', ')})"
+                    throw unknown(c)
+            }
+        }
+    }
+}

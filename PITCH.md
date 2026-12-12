@@ -121,8 +121,9 @@ filters, on the CPU or the GPU. They aren't called per row over the network.
 - **An MCP server.** Xolve's MCP server gives agents that discipline as tools: list the tables,
   explain a query, run SQL. An agent gets the plan and the refusal reason as readily as the rows.
   Claude Code or any other MCP client launches it with one command.
-- **Governed metrics** come next, through Apache Ossie (incubating), the semantic layer: an agent
-  asks for "fraud exposure by region" in governed terms, and Xolve answers it as one fused query.
+- **Governed metrics (a spike),** through Apache Ossie (incubating), the semantic layer: ask for a metric by
+  name, and Xolve answers it as one query, or declines. On Ossie's own compliance suite, 44 of 53 cases
+  pass, 9 are declined and none is wrong. Offering the metrics to agents comes next.
 
 **What Xolve leaves to others:**
 - **Storage and serving:** full-text search, BM25, approximate nearest-neighbour indexes and

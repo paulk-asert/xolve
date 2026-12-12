@@ -103,7 +103,7 @@ svg.append(band(y, 46, 'YOUR APPLICATIONS', [('APACHE SUPERSET: dashboards over 
                 '#f8fafc', '#64748b', '#334155'))
 y += 58
 # a semantic layer the applications and agents ask, which asks the engines (DESIGN.md section 8)
-svg.append(band(y, 46, 'SEMANTIC LAYER', [('APACHE OSSIE (incubating): one definition of each metric, for BI and AI agents', True)],
+svg.append(band(y, 46, 'SEMANTIC LAYER', [('APACHE OSSIE (incubating): one definition of each metric, asked for by name', False)],
                 '#fffbeb', '#d97706', '#92400e'))
 y += 58
 svg.append(band(y, 46, 'ORCHESTRATION', [('APACHE AIRFLOW (Java SDK): schedules whole jobs', False),

@@ -1,2 +1,6 @@
 Xolve
 Copyright 2026 Paul King and contributors
+
+The xolve-ossie module includes the expression grammar, and its tests the compliance suite, of
+Apache Ossie (incubating)
+Copyright 2026 The Apache Software Foundation

@@ -798,6 +798,20 @@ df = x.query("SELECT region, SUM(price * qty) AS revenue FROM sales GROUP BY reg
 Apache Hamilton dataflow runs its SQL-shaped nodes in Xolve and the rest in pandas.
 [§5j](DESIGN.md#5j-built-python-through-arrow-flight-xolve-flight)
 
+### Metrics by name, from an Apache Ossie model
+
+```groovy
+def ossie = new XolveOssie(OssieModel.load(Path.of('retail_model.ossie.yaml')))
+        .table('retail.orders', orders).table('retail.customers', customers)
+ossie.query(dimensions: ['customers.region'], metrics: ['orders.total_revenue'], filters: ['orders.amount > 100'])
+```
+
+A spike. The model says what `total_revenue` means and how orders relate to customers; the question names them, with
+no SQL. Xolve answers it as one query, or declines with Ossie's error code and the reason: a customers table
+with a repeated key is declined, as its orders would count twice. On Ossie's own compliance suite
+(`./gradlew :xolve-ossie:test`), 44 of 53 cases pass, 9 are declined (metrics of more than one dataset) and none is
+wrong. [§5zzb](DESIGN.md#5zzb-built-a-spike-apache-ossie-metrics-answered-by-xolve-xolve-ossie)
+
 ### An MCP server, for agents
 
 ```
@@ -1086,8 +1100,6 @@ lines DolphinScheduler hands to the next task:
 
 The dashed items in the [overview diagram](docs/img/xolve-overview.svg), and [DESIGN.md §7](DESIGN.md#7-roadmap):
 
-* **Apache Ossie (incubating):** a semantic layer, where a metric request compiles to one fused
-  Xolve query.
 * **Agents:** Apache Burr (incubating) in Python, and Embabel and Spring AI Agent on the JVM, for AI agents and LLM apps
   calling Xolve queries and jitLLM steps.
 * **Velox as a peer engine** through the Arrow C Data Interface, and a Groovy dataflow DAG for

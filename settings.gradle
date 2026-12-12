@@ -36,6 +36,9 @@ include 'xolve-fluss'
 // Apache Ignite 2: a cache's partitions as Xolve batches, with GROUP BYs run on each node (a spike)
 include 'xolve-ignite'
 
+// Apache Ossie (incubating) semantic models: dimensions and metrics by name, answered by Xolve (a spike)
+include 'xolve-ossie'
+
 // Xolve as an Apache Kyuubi JDBC engine (through its Arrow Flight SQL service)
 include 'xolve-kyuubi'
 
