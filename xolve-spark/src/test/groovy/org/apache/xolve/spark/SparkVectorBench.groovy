@@ -6,7 +6,8 @@ import org.apache.spark.sql.SparkSession
  * Spark's vector similarities with and without Xolve: 384-dimension embeddings (a small sentence
  * model's size), VECTOR_COSINE_SIMILARITY of each against a constant into Spark's no-op sink, and
  * the best ten. Spark alone, Xolve on the CPU (exact), and on the GPU (in float, drift allowed, when
- * the device has no fp64). Best of five, after a warm-up; Xolve's kernel time is the five runs' mean.
+ * the device has no fp64). Best of five, after a warm-up; the parts of Xolve's time are the
+ * five runs' mean, summed over the two tasks: waiting for Spark's scan, staging, the kernel, the output.
  * <pre>
  * gradle :xolve-spark:sparkVectorBench -Pargs="/path/for/data 100000"
  * </pre>
@@ -46,10 +47,12 @@ class SparkVectorBench {
                     def run = { name == 'all' ? spark.sql(sql).write().format('noop').mode('overwrite').save() : spark.sql(sql).collectAsList() }
                     run()
                     String decision = XolvePlanning.decisions.find { it.startsWith('offload') || it.startsWith('keep') } ?: '-'
-                    long kernel0 = XolveBatchIterator.kernelNanos.get()
+                    def counters = [input: XolveBatchIterator.inputNanos, stage: XolveBatchIterator.stageNanos, kernel: XolveBatchIterator.kernelNanos, output: XolveBatchIterator.outputNanos]
+                    counters.values().each { it.set(0) }
                     long best = (1..5).collect { long t0 = System.nanoTime(); run(); (System.nanoTime() - t0).intdiv(1_000_000) }.min()
-                    long kernel = (XolveBatchIterator.kernelNanos.get() - kernel0).intdiv(5_000_000)
-                    println String.format('%-6s %-12s %6d   %s', name, mode, best, conf.enabled == 'false' ? '' : "kernel ${kernel} ms a run; $decision")
+                    // per run, summed over the two tasks: half of it is about the wall time
+                    String parts = counters.collect { String c, v -> String.format('%s %.0f', c, v.get() / 5e6d) }.join(', ')
+                    println String.format('%-6s %-12s %6d   %s', name, mode, best, conf.enabled == 'false' ? '' : "$parts; ${decision.take(60)}")
                 }
             }
         } finally {

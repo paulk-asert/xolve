@@ -3673,9 +3673,21 @@ partial aggregate over them (§5zg), in Spark's arithmetic.
 
 **Not yet:**
 * ~~Spark's `ORDER BY ... LIMIT` as Xolve's top-k~~ (built: §5zw);
-* staging straight from Spark's contiguous child vector, rather than array by array;
+* ~~staging straight from Spark's contiguous child vector, rather than array by array~~ (measured,
+  and not worth it: see below);
 * Spark 4.3's nearest-by join (by similarity or distance), which Spark rewrites into a cross join
   and a top k per left row: a batch of queries against a table, made for a kernel.
+
+**Where the time goes** (the best ten of 100,000 embeddings, CPU backend, warm; `sparkVectorBench`
+prints it). Summed over the two tasks, a run waits about 85 ms for Spark's Parquet reader, stages for
+13 ms and computes for 20 ms, in 82 to 85 ms on the clock. Two ideas were tried and dropped:
+* **One copy per batch** instead of one per array saved 1 to 2 ms of the 13, which didn't show in the
+  total. Spark's vectors hand out their floats as a new array either way.
+* **Xolve's own scan** took 43 ms on two threads for as many vectors stored in its own layout, about
+  what Spark's reader takes. So reading `ARRAY<FLOAT>` itself would gain nothing by itself.
+
+A query that scores each row once is therefore bound by reading. What would change that is more
+arithmetic per row read, as in the nearest-by join, where every row is scored against every query.
 
 ## 5zw. Built: Spark's `ORDER BY ... LIMIT k` over Xolve
 

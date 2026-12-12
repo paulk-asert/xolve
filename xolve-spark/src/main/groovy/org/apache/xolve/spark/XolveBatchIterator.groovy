@@ -121,7 +121,12 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
     }
 
     boolean hasNext() {
-        if (input != null) return input.hasNext()
+        if (input != null) {
+            long start = System.nanoTime()
+            boolean more = input.hasNext()
+            inputNanos.addAndGet(System.nanoTime() - start)
+            return more
+        }
         if (scanned == null && !done) {
             if (scan == null) openScan()
             long start = System.nanoTime()
@@ -238,7 +243,10 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
         int n
         ColumnarBatch sparkBatch = null
         if (input != null) {
+            long arrived = System.nanoTime()
             def batch = input.next()
+            long staging = System.nanoTime()
+            inputNanos.addAndGet(staging - arrived)
             sparkBatch = batch
             n = batch.numRows()
             if (batch.numCols() > 0) inputVectors << batch.column(0).getClass().simpleName
@@ -256,6 +264,7 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
                 else test.fill({ int r -> cv.isNullAt(r) ? (byte[]) null : cv.getUTF8String(r).getBytes() } as java.util.function.IntFunction<byte[]>, hostCols[name], n)
             }
             this.batch.rowCount = n
+            stageNanos.addAndGet(System.nanoTime() - staging)
             in = (0..<batch.numCols()).collect { int i -> batch.column(i) } as ColumnVector[]
         } else {
             if (!hasNext()) throw new NoSuchElementException()
@@ -282,6 +291,8 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
     }
 
     static final AtomicLong scanNanos = new AtomicLong(), outputNanos = new AtomicLong()
+    /** over Spark's batches: waiting for the child (its scan decodes then), and copying the kernel's inputs */
+    static final AtomicLong inputNanos = new AtomicLong(), stageNanos = new AtomicLong()
     /** the classes of the column vectors Spark handed over (ArrowColumnVector from an Arrow cache, say), for the demos */
     static final Set<String> inputVectors = java.util.concurrent.ConcurrentHashMap.newKeySet()
     /** columns staged buffer to buffer from Arrow vectors (the demos' counter) */

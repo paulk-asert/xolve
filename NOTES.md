@@ -285,6 +285,9 @@ roadmap item 11 has what Xolve would need.
 * *§5zw: a test of a tie needs the winner to come last.* Two versions of the test for -0.0 passed with
   the bug in place: the zeros weren't at the cut-off, and then the winning rows came before the bar
   had risen. Breaking the code on purpose showed both.
+* *§5zv: staging isn't the cost of a vector query under Spark, reading is*: about 85 ms of task time
+  against 13 ms staging and 20 ms in the kernel. A bulk copy and Xolve's own scan were both measured
+  before building anything, and neither would have helped.
 * *§5zv: Hadoop's output committer on exFAT* fails (`.__temporary does not exist`): the AppleDouble
   files again. Spark writes its benchmark data to the internal disk.
 * *Flaky:* `XolveFlussTest` once failed in CI with `NotLeaderOrFollowerException`, from Fluss's
