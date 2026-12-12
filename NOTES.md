@@ -285,6 +285,14 @@ roadmap item 11 has what Xolve would need.
 * *§5zw: a test of a tie needs the winner to come last.* Two versions of the test for -0.0 passed with
   the bug in place: the zeros weren't at the cut-off, and then the winning rows came before the bar
   had risen. Breaking the code on purpose showed both.
+* *[§5zx](DESIGN.md#5zx-built-spark-43s-nearest-by-join): Spark's nearest-by join* carries both vectors through every
+  pair and sorts the pairs: its cost is moving data, not scoring it. It also estimates a filtered table
+  by its files, so a few queries picked from a large table aren't broadcast.
+* *§5zx: giving up rows for memory must not give up their scores.* The first version started each query
+  afresh after sending its rows on, so nearly every later row was kept, and Spark's final sort ran out
+  of heap. A partial result can drop its rows as long as it keeps what later rows must beat.
+* *§5zx: with one partition, Spark 4.3 merges the partial and final aggregate* into one (Complete), so a
+  rule that looks for a partial aggregate doesn't see it. Other Xolve rules (§5zg) may miss it too.
 * *§5zv: staging isn't the cost of a vector query under Spark, reading is*: about 85 ms of task time
   against 13 ms staging and 20 ms in the kernel. A bulk copy and Xolve's own scan were both measured
   before building anything, and neither would have helped.

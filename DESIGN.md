@@ -3675,8 +3675,8 @@ partial aggregate over them (§5zg), in Spark's arithmetic.
 * ~~Spark's `ORDER BY ... LIMIT` as Xolve's top-k~~ (built: §5zw);
 * ~~staging straight from Spark's contiguous child vector, rather than array by array~~ (measured,
   and not worth it: see below);
-* Spark 4.3's nearest-by join (by similarity or distance), which Spark rewrites into a cross join
-  and a top k per left row: a batch of queries against a table, made for a kernel.
+* ~~Spark 4.3's nearest-by join (by similarity or distance), which Spark rewrites into a cross join
+  and a top k per left row~~ (built: §5zx).
 
 **Where the time goes** (the best ten of 100,000 embeddings, CPU backend, warm; `sparkVectorBench`
 prints it). Summed over the two tasks, a run waits about 85 ms for Spark's Parquet reader, stages for
@@ -3687,7 +3687,7 @@ prints it). Summed over the two tasks, a run waits about 85 ms for Spark's Parqu
   what Spark's reader takes. So reading `ARRAY<FLOAT>` itself would gain nothing by itself.
 
 A query that scores each row once is therefore bound by reading. What would change that is more
-arithmetic per row read, as in the nearest-by join, where every row is scored against every query.
+arithmetic per row read, as in the nearest-by join, where every row is scored against every query (§5zx).
 
 ## 5zw. Built: Spark's `ORDER BY ... LIMIT k` over Xolve
 
@@ -3747,6 +3747,85 @@ Dropping ties, ranking NULLs at the wrong end or ranking -0.0 below 0.0 each mak
 where the Parquet statistics could skip whole row groups once the bar is high enough; and over a
 join (§5e).
 
+## 5zx. Built: Spark 4.3's nearest-by join
+
+```sql
+SELECT q.id, d.id, d.title
+FROM questions q JOIN docs d EXACT NEAREST 10 BY SIMILARITY vector_cosine_similarity(q.emb, d.emb)
+```
+
+Spark 4.3 rewrites this into a join of every query with every row, a sort of all the pairs by query, and
+`MAX_BY(struct(d.*), score, 10)` per query. Both embeddings travel with each pair, about 3 KB at 384
+dimensions, so 100 queries against 100,000 rows put roughly 30 GB through a sort to find 1,000 rows.
+
+**Xolve replaces the join, the sort and the partial aggregate with one node,** `XolveNearestExec`
+(`SparkNearest`). Each task reads a row once, scores it against every query, and keeps it only if it is
+among some query's best k so far.
+
+* **Spark still finishes the job.** One row per query leaves each task, in the layout of Spark's own
+  partial `MAX_BY` buffers (values, scores and a heap of slot numbers). Spark's shuffle, final aggregate
+  and everything above are untouched, as with partial aggregates (§5zg).
+* **The scores are Spark's, bit for bit:** its double sums in blocks of eight (§5zv), with each vector's
+  norm computed once rather than once per pair. A pair that arithmetic doesn't cover (another length, a
+  NULL element, an empty vector) is evaluated by Spark's own expression, so its errors are Spark's too.
+* **Ties:** Spark doesn't define which of several equal scores it keeps. Neither does Xolve.
+* **Few rows are copied.** Batches are read in place, and a row becomes a Spark row once, when a query
+  first keeps it, however many queries do.
+* **Memory is asked of Spark.** The rows kept count against the task's execution memory. When Spark has
+  no more, the rows so far go out as partial results and their scores stay, so a later row must still
+  beat them.
+* **One partition, no shuffle:** Spark then plans a single complete aggregate. Its final half goes back
+  over Xolve's node, whose rows are sorted by query first.
+* **Written by hand,** `MAX_BY(d.id, score, 10)` or `MIN_BY` over a cross join gets the same node.
+
+It runs on the CPU whatever `spark.xolve.backend` says. `spark.xolve.nearest=false` turns it off.
+
+**What stays with Spark, with the reason:**
+* `LEFT OUTER`, and a join with a condition;
+* a ranking other than one of the three vector functions between a column of each side;
+* a join where the queries aren't the side Spark broadcasts. Above `spark.sql.autoBroadcastJoinThreshold`
+  (10 MB) Spark plans a `CartesianProduct`. It judges a filtered table by the size of its files, so
+  queries picked out of a large table count as large: put them in a table of their own;
+* Spark 4.2, which has `MAX_BY` with a k but sums its vectors in float.
+
+**Measured** (`gradle :xolve-spark:sparkNearestBench`: the best 10 of 100,000 embeddings of 384
+dimensions, local[2], Apple M4 Pro, best of 3 in each of two runs, ms):
+
+| queries | Spark's join | Spark, written by hand | Xolve |
+|---|---|---|---|
+| 10 | 962, 1,130 | 808, 778 | 184, 166 |
+| 100 | 40,910 (see below) | 9,527, 9,404 | 630, 648 |
+| 1,000 | not run | not run | 5,404, 5,329 |
+
+* **Written by hand** means scoring inside the join and passing only ids to `MAX_BY`, the best we found
+  in plain Spark SQL. With 100 queries Xolve is about 15 times faster than that, and about 60 times
+  faster than Spark's own join.
+* **The 40,910** is from an earlier session the same day, best of 2, and wasn't repeated: that join
+  spills tens of GB (the benchmark's `all` argument runs it).
+* **What's left is arithmetic.** The scoring and a top 10 alone, in a plain loop over arrays on two
+  threads, took 507 ms for 100 queries, without reading the table.
+
+**Tested** (`SparkNearestTest`, `SparkNearestMemoryTest`): against Spark alone, with adaptive execution on
+and off, the same rows in the same order within each query:
+* the three metrics, greatest and least, `EXACT` and `APPROX`, the arguments either way round;
+* NULL and zero vectors, NULL elements, a NaN, a value of 1e38, and Spark's error for a wrong length;
+* every column of both sides, filtered and computed inputs, fewer rows than k, and none;
+* 500 rows with five distinct vectors (the same scores, and no row twice);
+* one partition, and queries sharing a group;
+* a Spark with 19 MB of execution memory, where 36 MB of rows are kept;
+* each refusal.
+
+Ranking NaN least, leaving the heap out of order, or leaving the rows unsorted without a shuffle each
+makes a test fail.
+
+**Not yet:**
+* `LEFT OUTER`, and query tables too large to broadcast;
+* any other ranking expression (the nearest time or price, say), where Spark would evaluate the score
+  and Xolve would still save the sort;
+* the GPU. Exact scores need fp64, which Apple's GPUs lack, so it would be for NVIDIA, or for float
+  scores where drift is allowed;
+* several queries scored at a time in one loop, which should use the CPU's vector units better.
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -3786,7 +3865,7 @@ join (§5e).
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zw; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zx; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -3891,7 +3970,9 @@ builds on.
     `COSINE_SIMILARITY` and `EMBED`, ORDER BY ... LIMIT as Xolve's top-k (§5zt); an IVF index, used
     in SQL by `COSINE_SIMILARITY_APPROXIMATE` (§5zu); Spark 4.3's own vector functions run in Xolve's
     kernels in Spark's arithmetic, bit for bit (§5zv), and its ORDER BY ... LIMIT gets only the rows
-    that can be in the answer (§5zw). Next: `EMBED` of a column (`Query.embed` from SQL); for the index, a faster build (assignment in a
+    that can be in the answer (§5zw); its nearest-by join scores each row once against every query,
+    with no sort of the pairs (§5zx). Next: for that join, `LEFT OUTER`, larger query tables, other
+    rankings and NVIDIA GPUs; `EMBED` of a column (`Query.embed` from SQL); for the index, a faster build (assignment in a
     kernel), indexes the vector stores keep up to date as documents come, product quantisation for
     memory, and a fixed cost per query below 10 ms. More jitNN operators: ONNX sessions,
     scoring models (float outputs), fit as a query step; `Tensor.of(FloatArray...)` upstream (§5c).

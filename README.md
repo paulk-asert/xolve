@@ -55,7 +55,8 @@ expressions and lands in the one fused kernel; one it can't goes back to its eng
     with an IVF index for approximate search when asked for by name ([§5zu](DESIGN.md#5zu-built-an-ivf-vector-index-vectorindex)),
     and Spark 4.3's own `vector_cosine_similarity` and friends in Xolve's kernels, bit for bit as Spark computes them
     ([§5zv](DESIGN.md#5zv-built-sparks-vector-functions-under-the-spark-rule)), with only the rows that can be in an
-    `ORDER BY ... LIMIT` going on to Spark ([§5zw](DESIGN.md#5zw-built-sparks-order-by--limit-k-over-xolve));
+    `ORDER BY ... LIMIT` going on to Spark ([§5zw](DESIGN.md#5zw-built-sparks-order-by--limit-k-over-xolve)), and its nearest-by join
+    without a sort of every pair: 100 queries against 100,000 embeddings in 0.6 s rather than 41 s ([§5zx](DESIGN.md#5zx-built-spark-43s-nearest-by-join));
   - **feeding the systems that serve AI:** scores handed to Pinot ([§5zf](DESIGN.md#5zf-built-apache-pinot-as-the-serving-layer-xolve-pinot)),
     fresh data from Kafka and Fluss, and embeddings computed where Xolve scans (`Query.embed`) and loaded
     into Doris's vector index, where a local agent searches them and asks Xolve for exact numbers
@@ -182,7 +183,7 @@ are in its header comment).
 | `xolve-ginq/` | GINQ's SQL backend (GEP-26, a Groovy 7 preview) over Xolve's Flight SQL service and Apache Doris; only built when the Groovy 7 snapshot is in `~/.m2`, see DESIGN.md §5zk |
 | `xolve-airflow/` | the demo query as an Airflow 3.4 Dag (Java SDK, declared in Groovy), see its README |
 | `xolve-hop/` | Apache Hop (a spike): a Xolve query as a transform of a Hop pipeline, against Hop's own transforms, see DESIGN.md §5zs |
-| `xolve-spark/` | Xolve under Spark SQL: a `ColumnarRule` extension (Scala glue, Groovy translator and runtime) with partial aggregates inside Xolve's node, Spark's vector functions in Spark's arithmetic, a head start on `ORDER BY ... LIMIT`, the same behind Apache Kyuubi and with Apache Celeborn's shuffle, see DESIGN.md §5e, §5zg, §5zh, §5zj, §5zv, §5zw |
+| `xolve-spark/` | Xolve under Spark SQL: a `ColumnarRule` extension (Scala glue, Groovy translator and runtime) with partial aggregates inside Xolve's node, Spark's vector functions in Spark's arithmetic, a head start on `ORDER BY ... LIMIT`, Spark 4.3's nearest-by join, the same behind Apache Kyuubi and with Apache Celeborn's shuffle, see DESIGN.md §5e, §5zg, §5zh, §5zj, §5zv, §5zw, §5zx |
 | `xolve-jitnn/` | jitNN models inside queries: zero-copy tensors over Arrow columns, k-means demo (needs jitNN installed locally and JDK 25, see DESIGN.md §5c) |
 
 ## Running
@@ -237,6 +238,7 @@ Spark SQL through the extension, and through Apache Gluten:
 ./gradlew :xolve-spark:sparkDemo -Pargs="rows=10000000 only=polynomial batch=1048576"   # one query, bigger batches
 ./gradlew :xolve-spark:sparkVectorBench -Pargs="/path/for/data 100000"   # vector_cosine_similarity: Spark alone, Xolve CPU and GPU
 ./gradlew :xolve-spark:sparkTopKBench -Pargs="/path/for/data 20000000 100000"   # ORDER BY ... LIMIT: Spark alone, Xolve without and with top k
+./gradlew :xolve-spark:sparkNearestBench -Pargs="/path/for/data 100000"   # nearest-by join: Spark alone, written by hand, and Xolve
 ./gradlew :xolve-spark:sparkVectorGpu                            # Spark's vector functions on the device against Spark alone
 ./gradlew :xolve-spark:kyuubiDemo   # Spark through Apache Kyuubi (downloads Kyuubi and Spark, ~0.85 GB, once; macOS/Linux)
 ./gradlew :xolve-spark:celebornDemo # Spark's shuffle through Apache Celeborn (downloads Celeborn, ~0.43 GB, once; macOS/Linux)

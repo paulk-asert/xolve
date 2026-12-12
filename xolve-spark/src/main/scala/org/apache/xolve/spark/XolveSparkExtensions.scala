@@ -4,16 +4,18 @@ import org.apache.spark.TaskContext
 import org.apache.spark.rdd.RDD
 import org.apache.spark.sql.{SparkSession, SparkSessionExtensions}
 import org.apache.spark.sql.catalyst.InternalRow
-import org.apache.spark.sql.catalyst.expressions.{Alias, And, Attribute, AttributeSet, Expression, IsNotNull, NamedExpression, Predicate, UnsafeProjection}
+import org.apache.spark.sql.catalyst.expressions.{Alias, And, Ascending, Attribute, AttributeSet, Expression, IsNotNull, JoinedRow, NamedExpression, Predicate, SortOrder, UnsafeProjection}
 import org.apache.spark.sql.catalyst.rules.Rule
-import org.apache.spark.sql.execution.{BinaryExecNode, ColumnarRule, ColumnarToRowExec, InputAdapter, WholeStageCodegenExec, FileSourceScanExec, FilterExec, LeafExecNode, ProjectExec, SparkPlan, TakeOrderedAndProjectExec, UnaryExecNode}
-import org.apache.spark.sql.execution.joins.{BroadcastHashJoinExec, XolveBroadcastRows}
-import org.apache.spark.sql.execution.aggregate.HashAggregateExec
-import org.apache.spark.sql.catalyst.expressions.aggregate.Partial
+import org.apache.spark.sql.execution.{BinaryExecNode, ColumnarRule, ColumnarToRowExec, InputAdapter, WholeStageCodegenExec, FileSourceScanExec, FilterExec, LeafExecNode, ProjectExec, SortExec, SparkPlan, TakeOrderedAndProjectExec, UnaryExecNode}
+import org.apache.spark.sql.execution.exchange.ShuffleExchangeLike
+import org.apache.spark.sql.execution.joins.{BroadcastHashJoinExec, BroadcastNestedLoopJoinExec, XolveBroadcastRows}
+import org.apache.spark.sql.execution.aggregate.{HashAggregateExec, SortAggregateExec}
+import org.apache.spark.sql.catalyst.expressions.aggregate.{AggregateExpression, AggregateMode, Complete, Final, MaxMinByK, Partial}
 import org.apache.spark.sql.catalyst.optimizer.BuildRight
-import org.apache.spark.sql.catalyst.plans.{Inner, LeftSemi}
-import org.apache.spark.sql.catalyst.plans.physical.{Distribution, Partitioning}
+import org.apache.spark.sql.catalyst.plans.{Inner, InnerLike, LeftSemi}
+import org.apache.spark.sql.catalyst.plans.physical.{Distribution, Partitioning, SinglePartition, UnknownPartitioning}
 import org.apache.spark.sql.execution.datasources.parquet.ParquetFileFormat
+import org.apache.spark.sql.types.DataType
 import org.apache.spark.sql.vectorized.ColumnarBatch
 
 import scala.jdk.CollectionConverters._
@@ -24,7 +26,7 @@ import scala.reflect.ClassTag
  * {{{
  *   spark.sql.extensions=org.apache.xolve.spark.XolveSparkExtensions
  *   spark.xolve.backend=gpu|cpu   spark.xolve.minCost=40   spark.xolve.scan=true   spark.xolve.batchSize=65536
- *   spark.xolve.partialAgg=true   spark.xolve.allowDrift=false   spark.xolve.topK=true
+ *   spark.xolve.partialAgg=true   spark.xolve.allowDrift=false   spark.xolve.topK=true   spark.xolve.nearest=true
  * }}}
  * Before Spark inserts its row/columnar transitions, Project and Filter nodes are replaced when
  * Xolve can reproduce Spark's result; otherwise the plan is left alone and the reason logged:
@@ -36,6 +38,8 @@ import scala.reflect.ClassTag
  *    (`spark.xolve.partialAgg=true`, the default)
  *  - Spark's ORDER BY ... LIMIT directly over either: [[XolveTopKExec]] under it, which passes on
  *    only the rows that can be among the best k (`spark.xolve.topK=true`, the default)
+ *  - Spark 4.3's nearest-by join on a vector similarity, its queries broadcast: [[XolveNearestExec]]
+ *    in place of the cross join, the sort and the partial aggregate (`spark.xolve.nearest=true`, the default)
  */
 class XolveSparkExtensions extends (SparkSessionExtensions => Unit) {
   override def apply(extensions: SparkSessionExtensions): Unit =
@@ -170,8 +174,60 @@ case class XolveOverrides(session: SparkSession) extends Rule[SparkPlan] {
           h
       }
     }
-    val aggs = if (!conf.get("spark.xolve.partialAgg", "true").toBoolean) plan
-      else plan.transformUp { case h: HashAggregateExec if partial(h) => replaceAgg(h) }
+    // Spark 4.3's nearest-by join (and MAX_BY(x, score, k) written over a cross join): the partial
+    // aggregate, its sort and the join of every pair below it become one node. The node puts its rows
+    // out a query at a time, in no order, so they are sorted as Spark's aggregate left them unless a
+    // shuffle is next, which is the usual case
+    def replaceNearest(h: SortAggregateExec): SparkPlan = {
+      val input = h.child match { case SortExec(_, false, below, _) => below; case below => below }
+      val (list, join) = input match {
+        case ProjectExec(l, j: BroadcastNestedLoopJoinExec) => (l, j)
+        case j: BroadcastNestedLoopJoinExec => (Nil, j)
+        case other =>
+          XolvePlanning.record(s"keep Spark's nearest k: its pairs come from ${other.nodeName}, not from a join with a broadcast side")
+          return h
+      }
+      val aliases = list.collect { case a: Alias => a.exprId -> a.child }.toMap
+      def below(e: Expression): Expression = e.transformUp { case a: Attribute if aliases.contains(a.exprId) => aliases(a.exprId) }
+      val (queries, rows) = if (join.buildSide == BuildRight) (join.right, join.left) else (join.left, join.right)
+      val problem =
+        if (!join.joinType.isInstanceOf[InnerLike]) s"a ${join.joinType} join"
+        else if (join.condition.isDefined) s"a join on ${join.condition.get.sql}"
+        else null
+      val d = SparkNearest.decide(h.groupingExpressions.map { case a: Alias => below(a.child); case e => below(e) }.asJava,
+        h.aggregateExpressions.map(e => below(e).asInstanceOf[AggregateExpression]).asJava,
+        h.output.asJava, queries.output.asJava, rows.output.asJava, problem)
+      if (d == null) h
+      else SortExec(h.groupingExpressions.map(g => SortOrder(g.toAttribute, Ascending)), global = false,
+        XolveNearestExec(h.output, d.getSpec, d.getQueryColumns.asScala.toSeq, d.getValue, d.getScore, queries, rows,
+          if (join.buildSide == BuildRight) join.requiredChildDistribution.reverse else join.requiredChildDistribution))
+    }
+    // with one partition there is no shuffle, and Spark makes one aggregate of the two (Complete): the
+    // final half of it goes back over Xolve's node
+    def replaceComplete(h: SortAggregateExec): SparkPlan = {
+      val keys = h.groupingExpressions.map(_.toAttribute)
+      val buffers = h.aggregateExpressions.flatMap(_.aggregateFunction.inputAggBufferAttributes)
+      replaceNearest(h.copy(requiredChildDistributionExpressions = None, aggregateExpressions = h.aggregateExpressions.map(_.copy(mode = Partial)),
+        aggregateAttributes = buffers, resultExpressions = keys ++ buffers)) match {
+        case _: SortAggregateExec => h
+        case below => h.copy(groupingExpressions = keys, aggregateExpressions = h.aggregateExpressions.map(_.copy(mode = Final)),
+          initialInputBufferOffset = keys.length, child = below)
+      }
+    }
+    def nearestBy(h: SortAggregateExec, mode: AggregateMode): Boolean = h.initialInputBufferOffset == 0 &&
+      h.aggregateExpressions.forall(_.mode == mode) && h.aggregateExpressions.exists(_.aggregateFunction.isInstanceOf[MaxMinByK])
+    val nearest = if (!conf.get("spark.xolve.nearest", "true").toBoolean) plan
+      else plan.transformUp {
+        case h: SortAggregateExec if nearestBy(h, Partial) => replaceNearest(h)
+        case h: SortAggregateExec if nearestBy(h, Complete) => replaceComplete(h)
+      }.transformUp {
+        case e: ShuffleExchangeLike => e.child match {
+          case SortExec(_, false, x: XolveNearestExec, _) => e.withNewChildren(Seq(x))
+          case _ => e
+        }
+      }
+    val aggs = if (!conf.get("spark.xolve.partialAgg", "true").toBoolean) nearest
+      else nearest.transformUp { case h: HashAggregateExec if partial(h) => replaceAgg(h) }
 
     // then Project and Filter, top-down, so a Project over a Filter becomes one fused node rather
     // than two; if Xolve refuses a collapsed Project over a Project, the node is left as it is and
@@ -392,4 +448,80 @@ case class XolvePartialAggExec(output: Seq[Attribute], spec: SparkPartialAgg, ch
   override protected def withNewChildInternal(newChild: SparkPlan): XolvePartialAggExec = copy(child = newChild)
 
   override def simpleString(maxFields: Int): String = s"XolvePartialAgg $spec"
+}
+
+/**
+ * The k nearest rows to each of a broadcast table's vectors ([[SparkNearest]]), in place of Spark's
+ * cross join, sort and partial aggregate: each row of the streamed side is scored against every
+ * query as it is read, and one row per query goes on, in the layout of Spark's own partial aggregate.
+ */
+case class XolveNearestExec(output: Seq[Attribute], spec: SparkNearest, queryColumns: Seq[Expression], value: Expression,
+                            score: Expression, left: SparkPlan, right: SparkPlan, required: Seq[Distribution]) extends BinaryExecNode {
+
+  override def requiredChildDistribution: Seq[Distribution] = required
+
+  // the streamed side's partitions, though not its columns
+  override def outputPartitioning: Partitioning = right.outputPartitioning match {
+    case SinglePartition => SinglePartition
+    case p => UnknownPartitioning(p.numPartitions)
+  }
+
+  override protected def doExecute(): RDD[InternalRow] = {
+    val broadcast = left.executeBroadcast[Array[InternalRow]]()
+    val s = spec
+    val eval = XolveNearestEval(queryColumns, value, score, left.output, right.output, output.map(_.dataType))
+    columnar(right) match {
+      case Some(c) => c.executeColumnar().mapPartitionsWithIndex { (i, batches) =>
+        s.overBatches(batches.asJava, broadcast.value, eval.evaluator(i)).asScala
+      }
+      case None => right.execute().mapPartitionsWithIndex { (i, rows) =>
+        s.overRows(rows.asJava, broadcast.value, eval.evaluator(i)).asScala
+      }
+    }
+  }
+
+  // Spark puts a columnar-to-row transition between this row node and a columnar child: the batches
+  // are read instead, since few of their rows are ever needed as rows
+  private def columnar(p: SparkPlan): Option[SparkPlan] = p match {
+    case w: WholeStageCodegenExec => w.child match { case c: ColumnarToRowExec => columnar(c); case _ => None }
+    case c: ColumnarToRowExec => c.child match { case i: InputAdapter => Some(i.child); case other => Some(other) }
+    case _ => None
+  }
+
+  override protected def withNewChildrenInternal(newLeft: SparkPlan, newRight: SparkPlan): XolveNearestExec =
+    copy(left = newLeft, right = newRight)
+
+  override def simpleString(maxFields: Int): String = s"XolveNearest[cpu] $spec"
+}
+
+/** Spark's evaluation of what [[XolveNearestExec]] leaves to it: the queries' columns, the rows kept, odd pairs */
+case class XolveNearestEval(queryColumns: Seq[Expression], value: Expression, score: Expression,
+                            queries: Seq[Attribute], rows: Seq[Attribute], outputTypes: Seq[DataType]) {
+  def evaluator(partition: Int): SparkNearest.Evaluator = {
+    def projection(list: Seq[Expression], input: Seq[Attribute]): UnsafeProjection = {
+      val p = UnsafeProjection.create(list, input)
+      p.initialize(partition)
+      p
+    }
+    val ofQuery = projection(queryColumns, queries)
+    val ofRow = projection(Seq(value), rows)
+    lazy val ofPair = projection(Seq(score), queries ++ rows)
+    val toOutput = UnsafeProjection.create(outputTypes.toArray)
+    val types = queryColumns.map(_.dataType).toArray
+    val valueType = value.dataType
+    val pair = new JoinedRow
+    new SparkNearest.Evaluator {
+      override def queryColumns(query: InternalRow): InternalRow = ofQuery(query)
+      override def queryTypes(): Array[DataType] = types
+      override def value(row: InternalRow): AnyRef = {
+        val r = ofRow(row).copy()
+        if (r.isNullAt(0)) null else r.get(0, valueType)
+      }
+      override def score(query: InternalRow, row: InternalRow): java.lang.Float = {
+        val r = ofPair(pair(query, row))
+        if (r.isNullAt(0)) null else r.getFloat(0)
+      }
+      override def output(row: InternalRow): InternalRow = toOutput(row)
+    }
+  }
 }

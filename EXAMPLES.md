@@ -503,6 +503,20 @@ selected or not. On 20M rows ordered by `price * qty`, 208 rows reached Spark ra
 and the query ran about three times faster than on Spark alone.
 [§5zw](DESIGN.md#5zw-built-sparks-order-by--limit-k-over-xolve)
 
+For many questions at once, Spark 4.3 has a nearest-by join, and Xolve takes that too:
+
+```sql
+SELECT q.id, d.id, d.title
+FROM questions q JOIN docs d EXACT NEAREST 10 BY SIMILARITY vector_cosine_similarity(q.emb, d.emb)
+```
+
+Spark pairs every question with every document and sorts the pairs. Xolve reads each document once,
+scores it against every question and keeps each one's best ten, with Spark's scores bit for bit. For 100
+questions and 100,000 documents of 384 dimensions it took 0.6 s, against 41 s for Spark's join and 9.5 s
+for the fastest equivalent we could write by hand. The questions must be the side Spark broadcasts:
+under 10 MB by default, and best kept in a table of their own.
+[§5zx](DESIGN.md#5zx-built-spark-43s-nearest-by-join)
+
 ### Semantic filters: a model's yes/no per row, after the cheap work
 
 ```groovy

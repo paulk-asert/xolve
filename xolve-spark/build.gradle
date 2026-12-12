@@ -115,6 +115,16 @@ tasks.register('sparkTopKBench', JavaExec) {
     args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
 }
 
+tasks.register('sparkNearestBench', JavaExec) {
+    group = 'application'
+    description = "Spark 4.3's nearest-by join of query vectors with 384-dimension embeddings, with and without Xolve"
+    mainClass = 'org.apache.xolve.spark.SparkNearestBench'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = java21
+    jvmArgs(jvmFlags + extra + ['-Xmx6g'])
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}
+
 // Apache Kyuubi in front of Spark with Xolve's extension (DESIGN.md §5zh). kyuubiDist downloads Kyuubi and
 // Spark's binary releases into the root build directory once (checked against their SHA-512 files);
 // kyuubiDemo starts a Kyuubi server on localhost, whose Spark engine loads the extension from
