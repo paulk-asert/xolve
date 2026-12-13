@@ -4363,7 +4363,9 @@ runs of one small model on questions that use the example model's synonyms: they
 
 **Not done.**
 * The rest of the expression language that Ossie requires: `TIME` values, window functions, `CAST` to strings and integers, and
-  `REGEXP_LIKE`. Ossie doesn't say which regular expressions it takes, or whether one has to match the whole string, and engines differ on both.
+  `REGEXP_LIKE`. Ossie doesn't say which regular expressions it takes, or whether one has to match the whole string, and engines differ. The SQL
+  standard has no function of that name, but its `LIKE_REGEX` takes XQuery's regular expressions and matches any part of the string, which is the
+  meaning to give it: for patterns that mean the same in Java, with the rest declined.
 * Layer 2, ontologies, and metrics over a source that has measures of its own.
 * Tests of NULL on a string field of a joined dataset, which Xolve's kernels refuse.
 * Sources are matched by name to tables given in code. Ossie has no way to name a Parquet file yet (its issue 104).
@@ -4425,7 +4427,8 @@ builds on.
    * DECIMAL is built under the Spark rule (§5zz). Next for it: division and `ROUND`, and DECIMAL columns in
      Xolve's own queries, which have decimal constants (§5zm);
    * string-filtered GROUP BYs fused with the aggregate (§5d), with the codes' answers on the device;
-   * functions of two string columns, and string-to-string comparisons;
+   * functions of two string columns, string-to-string comparisons, and regular expressions (§5zzb);
+   * casts of numbers and dates to strings, and of floating point and decimals to integers;
    * TIMESTAMP is built in Xolve's own queries (§5zm). Next for it: TIMESTAMP WITH TIME ZONE, which is what Spark writes by
      default, and TIMESTAMP and the parts of dates under the Spark rule;
    * whole-number arithmetic and BIGINT columns are built in Xolve's own queries (§5zm). Next: the Spark rule's, and aggregates of DOUBLE fused into the kernel (§5d; filters and projections in double run on GPUs with fp64).
@@ -4538,8 +4541,8 @@ builds on.
      marked as generated in the plan.
 23. **Superset:** a chart over a time column, now that the grains are there (§5s, §5zm), and joins.
 24. **Apache Ossie (incubating)** (§5zzb passes Ossie's wide table suite and offers the metrics to agents through MCP, a
-    spike): enough to follow the specification until it settles. Left of the required language: the
-    other string functions, `TIME` values and window functions. The fraud
+    spike): enough to follow the specification until it settles. Left of the required language:
+    `CAST` to strings and integers, `REGEXP_LIKE` (§5zzb says what it could mean), `TIME` values and window functions, smallest first. The fraud
     demo's outputs (expected frauds, amount at risk) would make a model to show it with. Superset
     needs a design of its own: in Ossie a model isn't a SQL table. Ossie has no release yet, so each
     step follows a pinned commit; and Xolve's results on its suite are worth taking to the podling.
