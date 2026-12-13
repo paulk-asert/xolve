@@ -24,7 +24,8 @@ import xolve.expr.Lit
  * meaning, defined here: {@code XOLVE_DATE_TRUNC('month', d)}, the first day of the month (a week's is its
  * Monday); {@code XOLVE_DATEDIFF('month', a, b)}, the month boundaries from a to b; and
  * {@code XOLVE_DATEADD('month', n, d)}, n a constant, a shorter month giving its last day. The units are
- * year, quarter, month, week and day. All of them take a DATE: Xolve SQL has no TIMESTAMP yet.
+ * year, quarter, month, week and day. {@code CURRENT_DATE} is a constant before it gets here
+ * ({@link XolveSql#withCurrentDate}). All of them take a DATE: Xolve SQL has no TIMESTAMP yet.
  */
 @CompileStatic
 class DateFunctions {

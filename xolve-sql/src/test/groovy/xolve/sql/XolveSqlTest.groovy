@@ -166,6 +166,53 @@ class XolveSqlTest {
     }
 
     @Test
+    void currentDateIsTheSessionsDayOncePerStatement() {
+        // 20:00 on 31 January in UTC, already 1 February in Brisbane
+        def at = java.time.Clock.fixed(java.time.Instant.parse('2026-01-31T20:00:00Z'), java.time.ZoneOffset.UTC)
+        def sql = tables(new XolveSql()).clock(at)
+        def run = { String q -> sql.execute(q, new CpuBackend()).rows }
+        def days = (0..<2000).findAll { it % 13 != 0 }.collect { java.time.LocalDate.of(2026, 1, 1).plusDays(it % 75) }
+        def check = { java.time.LocalDate today ->
+            assert run('SELECT CURRENT_DATE AS d FROM orders LIMIT 1') == [[today]]
+            assert run('SELECT COUNT(*) AS n FROM orders WHERE sold_on = CURRENT_DATE') == [[days.count { it == today } as long]]
+            assert run("SELECT COUNT(*) AS n FROM orders WHERE sold_on > XOLVE_DATEADD('day', -7, CURRENT_DATE) AND sold_on <= CURRENT_DATE") ==
+                    [[days.count { it > today.minusDays(7) && it <= today } as long]]
+            assert run("SELECT MAX(XOLVE_DATEDIFF('day', sold_on, CURRENT_DATE)) AS v FROM orders") == [[days.collect { java.time.temporal.ChronoUnit.DAYS.between(it, today) as int }.max()]]
+            assert run('SELECT COUNT(*) AS n FROM orders WHERE EXTRACT(MONTH FROM sold_on) = EXTRACT(MONTH FROM CURRENT_DATE)') == [[days.count { it.monthValue == today.monthValue } as long]]
+            // in a subquery, and after a GROUP BY
+            assert run('SELECT COUNT(*) AS n FROM orders WHERE id IN (SELECT id FROM orders WHERE sold_on = CURRENT_DATE)') == [[days.count { it == today } as long]]
+            assert run('SELECT sold_on FROM orders GROUP BY sold_on HAVING sold_on >= CURRENT_DATE').size() == days.findAll { it >= today }.unique().size()
+        }
+        check(java.time.LocalDate.of(2026, 1, 31))
+        sql.timeZone('Australia/Brisbane')
+        check(java.time.LocalDate.of(2026, 2, 1))
+        // a constant, so it rules out row groups by their statistics
+        sql.clock(java.time.Clock.fixed(java.time.Instant.parse('2030-01-01T00:00:00Z'), java.time.ZoneOffset.UTC))
+        def none = sql.execute('SELECT id FROM orders WHERE sold_on = CURRENT_DATE', new CpuBackend())
+        assert none.rows == [] && none.profile.any { it.contains('pruned') }, none.profile
+        def e = org.junit.jupiter.api.Assertions.assertThrows(RexToXolve.Refused) { run('SELECT CURRENT_TIMESTAMP AS t FROM orders') }
+        assert e.message.contains('CURRENT_TIMESTAMP')
+    }
+
+    @Test
+    void aStatementOfSeveralQueriesHasOneDate() {
+        def now = [java.time.Instant.parse('2026-01-31T23:59:59Z')]
+        def ticking = new java.time.Clock() {
+            java.time.ZoneId getZone() { java.time.ZoneOffset.UTC }
+            java.time.Clock withZone(java.time.ZoneId z) { this }
+            java.time.Instant instant() { now[0] }
+        }
+        def sql = tables(new XolveSql()).clock(ticking)
+        def today = { sql.execute('SELECT CURRENT_DATE AS d FROM orders LIMIT 1', new CpuBackend()).rows[0][0] }
+        sql.statement {
+            assert today() == java.time.LocalDate.of(2026, 1, 31)
+            now[0] = now[0].plusSeconds(2)
+            assert today() == java.time.LocalDate.of(2026, 1, 31)
+        }
+        assert today() == java.time.LocalDate.of(2026, 2, 1)
+    }
+
+    @Test
     void aSumOfIntegersIsABigintAndNeverClamped() {
         write(dir.resolve('big.parquet'), 'message big { required int32 i; required int64 l; }',
                 (0..<10).collect { int n -> [i: 2_000_000_000 + n, l: (Object) (1L << 50) + n] })

@@ -77,6 +77,49 @@ class XolveSql {
     /** the most memory each query may use: bytes, or a string such as '512m' or '2g' */
     XolveSql memory(Object budget) { memoryBudget = xolve.memory.MemoryBudget.parse(budget); this }
 
+    /** what CURRENT_DATE reads: the time, and the session's time zone (the JVM's unless set) */
+    private java.time.Clock clock = java.time.Clock.systemDefaultZone()
+    private final ThreadLocal<java.time.LocalDate> statementDate = new ThreadLocal<>()
+
+    /** the session's time zone, which says what day CURRENT_DATE is: a {@link java.time.ZoneId}, or its name */
+    XolveSql timeZone(Object zone) {
+        clock = clock.withZone(zone instanceof java.time.ZoneId ? (java.time.ZoneId) zone : java.time.ZoneId.of(zone.toString()))
+        this
+    }
+
+    /** the time and time zone CURRENT_DATE reads, for a test or a report as of another day */
+    XolveSql clock(java.time.Clock clock) { this.clock = clock; this }
+
+    /** CURRENT_DATE: today in the session's time zone, or the enclosing {@link #statement}'s day */
+    java.time.LocalDate currentDate() { statementDate.get() ?: java.time.LocalDate.now(clock) }
+
+    /** runs several queries as one statement: they all have the same CURRENT_DATE, even past midnight */
+    public <T> T statement(Closure<T> body) {
+        if (statementDate.get() != null) return body()
+        statementDate.set(currentDate())
+        try {
+            body()
+        } finally {
+            statementDate.remove()
+        }
+    }
+
+    /**
+     * CURRENT_DATE as a literal. SQL evaluates it once for a whole statement; as a constant it can also
+     * prune row groups.
+     */
+    static RelNode withCurrentDate(RelNode rel, java.time.LocalDate date) {
+        def literal = rel.cluster.rexBuilder.makeDateLiteral(new org.apache.calcite.util.DateString(date.toString()))
+        def rex = new org.apache.calcite.rex.RexShuttle() {
+            org.apache.calcite.rex.RexNode visitCall(RexCall c) {
+                c.operator == org.apache.calcite.sql.fun.SqlStdOperatorTable.CURRENT_DATE ? literal : super.visitCall(c)
+            }
+        }
+        rel.accept(new org.apache.calcite.rel.RelHomogeneousShuttle() {
+            RelNode visit(RelNode node) { super.visit(node).accept(rex) }
+        })
+    }
+
     XolveSql table(String name, Path path) { table(name, new ParquetTable(path)) }
 
     /** the models AI_FILTER, AI_CLASSIFY and EMBED may name, in the order registered: the first of the kind a function needs is its default */
@@ -337,6 +380,7 @@ class XolveSql {
         subqueries.root = rel
         rel = org.apache.calcite.sql2rel.RelDecorrelator.decorrelateQuery(subqueries.findBestExp(),
                 org.apache.calcite.rel.core.RelFactories.LOGICAL_BUILDER.create(rel.cluster, null))
+        rel = withCurrentDate(rel, currentDate())
         def hep = new HepPlanner(new HepProgramBuilder()
                 .addRuleInstance(CoreRules.FILTER_PROJECT_TRANSPOSE)   // filters first: they fuse with what follows
                 // a join's conditions on one side run in that side's query (a dimension's filter is

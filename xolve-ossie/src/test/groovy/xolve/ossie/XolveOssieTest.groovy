@@ -34,6 +34,7 @@ datasets:
       - {name: weekday, expression: {sql: EXTRACT(DAYOFWEEK FROM s_day)}}
       - {name: due, expression: {sql: 'DATEADD(month, 1, s_day)'}}
       - {name: age, expression: {sql: "DATEDIFF(month, s_day, CAST('2026-02-01' AS DATE))"}}
+      - {name: since, expression: {sql: 'DATEDIFF(day, s_day, CURRENT_DATE())'}}
       - {name: kind, expression: {sql: LOWER(s_kind)}}
       - {name: elsewhere, expression: {nonportable_dialects: [{dialect: SNOWFLAKE, sql: s_id}]}}
     metrics:
@@ -59,6 +60,8 @@ datasets:
       - {name: tenth_day, expression: {sql: PERCENTILE_DISC(0.1) WITHIN GROUP (ORDER BY day DESC)}}
       - {name: middle_of_middles, expression: {sql: (MEDIAN(price) + PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY price)) / 2}}
       - {name: middle_day, expression: {sql: MEDIAN(day)}}
+      - {name: this_year, expression: {sql: COUNT(*) FILTER (WHERE YEAR(day) = YEAR(CURRENT_DATE))}}
+      - {name: freshness, expression: {sql: 'DATEDIFF(day, MAX(day), CURRENT_DATE)'}}
       - {name: spread, expression: {sql: STDDEV(price)}}
       - {name: weekend, expression: {sql: COUNT(*) FILTER (WHERE EXTRACT(DAYOFWEEK FROM day) > 5)}}
       - {name: pairs, expression: {sql: 'COUNT(DISTINCT shop, line)'}}
@@ -231,6 +234,26 @@ metrics:
         check([dimensions: ['sales.age'], metrics: ['sales.n']], { def d = day(it.s); [d == null ? null : (2026 - d.year) * 12 + 2 - d.monthValue] }, n)
         check([metrics: ['sales.n'], filters: ["sales.day >= DATE '2024-02-29' AND sales.day < DATEADD(year, 1, DATE '2024-02-29') AND MONTH(sales.day) = 2"]],
                 { def d = day(it.s); d != null && d >= java.time.LocalDate.of(2024, 2, 29) && d < java.time.LocalDate.of(2025, 2, 28) && d.monthValue == 2 }, { [] }, n)
+    }
+
+    @Test
+    void currentDateIsOneDayForAQuestion() {
+        def ossie = shop()
+        // two seconds on at each reading, from just before midnight
+        def today = java.time.LocalDate.of(2025, 3, 10)
+        def now = [java.time.Instant.parse('2025-03-10T23:59:59Z')]
+        def ticking = new java.time.Clock() {
+            java.time.ZoneId getZone() { java.time.ZoneOffset.UTC }
+            java.time.Clock withZone(java.time.ZoneId z) { this }
+            java.time.Instant instant() { def t = now[0]; now[0] = t.plusSeconds(2); t }
+        }
+        def ask = { Map q -> now[0] = java.time.Instant.parse('2025-03-10T23:59:59Z'); ossie.sql.clock(ticking); ossie.query(q).rows }
+        def days = sales.collect { day(it) }.findAll { it != null }
+        def since = { java.time.temporal.ChronoUnit.DAYS.between(it, today) as int }
+        assert ask(metrics: ['sales.n'], filters: ['sales.since >= 0 AND sales.since < 30']) == [[days.count { since(it) in 0..<30 } as long]]
+        assert ask(metrics: ['sales.this_year', 'sales.freshness']) == [[days.count { it.year == 2025 } as long, since(days.max())]]
+        // with a COUNT(DISTINCT ...) the metrics come from two SQL queries, then are put together here
+        assert ask(metrics: ['sales.this_year', 'sales.freshness', 'sales.shops']) == [[days.count { it.year == 2025 } as long, since(days.max()), sales*.s_shop.findAll { it != null }.unique().size() as long]]
     }
 
     @Test

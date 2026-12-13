@@ -93,7 +93,8 @@ Query.parquet('orders.parquet')
   dictionary codes, and hands the answer to the kernel as a number. So it combines with the
   numeric parts in one kernel, on the CPU or the GPU, and row groups are pruned by string min and
   max.
-* **Dates:** a DATE is a day count, an INT on the device. It comes out as a date.
+* **Dates:** a DATE is a day count, an INT on the device. It comes out as a date. SQL's `CURRENT_DATE` is
+  today in the JVM's time zone, or the one given to `XolveSql.timeZone(...)`.
 * **Under Spark** too: `WHERE category IN ('books', 'garden') AND ...` before the polynomial aggregate
   gives Spark's rows; with Xolve as the scan, 176 ms against Spark alone's 261 ms on 10M rows.
 

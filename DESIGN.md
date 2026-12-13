@@ -3006,6 +3006,11 @@ the host and its answer handed to the kernel as a number:
   between two dates. In SQL they are `EXTRACT`, `YEAR(d)` and its like, and `FLOOR(d TO MONTH)`, plus
   `XOLVE_DATE_TRUNC`, `XOLVE_DATEADD` and `XOLVE_DATEDIFF`, named so because engines disagree on what the plain
   names mean. In the DSL: `year(day) == 2024`, `trunc(day, 'month')`.
+* **`CURRENT_DATE`** in SQL is today in the session's time zone, as the standard has it:
+  `XolveSql.timeZone('Australia/Brisbane')`, or the JVM's zone. It is read once for a statement and becomes a
+  literal before planning, so it prunes row groups (§5w) as a date written out would.
+  `XolveSql.statement { }` makes several queries one statement, and `clock(...)` fixes the time, for tests and for
+  reports as of another day. `CURRENT_TIMESTAMP` waits for the TIMESTAMP type.
 * **How:** whole-number arithmetic on the day count, in the kernel. Groovy's `/` isn't a device's integer
   division, so each is done in float and then put right in ints, which makes the result exact however a
   GPU rounds. `DateFnTest` checks all 20 functions against `java.time` for every day from year 1 to year 9999, and
@@ -4152,8 +4157,10 @@ of each value, read off in order. So they are all exact, and hold every distinct
 
 **Dates and case.** `DATE_TRUNC`, `DATEADD`, `DATEDIFF` (boundaries crossed, not whole months elapsed), `EXTRACT`,
 `LOWER` and `UPPER` are Xolve's own (§5zm), with Ossie's meaning: its weeks start on a Monday, day 1. Its grammar reads the
-`day` of `DATEADD(day, 7, d)` as a column's name, so that is left out when a model's names are resolved. `CURRENT_DATE`
-is declined: the specification doesn't say in which time zone.
+`day` of `DATEADD(day, 7, d)` as a column's name, so that is left out when a model's names are resolved.
+`CURRENT_DATE` is SQL's (§5zm): Ossie's language builds on the SQL standard, and what its specification leaves out, the
+standard says. A question is one statement, so all the SQL queries it takes have the same date. `EXTRACT(WEEK ...)` is
+declined: it isn't one of the standard's fields, and Ossie doesn't say how its weeks are numbered.
 
 A relationship's cardinality is only the model's claim. If the customers table has a key twice, a plain join
 counts that customer's orders twice. So each joined dataset's keys are checked first, at the cost of a GROUP
@@ -4162,7 +4169,7 @@ BY for each join, and a repeated one is declined.
 **Checked.** `WideTableComplianceTest` runs Ossie's own suite, unchanged, at commit `ba526df` (13 December 2026,
 version 0.3.0.dev0). **All 53 cases pass**: 26 return rows, and 27 are questions that must be rejected with the right
 code. That is the whole suite for this layer, but not the whole language: any function below is still declined.
-The suite's tables have a few rows each, so `XolveOssieTest` (18 tests) compares with plain Groovy over 20,000: a chain
+The suite's tables have a few rows each, so `XolveOssieTest` (19 tests) compares with plain Groovy over 20,000: a chain
 of datasets, a composite key, computed fields, sums past an INTEGER, repeated keys, two datasets with groups the other
 lacks, months and weeks, medians of each group. Leaving out any of five of the steps above makes a test fail. That found two wrong
 answers in Xolve itself, for large integers (§5d). Ossie's lists of valid and invalid expressions parse as they say.

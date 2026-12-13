@@ -69,7 +69,7 @@ class XolveMcpServer {
     static final String INSTRUCTIONS = '''\
         Xolve runs SQL over Parquet (and other) tables, exactly as the SQL is typed, on the CPU or a GPU.
         Call list_tables first. Write standard SQL (Apache Calcite): identifiers as written, double quotes
-        to quote them, string literals in single quotes, DATE '2026-01-31' for dates.
+        to quote them, string literals in single quotes, DATE '2026-01-31' for dates, CURRENT_DATE for today.
         If Xolve can't run a query exactly, the tool returns an error that starts "Xolve can't run this:"
         and says why (for example a substring, or integer arithmetic): rephrase the query
         within what it accepts, or say so; never present a refused query's numbers.

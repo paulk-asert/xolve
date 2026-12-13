@@ -13,7 +13,10 @@ import org.apache.calcite.tools.Frameworks
 import xolve.expr.Expr
 import xolve.expr.RowEvaluator
 import xolve.sql.RexToXolve
+import xolve.sql.DateFunctions
 import xolve.sql.XolveSql
+import org.apache.calcite.sql.fun.SqlStdOperatorTable
+import org.apache.calcite.sql.util.SqlOperatorTables
 
 /**
  * Metrics from their parts: expressions over aggregates that came from several queries, for each
@@ -27,8 +30,9 @@ class Combine {
     private final List<Expr> expressions = []
     private final List<SqlTypeName> types = []
 
-    /** @param metrics each metric in SQL over the parts' names */
-    Combine(Map<String, SqlTypeName> parts, List<String> metrics) {
+    /** @param metrics each metric in SQL over the parts' names
+     *  @param today what CURRENT_DATE is in them */
+    Combine(Map<String, SqlTypeName> parts, List<String> metrics, java.time.LocalDate today) {
         this.parts = parts.keySet().toList()
         def computed = parts.collectEntries { String n, SqlTypeName t -> [n, t in SqlTypeName.NUMERIC_TYPES ? SqlTypeName.DOUBLE : t] } as Map<String, SqlTypeName>
         metrics.each { String m ->
@@ -37,9 +41,9 @@ class Combine {
                 types << null
                 return
             }
-            def p = project(computed, m)
+            def p = project(computed, m, today)
             expressions << new RexToXolve(this.parts, p.cluster.rexBuilder).translate(p.projects[0]).expr
-            types << project(parts, m).rowType.fieldList[0].type.sqlTypeName
+            types << project(parts, m, today).rowType.fieldList[0].type.sqlTypeName
         }
         this.metrics = metrics
     }
@@ -55,7 +59,7 @@ class Combine {
         } as List<Object>
     }
 
-    private static Project project(Map<String, SqlTypeName> columns, String expression) {
+    private static Project project(Map<String, SqlTypeName> columns, String expression, java.time.LocalDate today) {
         def schema = Frameworks.createRootSchema(true)
         schema.add('PARTS', new AbstractTable() {
             RelDataType getRowType(RelDataTypeFactory types) {
@@ -65,9 +69,10 @@ class Combine {
             }
         })
         def planner = Frameworks.getPlanner(Frameworks.newConfigBuilder().defaultSchema(schema)
+                .operatorTable(SqlOperatorTables.chain(SqlStdOperatorTable.instance(), DateFunctions.TABLE))
                 .parserConfig(SqlParser.config().withLex(Lex.JAVA).withQuoting(Quoting.DOUBLE_QUOTE).withCaseSensitive(false)).build())
         try {
-            return (Project) planner.rel(planner.validate(planner.parse("SELECT $expression AS m FROM PARTS".toString()))).project()
+            return (Project) XolveSql.withCurrentDate(planner.rel(planner.validate(planner.parse("SELECT $expression AS m FROM PARTS".toString()))).project(), today)
         } finally {
             planner.close()
         }

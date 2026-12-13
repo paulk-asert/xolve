@@ -198,6 +198,10 @@ class Expression {
                     if (literal instanceof TypedLiteralContext && !((TypedLiteralContext) literal).DATE()) throw unknown(literal)
                     return source(literal)
                 case ReferencePrimaryContext: return names.apply(parts(((ReferencePrimaryContext) t).qualifiedName()))
+                case CurrentDatetimePrimaryContext:
+                    // as in the SQL standard, which Ossie builds on: today in the session's time zone, once per statement
+                    if (!((CurrentDatetimePrimaryContext) t).currentDatetime().CURRENT_DATE()) throw unknown((ParserRuleContext) t)
+                    return 'CURRENT_DATE'
                 case CasePrimaryContext: return sqlCase(((CasePrimaryContext) t).caseExpr())
                 case ExtractPrimaryContext:
                     def extract = ((ExtractPrimaryContext) t).extractExpr()
