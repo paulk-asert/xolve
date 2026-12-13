@@ -262,35 +262,36 @@ class XolveSql {
         nodes.collect { it.accept(shuttle) }
     }
 
-    /** whether LOWER or UPPER is in it */
-    private static boolean changesCase(org.apache.calcite.rex.RexNode n) {
-        n instanceof RexCall && (((RexCall) n).operator.name in ['LOWER', 'UPPER'] || ((RexCall) n).operands.any { changesCase(it) })
+    /** whether a function of strings that is worked out on the host is in it */
+    private static boolean hasStringFunction(org.apache.calcite.rex.RexNode n) {
+        n instanceof RexCall && (StringFunctions.isOne((RexCall) n) || ((RexCall) n).operands.any { hasStringFunction(it) })
     }
 
     /**
-     * Each distinct LOWER or UPPER of a string column in the nodes as a step that adds the converted
-     * column (its name appended to {@code names}); the nodes with each call replaced by a reference to it.
+     * Each distinct function of a string column in the nodes as a step that adds its column (the name
+     * appended to {@code names}); the nodes with each call replaced by a reference to it.
      */
-    private List<org.apache.calcite.rex.RexNode> changeCase(List<org.apache.calcite.rex.RexNode> nodes, List<String> names, Frame frame, Plan plan,
-                                                             org.apache.calcite.rex.RexBuilder rb) {
-        if (frame.host && !plan.buildSide) throw new RexToXolve.Refused('LOWER or UPPER after a GROUP BY: group by it instead')
+    private List<org.apache.calcite.rex.RexNode> stringFunctions(List<org.apache.calcite.rex.RexNode> nodes, List<String> names, Frame frame, Plan plan,
+                                                                  org.apache.calcite.rex.RexBuilder rb) {
+        if (frame.host && !plan.buildSide) throw new RexToXolve.Refused('a function of a string after a GROUP BY: group by it instead')
         Map<String, Integer> seen = [:]
         def shuttle = new org.apache.calcite.rex.RexShuttle() {
             @Override
             org.apache.calcite.rex.RexNode visitCall(RexCall call) {
-                if (!(call.operator.name in ['LOWER', 'UPPER'])) return super.visitCall(call)
-                def of = call.operands[0].accept(this)
+                if (!StringFunctions.isOne(call)) return super.visitCall(call)
+                def of = StringFunctions.operand(call).accept(this)
                 while (of instanceof RexCall && ((RexCall) of).kind == SqlKind.CAST && RexToXolve.kernelType(((RexCall) of).operands[0].type) == 'string') of = ((RexCall) of).operands[0]
                 if (!(of instanceof org.apache.calcite.rex.RexInputRef)) throw new RexToXolve.Refused("${call.operator.name} of something other than a string column: $call")
-                String column = names[((org.apache.calcite.rex.RexInputRef) of).index], key = "${call.operator.name} $column".toString()
-                Integer index = seen[key]
+                def function = StringFunctions.function(call)
+                String text = function.of(names[((org.apache.calcite.rex.RexInputRef) of).index])
+                Integer index = seen[text]
                 if (index == null) {
                     String output = fresh('s')
-                    if (call.operator.name == 'LOWER') plan.query.lower(output, column) else plan.query.upper(output, column)
-                    plan.describe << "${call.operator.name}($column) AS $output".toString()
+                    plan.query.string(output, names[((org.apache.calcite.rex.RexInputRef) of).index], function)
+                    plan.describe << "$text AS $output".toString()
                     names << output
                     index = names.size() - 1
-                    seen[key] = index
+                    seen[text] = index
                 }
                 rb.makeInputRef(call.type, index)
             }
@@ -403,6 +404,7 @@ class XolveSql {
                 .operatorTable(org.apache.calcite.sql.util.SqlOperatorTables.chain(
                         org.apache.calcite.sql.fun.SqlStdOperatorTable.instance(),
                         org.apache.calcite.sql.util.SqlOperatorTables.of(org.apache.calcite.sql.fun.SqlLibraryOperators.TANH),
+                        StringFunctions.TABLE,
                         // the ST_ functions (OGC names, as Sedona's): Xolve runs a point against a constant geometry
                         org.apache.calcite.sql.util.SqlOperatorTables.spatialInstance(),
                         // AI_FILTER and AI_CLASSIFY: a model's judgment, as Xolve's semantic steps
@@ -595,12 +597,12 @@ class XolveSql {
                 def classifying = conjuncts.findAll { !AiFunctions.isFilter(it) && AiFunctions.contains(it, AiFunctions.AI_CLASSIFY) }
                 if (aiFilters) aiWhere(frame, plan, 'AI_FILTER')
                 if (classifying) aiWhere(frame, plan, 'AI_CLASSIFY')
-                def casing = conjuncts.findAll { !(it in aiFilters) && !(it in classifying) && changesCase(it) }
-                def cheap = conjuncts.findAll { !(it in aiFilters) && !(it in classifying) && !(it in casing) }
+                def ofStrings = conjuncts.findAll { !(it in aiFilters) && !(it in classifying) && hasStringFunction(it) }
+                def cheap = conjuncts.findAll { !(it in aiFilters) && !(it in classifying) && !(it in ofStrings) }
                 if (cheap) cheapFilter(f, RexUtil.composeConjunction(rb, cheap), frame, plan)
-                if (casing) {
+                if (ofStrings) {
                     List<String> names = new ArrayList<>(frame.fields)
-                    def rewritten = changeCase(casing, names, frame, plan, rb)
+                    def rewritten = stringFunctions(ofStrings, names, frame, plan, rb)
                     Expr condition = rex(names, rb).predicate(RexUtil.composeConjunction(rb, rewritten))
                     plan.query.filter(condition)
                     plan.describe << "filter $condition".toString()
@@ -624,9 +626,9 @@ class XolveSql {
                     names = new ArrayList<>(frame.fields)
                     projects = aiClassify(projects, names, plan, rel.cluster.rexBuilder)
                 }
-                if (projects.any { changesCase(it) }) {
+                if (projects.any { hasStringFunction(it) }) {
                     names = new ArrayList<>(names)
-                    projects = changeCase(projects, names, frame, plan, rel.cluster.rexBuilder)
+                    projects = stringFunctions(projects, names, frame, plan, rel.cluster.rexBuilder)
                 }
                 def rex = rex(names, rel.cluster.rexBuilder)
                 List<String> fields = []

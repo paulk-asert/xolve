@@ -105,6 +105,16 @@ class XolveSqlTest {
         "SELECT UPPER(r.name) AS u, COUNT(*) AS n FROM sales s JOIN regions r ON s.region = r.region WHERE LOWER(r.name) <> 'region 3' GROUP BY UPPER(r.name)",
         "SELECT id, LOWER(word) AS l, UPPER(word) AS u FROM words",
         "SELECT id FROM words WHERE LOWER(word) = 'straße' OR UPPER(word) = 'ÇA'",
+        // parts of strings, and their lengths
+        'SELECT id, SUBSTRING(word FROM 2 FOR 3) AS a, SUBSTRING(word FROM 4) AS b, SUBSTRING(word FROM 1 FOR 0) AS c, SUBSTRING(word FROM 100) AS d FROM words',
+        'SELECT id, SUBSTRING(word FROM 0 FOR 3) AS a, SUBSTRING(word FROM -2 FOR 4) AS b, SUBSTRING(word FROM -5 FOR 2) AS c, SUBSTRING(word, 2, 2147483647) AS d FROM words',
+        "SELECT id, TRIM(word) AS a, TRIM(LEADING FROM word) AS b, TRIM(TRAILING ' ' FROM word) AS c, TRIM(BOTH 'x' FROM word) AS d, TRIM(TRAILING 'ß' FROM word) AS e FROM words",
+        'SELECT id, CHAR_LENGTH(word) AS n, CHARACTER_LENGTH(TRIM(word)) AS t FROM words',
+        "SELECT id, UPPER(SUBSTRING(TRIM(word) FROM 1 FOR 1)) AS a FROM words WHERE CHAR_LENGTH(word) BETWEEN 2 AND 7",
+        "SELECT SUBSTRING(category FROM 1 FOR 1) AS c, COUNT(*) AS n, SUM(price) AS s, MAX(CHAR_LENGTH(category)) AS l FROM sales GROUP BY SUBSTRING(category FROM 1 FOR 1)",
+        "SELECT CHAR_LENGTH(review) AS l, COUNT(*) AS n FROM sales WHERE SUBSTRING(category FROM 2 FOR 2) IN ('oo', 'ar') AND price > 50 GROUP BY CHAR_LENGTH(review)",
+        "SELECT id, price * CHAR_LENGTH(category) AS p, CASE WHEN CHAR_LENGTH(review) > 10 THEN 1 ELSE 0 END AS f FROM sales WHERE id < 3000",
+        "SELECT s.id, r.name FROM sales s JOIN regions r ON s.region = r.region WHERE SUBSTRING(r.name FROM 8) = '3' AND CHAR_LENGTH(s.category) = 5 AND s.id < 4000",
     ]
 
     @BeforeAll
@@ -132,7 +142,7 @@ class XolveSqlTest {
                 (0..<2000).collect { int i -> [id: i, sold_on: i % 13 == 0 ? null : (Object) (int) start.plusDays(i % 75).toEpochDay(), amount: (Object) (float) (i % 40)] })
         // cases that differ from a byte at a time: ß has no one-letter capital, İ lowers to two characters, Σ depends on where it is
         write(dir.resolve('words.parquet'), 'message words { required int32 id; optional binary word (UTF8); }',
-                ['Straße', 'STRASSE', 'straße', 'ça', 'ÇA', 'İstanbul', 'ΣΊΣΥΦΟΣ', 'plain', 'MiXeD 42', '', null, 'ǅ', '日本'].withIndex().collect { w, int i -> [id: i, word: w] })
+                ['Straße', 'STRASSE', 'straße', 'ça', 'ÇA', 'İstanbul', 'ΣΊΣΥΦΟΣ', 'plain', 'MiXeD 42', '', null, 'ǅ', '日本', '  both  ', ' ', 'xxaxbxx', 'x'].withIndex().collect { w, int i -> [id: i, word: w] })
         engine = tables(new XolveSql())
     }
 
@@ -368,12 +378,31 @@ class XolveSqlTest {
                 sql.execute('SELECT id FROM sales WHERE region = 2 AND price > 100', new CpuBackend()).rows*.get(0).sort()
     }
 
+    /** characters are code points: Calcite's own runtime counts an emoji as two, and can cut one in half */
+    @Test
+    void charactersAreWhole() {
+        write(dir.resolve('faces.parquet'), 'message f { required int32 id; optional binary s (UTF8); }', ['a😀b', '😀😀', '日本語', null, '\tx '].withIndex().collect { w, int i -> [id: i, s: w] })
+        def sql = new XolveSql().table('faces', dir.resolve('faces.parquet'))
+        def one = { String e -> sql.execute("SELECT $e FROM faces".toString(), new CpuBackend()).rows*.get(0) }
+        assert one('CHAR_LENGTH(s)') == [3, 2, 3, null, 3] && one('LENGTH(s)') == one('CHAR_LENGTH(s)')
+        assert one('SUBSTRING(s FROM 2 FOR 1)') == ['😀', '😀', '本', null, 'x']
+        assert new String(xolve.ops.StringFn.trim(true, false, '😀').apply('😀😀b😀'.getBytes('UTF-8')), 'UTF-8') == 'b😀'
+        assert one('RTRIM(s)') == ['a😀b', '😀😀', '日本語', null, '\tx'] && one('LTRIM(s)') == ['a😀b', '😀😀', '日本語', null, '\tx ']     // spaces only
+        assert one('LEFT(s, 2)') == ['a😀', '😀😀', '日本', null, '\tx'] && one('LEFT(s, -1)') == ['', '', '', null, '']
+        def said = sql.explain("SELECT SUBSTRING(s FROM 2) AS a, COUNT(*) AS n FROM faces WHERE LENGTH(s) > 2 GROUP BY SUBSTRING(s FROM 2)")
+        assert said.contains('SUBSTRING(s FROM 2) AS') && said.contains('CHAR_LENGTH(s) AS')
+    }
+
     @Test
     void refusalsSayWhy() {
         // strings beyond a column against constants: two string columns, a function of a string
         ['SELECT COUNT(*) FROM sales WHERE category = review': 'string comparison',
          "SELECT COUNT(*) FROM sales WHERE INITCAP(category) = 'Books'": 'INITCAP',
          "SELECT category FROM sales GROUP BY category HAVING LOWER(category) = 'books'": 'group by it instead',
+         'SELECT SUBSTRING(category FROM region) FROM sales': 'constant whole numbers',
+         'SELECT SUBSTRING(category FROM 1 FOR -1) FROM sales': 'a length of -1',
+         "SELECT TRIM(BOTH 'ab' FROM category) FROM sales": "one character, not 'ab'",
+         'SELECT TRIM(BOTH review FROM category) FROM sales': 'has to be a constant',
          'SELECT id * 2 FROM sales': 'integer arithmetic',
          'SELECT a.id FROM sales a FULL JOIN regions b ON a.region = b.region': 'FULL join',
          'SELECT a.id FROM sales a JOIN regions b ON a.price = b.weight': 'integer and string keys',

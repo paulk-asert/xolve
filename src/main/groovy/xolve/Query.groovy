@@ -171,13 +171,25 @@ class Query {
     }
 
     /** {@code output}: the string column {@code input} in lower case (SQL's LOWER), to filter, group by or return */
-    Query lower(String output, String input) { stringCase(output, input, false) }
+    Query lower(String output, String input) { string(output, input, StringFn.LOWER) }
 
     /** {@code output}: the string column {@code input} in upper case */
-    Query upper(String output, String input) { stringCase(output, input, true) }
+    Query upper(String output, String input) { string(output, input, StringFn.UPPER) }
 
-    private Query stringCase(String output, String input, boolean upper) {
-        steps << ([kind: 'stringcase', output: output, input: input, upper: upper] as Map<String, Object>)
+    /** {@code output}: characters of the string column {@code input} from a position counted from 1, {@code length} of them or all the rest (SQL's SUBSTRING) */
+    Query substring(String output, String input, int start, Integer length = null) {
+        string(output, input, StringFn.substring((long) start, length == null ? null : (Long) length.longValue()))
+    }
+
+    /** {@code output}: the string column {@code input} without the spaces at its ends (SQL's TRIM) */
+    Query trim(String output, String input) { string(output, input, StringFn.trim()) }
+
+    /** {@code output}: how many characters the string column {@code input} has, an INT (SQL's CHAR_LENGTH) */
+    Query length(String output, String input) { string(output, input, StringFn.LENGTH) }
+
+    /** {@code output}: a function of the string column {@code input} */
+    Query string(String output, String input, StringFn function) {
+        steps << ([kind: 'string', output: output, input: input, function: function] as Map<String, Object>)
         this
     }
 
@@ -524,7 +536,7 @@ class Query {
                     break
                 case 'enrich':
                 case 'embed':
-                case 'stringcase':
+                case 'string':
                     plan << step
                     current?.add((String) step.output)
                     break
@@ -554,8 +566,8 @@ class Query {
             changed = false
             for (int i = 0; i + 1 < plan.size() && !changed; i++) {
                 def a = plan[i], b = plan[i + 1]
-                if (a.kind == 'stringcase' && b.kind == 'filter' && !((Expr) b.expr).columns.contains(a.output)) {
-                    // a filter that doesn't read the converted strings goes first: fewer to convert, and it fuses or prunes
+                if (a.kind == 'string' && b.kind == 'filter' && !((Expr) b.expr).columns.contains(a.output)) {
+                    // a filter that doesn't read the new column goes first: fewer to convert, and it fuses or prunes
                     plan[i] = b
                     plan[i + 1] = a
                     changed = true
@@ -679,7 +691,7 @@ class Query {
                     break
                 case 'enrich':
                 case 'embed':
-                case 'stringcase':
+                case 'string':
                     if (needed != null) { needed.remove((String) step.output); needed << (String) step.input }
                     break
                 case 'classify':
@@ -821,7 +833,7 @@ class Query {
                     break
                 case 'enrich':
                 case 'embed':
-                case 'stringcase':
+                case 'string':
                     if (needed != null) { needed.remove((String) step.output); needed << (String) step.input }
                     break
                 case 'classify':
@@ -883,7 +895,7 @@ class Query {
             def coded = ((xolve.ops.ParquetScan) scan).codedColumns
             steps.each { Map<String, Object> s ->
                 stepExprs(s).each { Expr e -> stringColumns(e, scan.outputFields, coded) }
-                if (s.kind == 'stringcase' && scan.outputFields[(String) s.input]?.type instanceof org.apache.arrow.vector.types.pojo.ArrowType.Utf8) coded << (String) s.input
+                if (s.kind == 'string' && scan.outputFields[(String) s.input]?.type instanceof org.apache.arrow.vector.types.pojo.ArrowType.Utf8) coded << (String) s.input
             }
         }
         Operator op = scan
@@ -940,8 +952,8 @@ class Query {
                 case 'embed':
                     op = attach(new EmbedOperator(op, (String) step.output, (String) step.input, (xolve.ai.TextEmbedder) step.model, allocator))
                     break
-                case 'stringcase':
-                    op = attach(new StringCaseOperator(op, (String) step.output, (String) step.input, (boolean) step.upper, allocator))
+                case 'string':
+                    op = attach(new StringFunctionOperator(op, (String) step.output, (String) step.input, (StringFn) step.function, allocator))
                     break
                 case 'custom':
                     op = attach(((java.util.function.BiFunction<Operator, BufferAllocator, Operator>) step.stage).apply(op, allocator))

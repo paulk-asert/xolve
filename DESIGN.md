@@ -3012,7 +3012,7 @@ the host and its answer handed to the kernel as a number:
   locals work too. A string anywhere else (in arithmetic, say) is refused, with its place.
 * **SQL, through Calcite:** string comparisons with literals, `IN` (Calcite's SEARCH, expanded into
   ORs and merged back into one IN), `LIKE` with or without `ESCAPE`, and `IS [NOT] NULL`. A CHAR
-  literal's trailing spaces are dropped (SQL's PAD SPACE). `LOWER` and `UPPER` (below). Still refused, with
+  literal's trailing spaces are dropped (SQL's PAD SPACE). Functions of strings (below). Still refused, with
   the reason: two string columns compared with each other, and other functions of strings (`SUBSTRING`...).
 * **The other front ends** reach Xolve through this SQL path, so they gain it unchanged: Flight
   SQL, Superset, GINQ's SQL backend, Beam and Wayang, and the Kyuubi JDBC engine. GINQ's
@@ -3104,10 +3104,13 @@ Over 4M rows on the CPU, best of 12: a range of timestamps 30 ms, `EXTRACT(HOUR 
 (12 ms for a filter on a float), a GROUP BY hour 124 ms, the latest ten rows 97 ms. That last one took 638 ms at
 first: in rows that are already in time order, each one enters the heap.
 
-**LOWER and UPPER** (`Query.lower(output, input)`) add a column on the host (`StringCaseOperator`), and what follows
-treats it as any string: filters, GROUP BY, joins, output. Where the scan has the strings' codes, each distinct one
+**Functions of strings** (`LOWER`, `UPPER`, `SUBSTRING`, `TRIM` and `CHAR_LENGTH`; `Query.lower(output, input)` and so on) add a column on the host (`StringFunctionOperator`), and what follows
+treats it as any other: filters, GROUP BY, joins, output. A length is an INT, which the kernels compute with. Where the scan has the strings' codes, each distinct one
 is converted once: about 40 ms more over 4M rows. The case rules are Java's for no particular locale, as Calcite has
-them, so `LOWER('İ')` is two characters and `UPPER('ß')` is `SS`.
+them, so `LOWER('İ')` is two characters and `UPPER('ß')` is `SS`. `SUBSTRING`'s positions, and the one character `TRIM` takes off, are
+constants; a position before 1 counts as the SQL standard has it. Characters are code points: an emoji is one, where
+Calcite's own runtime counts two and can cut it in half. SQL has `LENGTH`, `LEFT`, `LTRIM` and `RTRIM` too, and the
+functions nest (`UPPER(SUBSTRING(TRIM(s) FROM 1 FOR 1))`).
 
 **Tested:**
 * `StringsAndDatesTest`: 19 DSL filters against plain Groovy over the same seeded rows, with
@@ -4246,7 +4249,7 @@ values counted here, 0.0 and -0.0 as one. MEDIAN, `PERCENTILE_CONT` and `PERCENT
 of each value, read off in order. So they are all exact, and hold every distinct value in memory.
 
 **Dates and case.** `DATE_TRUNC`, `DATEADD`, `DATEDIFF` (boundaries crossed, not whole months elapsed), `EXTRACT`,
-`LOWER` and `UPPER` are Xolve's own (§5zm), with Ossie's meaning: its weeks start on a Monday, day 1. Its grammar reads the
+`LOWER`, `UPPER`, `LENGTH`, `TRIM`, `LTRIM`, `RTRIM`, `LEFT` and `SUBSTRING` (from a constant position of 1 or more) are Xolve's own (§5zm), with Ossie's meaning: its weeks start on a Monday, day 1. Its grammar reads the
 `day` of `DATEADD(day, 7, d)` as a column's name, so that is left out when a model's names are resolved.
 `CURRENT_DATE` is SQL's (§5zm): Ossie's language builds on the SQL standard, and what its specification leaves out, the
 standard says. A question is one statement, so all the SQL queries it takes have the same date. `EXTRACT(WEEK ...)` is
@@ -4352,7 +4355,7 @@ builds on.
    * DECIMAL is built under the Spark rule (§5zz). Next for it: division and `ROUND`, and DECIMAL in
      Xolve's own queries;
    * string-filtered GROUP BYs fused with the aggregate (§5d), with the codes' answers on the device;
-   * functions of strings beyond `LOWER` and `UPPER` (`SUBSTRING`, `LENGTH`) and string-to-string comparisons;
+   * strings made of several (`||`), more functions of one (`REPLACE`, `POSITION`, `RIGHT`), and string-to-string comparisons;
    * TIMESTAMP is built in Xolve's own queries (§5zm). Next for it: TIMESTAMP WITH TIME ZONE, which is what Spark writes by
      default, and TIMESTAMP and the parts of dates under the Spark rule;
    * BIGINT arithmetic in Xolve's own queries (the Spark rule has its comparisons, and TIMESTAMP the int64

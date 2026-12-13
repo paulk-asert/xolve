@@ -291,6 +291,17 @@ class Expression {
                 case 'LOWER/1': case 'UPPER/1': case 'ABS/1': case 'FLOOR/1': case 'CEIL/1': case 'SQRT/1': case 'NULLIF/2':
                     return "$fn(${a.join(', ')})"
                 case 'AVG/1': return "AVG(CAST(${a[0]} AS DOUBLE))"           // SQL's average of integers is an integer
+                case 'LENGTH/1': return "CHAR_LENGTH(${a[0]})"
+                case 'TRIM/1': return "TRIM(${a[0]})"
+                case 'LTRIM/1': return "TRIM(LEADING ' ' FROM ${a[0]})"
+                case 'RTRIM/1': return "TRIM(TRAILING ' ' FROM ${a[0]})"
+                // from a constant position, counted from 1: before that, engines disagree on what it means
+                case 'SUBSTRING/2': case 'SUBSTRING/3':
+                    if (!(a[1] ==~ /[1-9]\d{0,8}/) || (a.size() == 3 && !(a[2] ==~ /\d{1,9}/))) throw unknown(c)
+                    return "SUBSTRING(${a.join(', ')})"
+                case 'LEFT/2':
+                    if (!(a[1] ==~ /\d{1,9}/)) throw unknown(c)
+                    return "SUBSTRING(${a[0]}, 1, ${a[1]})"
                 case 'CEILING/1': return "CEIL(${a[0]})"
                 case 'IFNULL/2': case 'NVL/2': return "COALESCE(${a.join(', ')})"
                 case 'IF/3': case 'IFF/3': return "CASE WHEN ${a[0]} THEN ${a[1]} ELSE ${a[2]} END"

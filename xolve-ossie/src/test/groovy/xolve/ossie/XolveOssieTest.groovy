@@ -263,6 +263,19 @@ metrics:
     }
 
     @Test
+    void partsOfStrings() {
+        ['LEFT(sales.kind, 2)': { it.take(2) }, 'SUBSTRING(sales.kind, 2, 2)': { it.length() < 2 ? '' : it.substring(1, Math.min(3, it.length())) }, 'SUBSTRING(sales.kind, 3)': { it.length() < 3 ? '' : it.substring(2) },
+         'TRIM(sales.kind)': { it.trim() }, 'LTRIM(sales.kind)': { it.stripLeading() }, 'RTRIM(sales.kind)': { it.stripTrailing() }].each { String e, Closure f ->
+            check([metrics: ['sales.n'], filters: ["$e = '${f('web')}'".toString()]], { it.s.s_kind != null && f(it.s.s_kind.toLowerCase(Locale.ROOT)) == f('web') }, { [] }, [{ it.size() }])
+        }
+        check([metrics: ['sales.n'], filters: ['LENGTH(sales.kind) > 3']], { it.s.s_kind != null && it.s.s_kind.toLowerCase(Locale.ROOT).length() > 3 }, { [] }, [{ it.size() }])
+        // what a position before the first means differs between engines
+        ['SUBSTRING(sales.kind, 0, 2)', 'SUBSTRING(sales.kind, -2)', 'SUBSTRING(sales.kind, 1 + 1)', 'RIGHT(sales.kind, 2)'].each { String e ->
+            assert assertThrows(OssieException) { shop().query(metrics: ['sales.n'], filters: ["$e = 'we'".toString()]) }.code in [OssieException.DECLINED, 'E_INVALID_QUERY'], e
+        }
+    }
+
+    @Test
     void mediansAndPercentiles() {
         def sorted = { List<Map> rows, String c -> rows*.get(c).findAll { it != null }.sort() }
         def median = { List v -> !v ? null : v.size() % 2 ? (double) v[v.size().intdiv(2)] : ((double) v[v.size().intdiv(2) - 1] + (double) v[v.size().intdiv(2)]) / 2 }

@@ -109,6 +109,23 @@ class StringsAndDatesTest {
         assert profile.contains('StringPredicates') && profile =~ /[1-9][\d,]* rows by code/
     }
 
+    /** by code and row by row (what isn't dictionary encoded, or is another function's), against plain Groovy */
+    @Test
+    void functionsOfStrings() {
+        def q = { -> Query.parquet(sales).substring('two', 'category', 2, 2).length('n', 'review').upper('u', 'two').trim('t', 'review') }
+        def out = q().project(id: 'id', two: 'two', n: 'n', u: 'u', t: 't').execute(new CpuBackend()).rows
+        out.eachWithIndex { Map r, int i ->
+            String c = rows[i].category, v = rows[i].review
+            assert r.id == rows[i].id && r.two == c.substring(1, 3) && r.u == c.substring(1, 3).toUpperCase() && r.n == v?.length() && r.t == v?.trim()
+        }
+        assert out.size() == N
+        def long_ = q().filter('n > 8 && price > 20').aggregate(['two'], count(), sum('n')).execute(new CpuBackend()).rows.sort { it.two }
+        def expected = rows.findAll { it.review != null && it.review.length() > 8 && it.price > 20f }.groupBy { it.category.substring(1, 3) }.sort()
+        assert long_*.two == expected.keySet().toList() && long_*.count == expected.values()*.size()
+        assert long_.collect { it.sum_n as long } == expected.values().collect { it.sum { r -> r.review.length() } as long }
+        assert q().execute(new CpuBackend()).profile.findAll { it.contains('StringFunction') }.size() == 4
+    }
+
     @Test
     void stringStatisticsPruneFiles() {
         def r = Query.parquet(sorted).filter("category == 'music'").aggregate([], count()).execute(new CpuBackend())

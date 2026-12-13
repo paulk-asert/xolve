@@ -184,7 +184,7 @@ Xolve is the engine they call for the work in the middle.
 
 - **It's a prototype:** single node. Kernels compute on numeric columns (and DATEs and TIMESTAMPs, as whole numbers).
   String predicates are tested on the host, once per distinct string, and combined in the kernel;
-  functions of strings are refused. Joins are
+  a few functions of strings (`LOWER`, `SUBSTRING`, `TRIM`, lengths) work the same way, and the rest are refused. Joins are
   broadcast hash joins only: a large table joined to a small one.
 - **It doesn't win everywhere on CPU.** DataFusion alone is faster on plain scans (10 ms vs
   22–29 ms, with Xolve's scan split into parallel partitions). Through Gluten, Spark plus Xolve was slower

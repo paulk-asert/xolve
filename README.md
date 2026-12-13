@@ -63,7 +63,7 @@ planned or a search is made, not for every row.
   a compile-time transform keeps a closure's source, so both give the same plan, and a closure
   Xolve can't run is a compile error with the reason
   ([EXAMPLES](EXAMPLES.md#the-same-with-closures), [§5zb](DESIGN.md#5zb-built-expressions-as-groovy-closures-xolve-groovy)).
-  String filters (`category in ['books', 'toys']`, `LIKE`, `LOWER`), DATE columns, with their months and years, and TIMESTAMPs, to the microsecond, work in the DSL and in SQL,
+  String filters (`category in ['books', 'toys']`, `LIKE`, `LOWER`, `SUBSTRING`), DATE columns, with their months and years, and TIMESTAMPs, to the microsecond, work in the DSL and in SQL,
   fused with the numeric parts ([EXAMPLES](EXAMPLES.md#strings-and-dates), [§5zm](DESIGN.md#5zm-built-string-predicates-and-date-columns)).
   GINQ shapes Xolve's results, and with Groovy 7's SQL backend (a preview) a GINQ query becomes
   SQL that Xolve runs ([EXAMPLES](EXAMPLES.md#ginq-groovys-query-language), [§5zk](DESIGN.md#5zk-built-ginq-over-xolve-results-and-ginqs-sql-backend-over-xolve)).
