@@ -125,6 +125,15 @@ filters, on the CPU or the GPU. They aren't called per row over the network.
   name, and Xolve answers it exactly, or declines. All 53 cases of Ossie's own wide table compliance
   suite pass. The MCP server offers the metrics to agents, so they needn't work out "revenue" for themselves.
 
+<picture>
+  <source srcset="docs/img/metrics-still.png" media="(prefers-color-scheme: light) and (prefers-reduced-motion: reduce)">
+  <source srcset="docs/img/metrics-dark-still.png" media="(prefers-reduced-motion: reduce)">
+  <source srcset="docs/img/metrics.gif" media="(prefers-color-scheme: light)">
+  <img src="docs/img/metrics-dark.gif" width="800" alt="The same question asked two ways, looped: which three regions had the most revenue from books? Two lanes, each an agent (qwen3:8b), what it sends, Xolve over the sales (28 dots in 7 categories, 4 of them books), and an answer. In the first lane the agent writes its own SQL, SELECT region, SUM(price * qty) AS revenue FROM sales GROUP BY region, with no WHERE: Xolve counts all 28 dots, and the answer for region 3 is $477.6M, exact for what was sent, but every category and with tax left in. In the second the agent looks in the model, where net_revenue, also called revenue, sales or turnover, is SUM(price * qty * (1 - tax)), and asks for that metric where category = 'books': Xolve counts only the 4 books, and the answer is $63.4M, exact for what was asked, books with revenue as defined.">
+</picture>
+
+*Xolve answered both exactly. One run of a small model (§5zzb), with 28 dots for 4M sales.*
+
 **What Xolve leaves to others:**
 - **Storage and serving:** full-text search, BM25, approximate nearest-neighbour indexes and
   high-concurrency point queries belong to Doris, Pinot and the vector stores.

@@ -831,9 +831,17 @@ For an agent, give the MCP server below the model too, and it gets `list_metrics
 claude mcp add xolve -- $PWD/xolve-mcp/build/install/xolve-mcp/bin/xolve-mcp sales=$PWD/build/sales model=$PWD/xolve-ossie/examples/sales.ossie.yaml
 ```
 
-Asked for revenue from books, a local qwen3:8b with SQL alone left out the books filter and gave 477.6M for the top
-region. With the model it asked for `sales.net_revenue` and gave 63.4M, as pyarrow does (one run:
-`:xolve-agent:metricAgentDemo`). [§5zzb](DESIGN.md#5zzb-built-a-spike-apache-ossie-metrics-answered-by-xolve-xolve-ossie)
+<picture>
+  <source srcset="docs/img/metrics-still.png" media="(prefers-color-scheme: light) and (prefers-reduced-motion: reduce)">
+  <source srcset="docs/img/metrics-dark-still.png" media="(prefers-reduced-motion: reduce)">
+  <source srcset="docs/img/metrics.gif" media="(prefers-color-scheme: light)">
+  <img src="docs/img/metrics-dark.gif" width="800" alt="The same question asked two ways, looped: which three regions had the most revenue from books? Two lanes, each an agent (qwen3:8b), what it sends, Xolve over the sales (28 dots in 7 categories, 4 of them books), and an answer. In the first lane the agent writes its own SQL, SELECT region, SUM(price * qty) AS revenue FROM sales GROUP BY region, with no WHERE: Xolve counts all 28 dots, and the answer for region 3 is $477.6M, exact for what was sent, but every category and with tax left in. In the second the agent looks in the model, where net_revenue, also called revenue, sales or turnover, is SUM(price * qty * (1 - tax)), and asks for that metric where category = 'books': Xolve counts only the 4 books, and the answer is $63.4M, exact for what was asked, books with revenue as defined.">
+</picture>
+
+*Asked for revenue from books, a local qwen3:8b with SQL alone left out the books filter. With the model it asked for
+`sales.net_revenue`, and gave the figure pyarrow does. One run of a small model (`:xolve-agent:metricAgentDemo`), which can
+get a question wrong with metrics too; 28 dots stand for 4M sales ([docs/img/metrics.js](docs/img/metrics.js)).*
+[§5zzb](DESIGN.md#5zzb-built-a-spike-apache-ossie-metrics-answered-by-xolve-xolve-ossie)
 
 ### An MCP server, for agents
 

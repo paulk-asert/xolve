@@ -90,7 +90,9 @@ planned or a search is made, not for every row.
     into Doris's vector index, where a local agent searches them and asks Xolve for exact numbers
     ([EXAMPLES](EXAMPLES.md#an-agent-loop-beside-apache-doris), [§5zo](DESIGN.md#5zo-built-an-agent-loop-beside-apache-doris-xolve-agent));
   - **a tool agents can trust:** exact answers or refusals with the reason, through Xolve's MCP
-    server: tables, plans and SQL as tools ([EXAMPLES](EXAMPLES.md#an-mcp-server-for-agents), [§5zn](DESIGN.md#5zn-built-xolve-as-an-mcp-server-for-agents-xolve-mcp)).
+    server: tables, plans and SQL as tools ([EXAMPLES](EXAMPLES.md#an-mcp-server-for-agents), [§5zn](DESIGN.md#5zn-built-xolve-as-an-mcp-server-for-agents-xolve-mcp)),
+    and, from an Apache Ossie model, metrics asked for by name, so "revenue" means what the organization says it does
+    (a spike, [EXAMPLES](EXAMPLES.md#metrics-by-name-from-an-apache-ossie-model), [§5zzb](DESIGN.md#5zzb-built-a-spike-apache-ossie-metrics-answered-by-xolve-xolve-ossie)).
 
 <picture>
   <source srcset="docs/img/agent-loop-still.png" media="(prefers-color-scheme: light) and (prefers-reduced-motion: reduce)">
