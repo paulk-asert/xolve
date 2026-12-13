@@ -51,6 +51,8 @@ class Query {
     /** the row groups to read per file (null: every row group of every file) */
     private Map<Path, List<Integer>> rowGroups
     private List<String> columns
+    /** the source's columns, when the query reads them all: a SQL table leaves out those Xolve can't take. Null: every one */
+    private List<String> sourceColumns
     private int batchSize = 64 * 1024
     /** this query's memory budget in bytes; null: the default ({@link MemoryBudget#DEFAULT}) */
     private Long memoryLimit
@@ -91,6 +93,9 @@ class Query {
 
     Query columns(String... names) { columns = names.toList(); this }
 
+    /** what a query that names no columns reads; one that does still reads only those it needs */
+    Query sourceColumns(List<String> names) { sourceColumns = names; this }
+
     /** true if the last step is a GROUP BY: a filter on the output can't be added as a step after it */
     boolean isAggregate() { steps && steps.last().kind == 'aggregate' }
 
@@ -119,6 +124,7 @@ class Query {
         q.format = format
         q.rowGroups = slices.values().any { it != null } ? new LinkedHashMap<Path, List<Integer>>(slices) : null
         q.columns = columns
+        q.sourceColumns = sourceColumns
         q.batchSize = batchSize
         q.memoryLimit = memoryLimit
         q.fuse = fuse
@@ -858,7 +864,8 @@ class Query {
         def newAllocator = { String kind -> allocator = memory.forOperator(kind) }
         def attach = { Operator o -> memory.attach(allocator, o); o }
         newAllocator('scan')
-        Operator scan = source != null ? source : attach(format.open(files, columns ?: neededColumns(), allocator, batchSize, rowGroups))
+        List<String> needed = columns ?: neededColumns()
+        Operator scan = source != null ? source : attach(format.open(files, needed == null ? sourceColumns : needed, allocator, batchSize, rowGroups))
         def steps = plan(scan.outputFields, backend)
         // join tables live outside Arrow's buffers: charged to the budget as estimates
         this.steps.findAll { it.kind == 'join' && it.table != null }.each { Map<String, Object> step ->

@@ -46,6 +46,9 @@ class OrcTable extends FileTable {
     private static SqlTypeName sqlType(TypeDescription t) {
         switch (t.category) {
             case TypeDescription.Category.INT: return SqlTypeName.INTEGER
+            case TypeDescription.Category.LONG: return SqlTypeName.BIGINT
+            case TypeDescription.Category.DATE: return SqlTypeName.DATE
+            case TypeDescription.Category.TIMESTAMP: return SqlTypeName.TIMESTAMP
             case TypeDescription.Category.FLOAT: return SqlTypeName.REAL
             case TypeDescription.Category.DOUBLE: return SqlTypeName.DOUBLE
             case TypeDescription.Category.STRING:

@@ -3,11 +3,14 @@ package xolve.fluss
 import groovy.transform.CompileStatic
 import org.apache.arrow.memory.BufferAllocator
 import org.apache.arrow.memory.RootAllocator
+import org.apache.arrow.vector.BigIntVector
 import org.apache.arrow.vector.BitVectorHelper
 import org.apache.arrow.vector.FieldVector
+import org.apache.arrow.vector.TimeStampMicroVector
 import org.apache.arrow.vector.VarCharVector
 import org.apache.arrow.vector.VectorSchemaRoot
 import org.apache.arrow.vector.types.FloatingPointPrecision
+import org.apache.arrow.vector.types.TimeUnit
 import org.apache.arrow.vector.types.pojo.ArrowType
 import org.apache.arrow.vector.types.pojo.Field
 import org.apache.arrow.vector.types.pojo.FieldType
@@ -43,8 +46,9 @@ import java.time.Duration
  * <p>
  * Refused, with the reason: primary-key tables (their changelog is a CDC stream, and their state
  * lives in RocksDB, not Arrow), tables whose log format isn't ARROW, and partitioned tables (not
- * yet). Columns of types Xolve can't take yet (anything but INT, FLOAT, DOUBLE and STRING) are left
- * out of the query's columns. Fluss's Arrow batch scan reads every column; it has no projection.
+ * yet). Columns of types Xolve can't take yet are left out of the query's columns: it takes INT,
+ * BIGINT, FLOAT, DOUBLE, STRING, DATE and TIMESTAMP (not TIMESTAMP_LTZ, which has a time zone).
+ * Fluss's Arrow batch scan reads every column; it has no projection.
  */
 @CompileStatic
 class XolveFluss {
@@ -81,9 +85,12 @@ class XolveFluss {
         ArrowType t
         switch (f.type.typeRoot) {
             case DataTypeRoot.INTEGER: t = new ArrowType.Int(32, true); break
+            case DataTypeRoot.BIGINT: t = new ArrowType.Int(64, true); break
             case DataTypeRoot.FLOAT: t = new ArrowType.FloatingPoint(FloatingPointPrecision.SINGLE); break
             case DataTypeRoot.DOUBLE: t = new ArrowType.FloatingPoint(FloatingPointPrecision.DOUBLE); break
             case DataTypeRoot.STRING: t = ArrowType.Utf8.INSTANCE; break
+            case DataTypeRoot.DATE: return DeviceColumn.date32(f.name, f.type.nullable)
+            case DataTypeRoot.TIMESTAMP_WITHOUT_TIME_ZONE: return DeviceColumn.timestamp(f.name, f.type.nullable)
             default: return null
         }
         new Field(f.name, new FieldType(f.type.nullable, t, null), null)
@@ -205,16 +212,20 @@ class XolveFluss {
             while (from < n) {
                 if (filling == null) start()
                 int k = Math.min(n - from, batchSize - filled)
-                fields.values().each { Field f ->
+                for (Field f : fields.values()) {
                     FieldVector src = root.getVector(f.name)
                     DeviceColumn col = filling.device(f.name)
                     if (col != null) {
-                        long width = DeviceColumn.isFloat8(f.type) ? 8L : 4L
+                        if (DeviceColumn.isTimestamp(f.type) && !(src instanceof TimeStampMicroVector)) {
+                            times(f.name, src, from, col, k)
+                            continue
+                        }
+                        long width = DeviceColumn.isFloat8(f.type) || DeviceColumn.isTimestamp(f.type) ? 8L : 4L
                         col.vector.dataBuffer.setBytes(filled * width, src.dataBuffer, from * width, k * width)
                         def bits = col.vector.validityBuffer
                         for (int i = 0; i < k; i++) BitVectorHelper.setValidityBit(bits, filled + i, src.isNull(from + i) ? 0 : 1)
                     } else {
-                        def dest = (VarCharVector) filling.vector(f.name)
+                        def dest = filling.vector(f.name)
                         for (int i = 0; i < k; i++) dest.copyFromSafe(from + i, filled + i, src)
                     }
                 }
@@ -224,11 +235,29 @@ class XolveFluss {
             }
         }
 
+        /** Fluss keeps a TIMESTAMP(p) in the coarsest unit that holds p digits: here as microseconds */
+        private void times(String name, FieldVector src, int from, DeviceColumn col, int k) {
+            def unit = ((ArrowType.Timestamp) src.field.type).unit
+            for (int i = 0; i < k; i++) {
+                if (src.isNull(from + i)) { col.setNull(filled + i); continue }
+                long v = src.dataBuffer.getLong((from + i) * 8L)
+                if (unit == TimeUnit.NANOSECOND && v % 1000L != 0L) {
+                    throw new UnsupportedOperationException("Column '$name' has a TIMESTAMP of $v nanoseconds: finer than the microseconds Xolve computes with")
+                }
+                col.setLong(filled + i, unit == TimeUnit.SECOND ? Math.multiplyExact(v, 1_000_000L) :
+                        unit == TimeUnit.MILLISECOND ? Math.multiplyExact(v, 1000L) : v.intdiv(1000L) as long)
+            }
+        }
+
         private void start() {
             filling = new DeviceBatch(batchSize)
             fields.values().each { Field f ->
                 if (DeviceColumn.supports(f.type)) filling.addDevice(new DeviceColumn(allocator, f, batchSize))
-                else {
+                else if (f.type instanceof ArrowType.Int) {          // BIGINT: on the host
+                    def v = new BigIntVector(f, allocator)
+                    v.allocateNew(batchSize)
+                    filling.addVector(v)
+                } else {
                     def v = new VarCharVector(f, allocator)
                     v.allocateNew((long) batchSize * 16, batchSize)
                     filling.addVector(v)
@@ -240,7 +269,7 @@ class XolveFluss {
         private void finish() {
             fields.values().each { Field f ->
                 DeviceColumn col = filling.device(f.name)
-                if (col != null) col.valueCount = filled else ((VarCharVector) filling.vector(f.name)).valueCount = filled
+                if (col != null) col.valueCount = filled else filling.vector(f.name).valueCount = filled
             }
             filling.rowCount = filled
             ready << filling

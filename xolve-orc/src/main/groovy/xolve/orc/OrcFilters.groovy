@@ -12,7 +12,7 @@ import xolve.expr.*
  * statistics rule it out. ORC returns every row of what it keeps and Xolve applies its filter to
  * them, so the search argument may keep more than the filter (a superset), never less.
  * <p>
- * What is pushed: comparisons of an INT, FLOAT or DOUBLE column with a literal, AND, OR, NOT,
+ * What is pushed: comparisons of an INT, FLOAT, DOUBLE or DATE column with a literal, AND, OR, NOT,
  * IS [NOT] NULL. Literals are passed as Xolve compares them (a FLOAT column against 0.1 is compared
  * with the float nearest 0.1, not the double), and INT columns only against INT literals or
  * integral float literals below 2^24 (exact in float, so the float comparison selects the same rows). Within an
@@ -82,6 +82,7 @@ class OrcFilters {
     private static PredicateLeaf.Type leafType(TypeDescription.Category c) {
         switch (c) {
             case TypeDescription.Category.INT: return PredicateLeaf.Type.LONG
+            case TypeDescription.Category.DATE: return PredicateLeaf.Type.DATE
             case TypeDescription.Category.FLOAT:
             case TypeDescription.Category.DOUBLE: return PredicateLeaf.Type.FLOAT
             default: return null
@@ -108,6 +109,13 @@ class OrcFilters {
             double d = lit.value.doubleValue()
             if (lit.type != 'int' && (d != Math.rint(d) || Math.abs(d) >= (1 << 24))) return null
             value = (Long) lit.value.longValue()
+            exact = true
+        } else if (category == TypeDescription.Category.DATE) {
+            // a day count. ORC takes dates as java.sql.Date, whose calendar changes in 1582
+            if (lit.type != 'int') return null
+            def day = java.time.LocalDate.ofEpochDay(lit.value.longValue())
+            if (day.year < 1583 || day.year > 9999) return null
+            value = java.sql.Date.valueOf(day)
             exact = true
         } else if (category == TypeDescription.Category.FLOAT || category == TypeDescription.Category.DOUBLE) {
             if (c.totalOrder) return null

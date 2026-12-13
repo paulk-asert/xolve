@@ -1345,9 +1345,17 @@ tables, the fraud model (`FraudModel.byRegionQueryOver(OrcFormat.query(dir))`).
 **`OrcScan`** reads only the requested columns (ORC's include list) and only the selected stripes
 (runs of consecutive stripes as ORC byte ranges), decodes with ORC's `RecordReader` into a
 `VectorizedRowBatch`, and copies each batch into Xolve's device-visible columns: INT, BIGINT, FLOAT (ORC
-keeps floats as doubles in its vectors; narrowing them back is exact), DOUBLE and STRING, with NULLs
+keeps floats as doubles in its vectors; narrowing them back is exact), DOUBLE, STRING, DATE and TIMESTAMP, with NULLs
 and repeated values. That is one copy more than the Parquet scan, which decodes pages straight into
 those columns. `intRange` comes from the stripes' statistics.
+
+**Dates and times.** ORC keeps a TIMESTAMP with its writer's time zone, so that readers elsewhere can show the same
+date and time. Xolve reads in UTC, where no hour is skipped or repeated, and gets what was written whatever
+the two zones are; it writes in UTC too. Files from writers on the old calendar, Julian before 1582 (Hive's), are converted, so a
+date keeps its year, month and day. A filter that compares a DATE skips stripes and row groups; one on a TIMESTAMP
+doesn't yet. A TIMESTAMP finer than a microsecond stops the query, and TIMESTAMP_INSTANT, which is a moment
+rather than a date and time, is left out of SQL tables. `OrcTimesTest` checks this against ORC's own
+writer and reader in five time zones, against Calcite and against the same rows as Parquet.
 
 **Tests** (`OrcTest`): the sales and transaction data written as Parquet and as ORC (`OrcData`, the
 same rows from the same seeds); a fused GROUP BY, rows with strings and NULLs, a global aggregate
@@ -1393,7 +1401,7 @@ its five groups only the one without NaN could be skipped (`x < -100` decoded 40
 `-Dxolve.orc.sarg=false` turns it off.
 
 **Not done:** ORC on object stores (ORC reads through Hadoop's FileSystem, so OpenDAL paths would need a
-Hadoop FileSystem adapter), DATE and timestamp columns (refused, reading or writing), timing against Parquet, and a decoder writing straight into Xolve's
+Hadoop FileSystem adapter), DECIMAL, skipping stripes by a TIMESTAMP, timing against Parquet, and a decoder writing straight into Xolve's
 columns.
 
 ## 5r. Built: Apache DolphinScheduler runs Xolve workflows (`xolve-dolphinscheduler/`)
@@ -1695,7 +1703,7 @@ query.write('out/revenue', format: OrcFormat.INSTANCE)
 
 `Query.write` pulls the query's batches and hands each to a `WriteFormat.BatchWriter`, which writes
 the batch's selected rows: the rows are never collected. Both formats write INT, BIGINT, FLOAT,
-DOUBLE, BOOLEAN and strings, and Parquet DATE and TIMESTAMP too (§5zm); a nullable column becomes an optional (Parquet) or nullable field.
+DOUBLE, BOOLEAN, DATE, TIMESTAMP and strings; a nullable column becomes an optional (Parquet) or nullable field.
 * **Parquet** (core, `ParquetBatchWriter`) goes through parquet-java's `ParquetWriter` with its own
   `WriteSupport`: a record is a row index into the bound batch, and values go from the Arrow vectors
   straight to the column writers, with no record objects. No Hadoop `Configuration` or file system:
@@ -2745,8 +2753,9 @@ until each is read up to its latest offset, trimming the batch that crosses it. 
 while it runs are left for the next query. Fluss's batches can be small (below), so their rows are
 gathered into Xolve batches of up to 64K rows: numeric values a buffer range at a time into
 Xolve's device columns (a copy, since TornadoVM needs its header slack, §3), strings and null bits
-value by value. Columns of types Xolve doesn't take yet (anything but INT, FLOAT, DOUBLE and STRING)
-are left out, and named. Refused, with the reason:
+value by value. A TIMESTAMP's number of digits decides the unit Fluss keeps it in, from seconds to nanoseconds, and Xolve makes
+them microseconds. Columns of types Xolve doesn't take (anything but INT, BIGINT, FLOAT, DOUBLE, STRING, DATE and
+TIMESTAMP) are left out, and named. Refused, with the reason:
 * primary-key tables: their log is a changelog (CDC), and their state lives in RocksDB, not Arrow;
 * a log format other than ARROW;
 * partitioned tables (not yet).
@@ -4186,7 +4195,9 @@ Ignite ML's time includes its own loading, and it can't be given starting centre
 iteration compares, roughly. All four jitNN runs ended within 0.001 of the double-precision centres.
 
 **Not done.**
-* Types beyond INT, FLOAT, DOUBLE and String: other fields are left out, and named.
+* Types beyond int, long, float, double, String, `java.util.Date` and `java.sql.Timestamp`: other fields are left out, and
+  named. The last two are moments; they become TIMESTAMPs in the node's time zone, as in Ignite's own SQL. A DATE of
+  Ignite's SQL (`java.sql.Date`) is among those left out: Ignite stores it as an object, without saying of what type.
 * Transactions: a partition is scanned as it stands, as Ignite's own scan queries do.
 * SQL: Xolve isn't behind Ignite's SQL. Its Calcite engine (the default from 2.19) lets a plugin change its
   planner, but only through internal classes.
@@ -4337,7 +4348,7 @@ builds on.
    * string-filtered GROUP BYs fused with the aggregate (§5d), with the codes' answers on the device;
    * functions of strings beyond `LOWER` and `UPPER` (`SUBSTRING`, `LENGTH`) and string-to-string comparisons;
    * TIMESTAMP is built in Xolve's own queries (§5zm). Next for it: TIMESTAMP WITH TIME ZONE, which is what Spark writes by
-     default, ORC's DATEs and timestamps, and TIMESTAMP and the parts of dates under the Spark rule;
+     default, and TIMESTAMP and the parts of dates under the Spark rule;
    * BIGINT arithmetic in Xolve's own queries (the Spark rule has its comparisons, and TIMESTAMP the int64
      kernels), and aggregates of DOUBLE fused into the kernel (§5d; filters and projections in double run on GPUs with fp64).
 6. **Drift-aware placement** is built (§4): drift-sensitive functions stay off the GPU unless drift

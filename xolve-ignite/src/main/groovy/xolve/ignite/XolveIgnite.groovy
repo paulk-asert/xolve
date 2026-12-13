@@ -44,6 +44,9 @@ class XolveIgnite {
                 case 'int': fields << DeviceColumn.int32(name); break
                 case 'float': fields << DeviceColumn.float4(name); break
                 case 'double': fields << DeviceColumn.float8(name); break
+                case 'long': fields << new Field(name, new FieldType(true, new ArrowType.Int(64, true), null), null); break
+                // java.util.Date and java.sql.Timestamp: moments, which Ignite's SQL shows as TIMESTAMPs in the node's time zone
+                case 'Date': case 'Timestamp': fields << DeviceColumn.timestamp(name); break
                 case 'String': fields << new Field(name, new FieldType(true, ArrowType.Utf8.INSTANCE, null), null); break
                 default: skipped << "$name ${meta.fieldTypeName(name)}".toString()
             }

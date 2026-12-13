@@ -563,7 +563,7 @@ class XolveSql {
             def files = plan.table.filesFor(condition)
             // nothing can match: one file still gives the scan its schema, and the filter rejects its rows
             if (files.isEmpty()) files = plan.table.files.take(1)
-            plan.query = Query.files(plan.table.format, files as Object[])
+            plan.query = Query.files(plan.table.format, files as Object[]).sourceColumns(f.input.rowType.fieldNames)
             plan.describe[plan.describe.size() - 1] = "scan ${plan.table.path} (${plan.table.describePruning(condition)})".toString()
         }
         if (!frame.host || plan.buildSide) {
@@ -581,7 +581,7 @@ class XolveSql {
                 def name = ((TableScan) rel).table.qualifiedName.last()
                 def table = tables[name] ?: tables.find { k, v -> k.equalsIgnoreCase(name) }?.value
                 if (table == null) throw new RexToXolve.Refused("table $name")
-                plan.query = Query.files(table.format, table.files as Object[])
+                plan.query = Query.files(table.format, table.files as Object[]).sourceColumns(rel.rowType.fieldNames)
                 plan.table = table
                 plan.describe << "scan ${table.path} (${table.files.size()} file(s))".toString()
                 return new Frame(fields: rel.rowType.fieldNames, host: false)

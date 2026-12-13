@@ -3,10 +3,12 @@ package xolve.orc
 import groovy.transform.CompileStatic
 import org.apache.arrow.vector.BigIntVector
 import org.apache.arrow.vector.BitVector
+import org.apache.arrow.vector.DateDayVector
 import org.apache.arrow.vector.FieldVector
 import org.apache.arrow.vector.Float4Vector
 import org.apache.arrow.vector.Float8Vector
 import org.apache.arrow.vector.IntVector
+import org.apache.arrow.vector.TimeStampMicroVector
 import org.apache.arrow.vector.VarCharVector
 import org.apache.arrow.vector.types.FloatingPointPrecision
 import org.apache.arrow.vector.types.pojo.ArrowType
@@ -14,8 +16,10 @@ import org.apache.arrow.vector.types.pojo.Field
 import org.apache.hadoop.fs.RawLocalFileSystem
 import org.apache.hadoop.hive.ql.exec.vector.BytesColumnVector
 import org.apache.hadoop.hive.ql.exec.vector.ColumnVector
+import org.apache.hadoop.hive.ql.exec.vector.DateColumnVector
 import org.apache.hadoop.hive.ql.exec.vector.DoubleColumnVector
 import org.apache.hadoop.hive.ql.exec.vector.LongColumnVector
+import org.apache.hadoop.hive.ql.exec.vector.TimestampColumnVector
 import org.apache.hadoop.hive.ql.exec.vector.VectorizedRowBatch
 import org.apache.orc.CompressionKind
 import org.apache.orc.OrcFile
@@ -24,13 +28,14 @@ import org.apache.orc.Writer
 import xolve.io.WriteFormat
 import xolve.io.XolvePaths
 import xolve.memory.DeviceBatch
+import xolve.memory.DeviceColumn
 
 import java.nio.file.Path
 
 /**
  * Writes batches as ORC through ORC's Java library: the selected rows of each batch are copied,
- * column by column, into ORC's own vectorized batches. INT, BIGINT, FLOAT, DOUBLE, BOOLEAN and
- * strings. Options: {@code compression} (zstd by default, as ORC 2's; zlib, snappy, lz4, none) and
+ * column by column, into ORC's own vectorized batches. INT, BIGINT, FLOAT, DOUBLE, BOOLEAN,
+ * DATE, TIMESTAMP and strings. Options: {@code compression} (zstd by default, as ORC 2's; zlib, snappy, lz4, none) and
  * {@code stripeBytes} (64 MB by default). ORC writes through Hadoop's FileSystem, so local files only.
  */
 @CompileStatic
@@ -54,8 +59,13 @@ class OrcBatchWriter implements WriteFormat.BatchWriter {
         fs.initialize(URI.create('file:///'), OrcScan.CONF)
         java.nio.file.Files.deleteIfExists(file)
         writer = OrcFile.createWriter(new org.apache.hadoop.fs.Path(file.toAbsolutePath().toUri()),
-                OrcFile.writerOptions(OrcScan.CONF).fileSystem(fs).setSchema(schema).compress(kind).stripeSize(stripe))
+                OrcFile.writerOptions(OrcScan.CONF).fileSystem(fs).setSchema(schema)
+                        .useUTCTimestamp(true).setProlepticGregorian(true).compress(kind).stripeSize(stripe))
         orc = schema.createRowBatch(8192)
+        for (Object cv : orc.cols) {                        // today's calendar for every year, and no time zone
+            if (cv instanceof DateColumnVector) cv.setUsingProlepticCalendar(true)
+            else if (cv instanceof TimestampColumnVector) { cv.setUsingProlepticCalendar(true); cv.setIsUTC(true) }
+        }
     }
 
     private static TypeDescription typeOf(String name, ArrowType t) {
@@ -66,6 +76,8 @@ class OrcBatchWriter implements WriteFormat.BatchWriter {
         }
         if (t instanceof ArrowType.Bool) return TypeDescription.createBoolean()
         if (t instanceof ArrowType.Utf8) return TypeDescription.createString()
+        if (DeviceColumn.isDate32(t)) return TypeDescription.createDate()
+        if (DeviceColumn.isTimestamp(t)) return TypeDescription.createTimestamp()
         throw new UnsupportedOperationException("ORC: can't write column '$name' of type $t")
     }
 
@@ -95,10 +107,16 @@ class OrcBatchWriter implements WriteFormat.BatchWriter {
             if (v instanceof IntVector) cv.vector[o] = v.get(r)
             else if (v instanceof BigIntVector) cv.vector[o] = v.get(r)
             else if (v instanceof BitVector) cv.vector[o] = v.get(r)
+            else if (v instanceof DateDayVector) cv.vector[o] = v.get(r)
         } else if (cv instanceof DoubleColumnVector) {
             cv.isNull[o] = false
             if (v instanceof Float4Vector) cv.vector[o] = v.get(r)
             else if (v instanceof Float8Vector) cv.vector[o] = v.get(r)
+        } else if (cv instanceof TimestampColumnVector && v instanceof TimeStampMicroVector) {
+            cv.isNull[o] = false
+            long micros = v.get(r)
+            cv.time[o] = Math.floorDiv(micros, 1000L)
+            cv.nanos[o] = (int) Math.floorMod(micros, 1_000_000L) * 1000
         } else if (cv instanceof BytesColumnVector && v instanceof VarCharVector) {
             cv.isNull[o] = false
             cv.setVal(o, v.get(r))

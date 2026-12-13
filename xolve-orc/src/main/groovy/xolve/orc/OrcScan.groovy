@@ -11,6 +11,7 @@ import org.apache.hadoop.hive.ql.exec.vector.BytesColumnVector
 import org.apache.hadoop.hive.ql.exec.vector.ColumnVector
 import org.apache.hadoop.hive.ql.exec.vector.DoubleColumnVector
 import org.apache.hadoop.hive.ql.exec.vector.LongColumnVector
+import org.apache.hadoop.hive.ql.exec.vector.TimestampColumnVector
 import org.apache.hadoop.hive.ql.exec.vector.VectorizedRowBatch
 import org.apache.orc.IntegerColumnStatistics
 import org.apache.orc.OrcFile
@@ -87,9 +88,14 @@ class OrcScan implements Scan, xolve.ops.FilterableScan {
         stats.detail = "${this.columns.size()} col(s) by ORC's reader"
     }
 
+    /**
+     * A TIMESTAMP is read as the date and time that was written, whatever the writer's time zone and this
+     * JVM's (ORC does that in UTC, where no hour is missing or comes twice). Dates and times from writers
+     * that used the old hybrid calendar (Hive's) are converted, so they have the same year, month and day.
+     */
     static Reader open(Path file) {
         if (!XolvePaths.isLocal(file)) throw new UnsupportedOperationException("ORC files must be local for now: $file")
-        OrcFile.createReader(new org.apache.hadoop.fs.Path(file.toAbsolutePath().toUri()), OrcFile.readerOptions(CONF))
+        OrcFile.createReader(new org.apache.hadoop.fs.Path(file.toAbsolutePath().toUri()), OrcFile.readerOptions(CONF).useUTCTimestamp(true).convertToProlepticGregorian(true))
     }
 
     /** the stripes of a file: their sizes on disk */
@@ -102,6 +108,8 @@ class OrcScan implements Scan, xolve.ops.FilterableScan {
             case TypeDescription.Category.INT: return DeviceColumn.int32(name, true)
             case TypeDescription.Category.LONG:   // BIGINT: on the host (kernels don't compute in int64 yet)
                 return new Field(name, new FieldType(true, new ArrowType.Int(64, true), null), null)
+            case TypeDescription.Category.DATE: return DeviceColumn.date32(name)
+            case TypeDescription.Category.TIMESTAMP: return DeviceColumn.timestamp(name)   // not TIMESTAMP_INSTANT, which has a time zone
             case TypeDescription.Category.FLOAT: return DeviceColumn.float4(name, true)
             case TypeDescription.Category.DOUBLE: return DeviceColumn.float8(name, true)
             case TypeDescription.Category.STRING:
@@ -258,13 +266,25 @@ class OrcScan implements Scan, xolve.ops.FilterableScan {
                 int r = repeating ? 0 : i
                 if (nulls && cv.isNull[r]) dc.setNull(i) else dc.setDouble(i, d[r])
             }
-        } else {
+        } else if (cv instanceof TimestampColumnVector) {
+            def t = (TimestampColumnVector) cv
+            for (int i = 0; i < n; i++) {
+                int r = repeating ? 0 : i
+                if (nulls && cv.isNull[r]) dc.setNull(i) else dc.setLong(i, micros(name, t.time[r], t.nanos[r]))
+            }
+        } else {                                     // INT, and DATE's day count
             long[] l = ((LongColumnVector) cv).vector
             for (int i = 0; i < n; i++) {
                 int r = repeating ? 0 : i
                 if (nulls && cv.isNull[r]) dc.setNull(i) else dc.setInt(i, (int) l[r])
             }
         }
+    }
+
+    /** ORC's milliseconds, and nanoseconds within the second, as microseconds */
+    private static long micros(String name, long millis, int nanos) {
+        if (nanos % 1000 != 0) throw new UnsupportedOperationException("Column '$name' has a TIMESTAMP with $nanos nanoseconds: finer than the microseconds Xolve computes with")
+        Math.addExact(Math.multiplyExact(Math.floorDiv(millis, 1000L), 1_000_000L), (long) nanos.intdiv(1000))
     }
 
     void close() {

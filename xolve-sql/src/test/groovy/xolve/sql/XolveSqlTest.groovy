@@ -267,6 +267,17 @@ class XolveSqlTest {
         writer.close()
     }
 
+    /** a column of a type Xolve can't take isn't in the table, so nothing reads it, SELECT * included */
+    @Test
+    void everyColumnIsEveryColumnOfTheTable() {
+        def path = dir.resolve('leaves-out.parquet')
+        write(path, 'message m { required int32 id; required int64 price (DECIMAL(10,2)); required float v; required int64 at (TIMESTAMP(MICROS,true)); }',
+                (0..<20).collect { [id: it, price: 100L + it, v: (float) it, at: 0L] as Map<String, Object> })
+        def sql = new XolveSql().table('t', path)
+        assert sql.execute('SELECT * FROM t', new CpuBackend()).rows == (0..<20).collect { [it, (float) it] }
+        assert sql.execute('SELECT * FROM t WHERE id < 3', new CpuBackend()).rows == (0..2).collect { [it, (float) it] }
+    }
+
     @Test
     void xolveAgreesWithCalcitesOwnExecution() {
         def props = new Properties()

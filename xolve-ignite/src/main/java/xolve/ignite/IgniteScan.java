@@ -5,17 +5,23 @@ import java.lang.invoke.VarHandle;
 import java.lang.reflect.Method;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.sql.Timestamp;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TimeZone;
 
 import javax.cache.Cache;
 
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.memory.RootAllocator;
+import org.apache.arrow.vector.BigIntVector;
 import org.apache.arrow.vector.VarCharVector;
+import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.ignite.Ignite;
 import org.apache.ignite.IgniteCache;
@@ -41,7 +47,9 @@ public final class IgniteScan implements Operator {
     // Ignite's binary layout: GridBinaryMarshaller and BinaryUtils
     private static final int FLAGS_POS = 2, SCHEMA_ID_POS = 16, FOOTER_OFFSET_POS = 20;
     private static final int FLAG_OFFSET_ONE_BYTE = 0x0008, FLAG_OFFSET_TWO_BYTES = 0x0010, FLAG_COMPACT_FOOTER = 0x0020;
-    private static final byte INT = 3, FLOAT = 5, DOUBLE = 6, STRING = 9, NULL = 101;
+    private static final byte INT = 3, LONG = 4, FLOAT = 5, DOUBLE = 6, STRING = 9, DATE = 11, TIMESTAMP = 33, NULL = 101;
+    /** when java.sql.Timestamp changes calendar, 15 October 1582: before it, it is asked itself */
+    private static final long GREGORIAN = -12219292800000L + 86400000L;
     private static final VarHandle INT_LE = MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.LITTLE_ENDIAN);
     private static final VarHandle LONG_LE = MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.LITTLE_ENDIAN);
     private static final VarHandle SHORT_LE = MethodHandles.byteArrayViewVarHandle(short[].class, ByteOrder.LITTLE_ENDIAN);
@@ -54,6 +62,8 @@ public final class IgniteScan implements Operator {
     private final BinaryField[] binary;
     private final DeviceColumn[] device;
     private final VarCharVector[] strings;
+    private final BigIntVector[] longs;
+    private final TimeZone zone = TimeZone.getDefault();
     private final byte[] types;
     private final BufferAllocator allocator = new RootAllocator();
     private final DeviceBatch batch;
@@ -74,6 +84,7 @@ public final class IgniteScan implements Operator {
         binary = new BinaryField[n];
         device = new DeviceColumn[n];
         strings = new VarCharVector[n];
+        longs = new BigIntVector[n];
         types = new byte[n];
         batch = new DeviceBatch(this.batchSize);
         var type = ignite.binary().type(typeName);
@@ -83,7 +94,12 @@ public final class IgniteScan implements Operator {
             binary[i] = type.field(f.getName());
             if (DeviceColumn.supports(f.getType())) {
                 device[i] = batch.addDevice(new DeviceColumn(allocator, f, this.batchSize));
-                types[i] = device[i].isFloat() ? FLOAT : device[i].isDouble() ? DOUBLE : INT;
+                types[i] = device[i].isFloat() ? FLOAT : device[i].isDouble() ? DOUBLE : DeviceColumn.isTimestamp(f.getType()) ? TIMESTAMP : INT;
+            } else if (f.getType() instanceof ArrowType.Int) {   // a long: on the host
+                longs[i] = new BigIntVector(f, allocator);
+                longs[i].allocateNew(this.batchSize);
+                batch.addVector(longs[i]);
+                types[i] = LONG;
             } else {
                 strings[i] = new VarCharVector(f, allocator);
                 strings[i].allocateNew(this.batchSize * 16L, this.batchSize);
@@ -128,8 +144,12 @@ public final class IgniteScan implements Operator {
     private void copy(BinaryObject o, int row) {
         for (int i = 0; i < binary.length; i++) {
             Object v = binary[i].value(o);
-            if (device[i] != null) device[i].setNumber(row, (Number) v);
-            else if (v == null) strings[i].setNull(row);
+            if (v == null) setNull(i, row);
+            else if (types[i] == TIMESTAMP) {
+                // a Date has milliseconds only; a Timestamp's getTime() has them too, and getNanos() the whole fraction
+                device[i].setLong(row, micros(i, ((Date) v).getTime(), v instanceof Timestamp t ? t.getNanos() % 1_000_000 : 0));
+            } else if (device[i] != null) device[i].setNumber(row, (Number) v);
+            else if (longs[i] != null) longs[i].set(row, (Long) v);
             else strings[i].setSafe(row, ((String) v).getBytes(StandardCharsets.UTF_8));
         }
     }
@@ -150,15 +170,15 @@ public final class IgniteScan implements Operator {
         for (int i = 0; i < orders.length; i++) {
             DeviceColumn col = device[i];
             if (orders[i] < 0) {                            // the object was written without this field
-                if (col != null) col.setNull(row); else strings[i].setNull(row);
+                setNull(i, row);
                 continue;
             }
             int at = footer + orders[i] * (idBytes + width) + idBytes;
             int pos = start + (width == 1 ? b[at] & 0xff : width == 2 ? (short) SHORT_LE.get(b, at) & 0xffff : (int) INT_LE.get(b, at));
             byte type = b[pos];
             if (type == NULL) {
-                if (col != null) col.setNull(row); else strings[i].setNull(row);
-            } else if (type != types[i]) {
+                setNull(i, row);
+            } else if (type != types[i] && !(type == DATE && types[i] == TIMESTAMP)) {
                 throw new IllegalStateException(binary[i].name() + ": Ignite type code " + type + ", expected " + types[i]);
             } else if (type == FLOAT) {
                 col.setFloat(row, Float.intBitsToFloat((int) INT_LE.get(b, pos + 1)));
@@ -166,10 +186,29 @@ public final class IgniteScan implements Operator {
                 col.setInt(row, (int) INT_LE.get(b, pos + 1));
             } else if (type == DOUBLE) {
                 col.setDouble(row, Double.longBitsToDouble((long) LONG_LE.get(b, pos + 1)));
+            } else if (type == LONG) {
+                longs[i].set(row, (long) LONG_LE.get(b, pos + 1));
+            } else if (type == TIMESTAMP || type == DATE) {     // milliseconds, then a TIMESTAMP's nanoseconds within one
+                col.setLong(row, micros(i, (long) LONG_LE.get(b, pos + 1), type == DATE ? 0 : (int) INT_LE.get(b, pos + 9)));
             } else {
                 strings[i].setSafe(row, b, pos + 5, (int) INT_LE.get(b, pos + 1));
             }
         }
+    }
+
+    private void setNull(int i, int row) {
+        if (device[i] != null) device[i].setNull(row);
+        else if (longs[i] != null) longs[i].setNull(row);
+        else strings[i].setNull(row);
+    }
+
+    /** a moment as the date and time it is in this JVM's time zone, as java.sql.Timestamp and Ignite's SQL have it */
+    private long micros(int i, long millis, int nanos) {
+        if (nanos % 1000 != 0) {
+            throw new UnsupportedOperationException(binary[i].name() + ": a Timestamp with " + nanos + " ns within a millisecond: finer than the microseconds Xolve computes with");
+        }
+        long local = millis >= GREGORIAN ? millis + zone.getOffset(millis) : new Timestamp(millis).toLocalDateTime().toInstant(ZoneOffset.UTC).toEpochMilli();
+        return Math.addExact(Math.multiplyExact(local, 1000L), nanos / 1000);
     }
 
     /** the field's place in the offset table; BinaryFieldImpl isn't public, and this runs once per schema */
