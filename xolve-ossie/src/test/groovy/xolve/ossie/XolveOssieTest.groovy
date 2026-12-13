@@ -36,6 +36,14 @@ datasets:
       - {name: age, expression: {sql: "DATEDIFF(month, s_day, CAST('2026-02-01' AS DATE))"}}
       - {name: since, expression: {sql: 'DATEDIFF(day, s_day, CURRENT_DATE())'}}
       - {name: kind, expression: {sql: LOWER(s_kind)}}
+      - {name: at, expression: {sql: s_at}}
+      - {name: at_hour, expression: {sql: "DATE_TRUNC('hour', s_at)"}}
+      - {name: at_day, expression: {sql: CAST(s_at AS DATE)}}
+      - {name: at_month, expression: {sql: "DATE_TRUNC('month', s_at)"}}
+      - {name: later, expression: {sql: 'DATEADD(minute, 90, s_at)'}}
+      - {name: hour, expression: {sql: HOUR(s_at)}}
+      - {name: seconds_in, expression: {sql: "DATEDIFF(second, TIMESTAMP '2023-10-05 00:00:00', s_at)"}}
+      - {name: hours_ago, expression: {sql: 'DATEDIFF(hour, s_at, CURRENT_TIMESTAMP)'}}
       - {name: elsewhere, expression: {nonportable_dialects: [{dialect: SNOWFLAKE, sql: s_id}]}}
     metrics:
       - {name: revenue, expression: {sql: SUM(price)}}
@@ -62,6 +70,15 @@ datasets:
       - {name: middle_day, expression: {sql: MEDIAN(day)}}
       - {name: this_year, expression: {sql: COUNT(*) FILTER (WHERE YEAR(day) = YEAR(CURRENT_DATE))}}
       - {name: freshness, expression: {sql: 'DATEDIFF(day, MAX(day), CURRENT_DATE)'}}
+      - {name: last_sale, expression: {sql: MAX(at)}}
+      - {name: last_or_none, expression: {sql: "COALESCE(MAX(at), TIMESTAMP_NTZ '2000-01-01 00:00:00.5')"}}
+      - {name: idle_minutes, expression: {sql: 'DATEDIFF(minute, MAX(at), CURRENT_TIMESTAMP())'}}
+      - {name: as_of, expression: {sql: 'CASE WHEN COUNT(*) > 0 THEN CURRENT_TIMESTAMP END'}}
+      - {name: last_second, expression: {sql: "DATE_PART('second', MAX(at))"}}
+      - {name: days_open, expression: {sql: 'DATEDIFF(second, MIN(at), MAX(at)) / 86400.0'}}
+      - {name: night, expression: {sql: COUNT(*) FILTER (WHERE EXTRACT(HOUR FROM at) < 6)}}
+      - {name: first_tenth, expression: {sql: PERCENTILE_DISC(0.1) WITHIN GROUP (ORDER BY at)}}
+      - {name: moments, expression: {sql: COUNT(DISTINCT at)}}
       - {name: spread, expression: {sql: STDDEV(price)}}
       - {name: cents_pop, expression: {sql: VAR_POP(cents)}}
       - {name: dear_spread, expression: {sql: STDDEV_POP(cents) FILTER (WHERE price > 90)}}
@@ -114,6 +131,7 @@ metrics:
   - {name: shops_per_reason, expression: {sql: COUNT(DISTINCT sales.shop) / COUNT(DISTINCT refunds.reason)}}
 '''
     static final int ROWS = 20_000
+    static final java.time.LocalDateTime FIRST = java.time.LocalDateTime.of(2023, 10, 5, 21, 17, 3, 250_001_000)
     static List<Map<String, Object>> sales, shops, cities, products, refunds
     static Map<String, Path> tables = [:]
     @TempDir static Path dir
@@ -128,6 +146,7 @@ metrics:
         sales = (0..<ROWS).collect {
             [s_day: r.nextInt(30) == 0 ? null : (int) java.time.LocalDate.of(2023, 10, 5).plusDays(r.nextInt(900)).toEpochDay(), s_kind: r.nextInt(25) == 0 ? null : ['Web', 'WEB', 'web', 'Store', 'straße', 'STRASSE'][r.nextInt(6)],
              s_id: it, s_shop: r.nextInt(50) == 0 ? null : r.nextInt(12), s_line: r.nextInt(5), s_size: r.nextInt(3),
+             s_at: it % 29 == 3 ? null : xolve.expr.TimeFn.micros(FIRST.plus(it * 3_877_123_457L, java.time.temporal.ChronoUnit.MICROS)),
              s_price: r.nextInt(20) == 0 ? null : (r.nextInt(10000) / 100f) as float, s_cents: 900_000 + r.nextInt(200_000)]
         }
         // shops 5 to 12: 0 to 4 have none, 12 isn't sold from; amounts of 0.0 and -0.0
@@ -139,7 +158,7 @@ metrics:
         save('raw.cities', 'required int32 c_id; required binary c_country (UTF8);', cities)
         save('raw.shops', 'required int32 h_id; optional int32 h_city; required binary h_name (UTF8); optional double h_rank;', shops)
         save('raw.products', 'required int32 p_line; required int32 p_size; required binary p_label (UTF8);', products)
-        save('raw.sales', 'required int32 s_id; optional int32 s_shop; required int32 s_line; required int32 s_size; optional float s_price; required int32 s_cents; optional int32 s_day (DATE); optional binary s_kind (UTF8);', sales)
+        save('raw.sales', 'required int32 s_id; optional int32 s_shop; required int32 s_line; required int32 s_size; optional float s_price; required int32 s_cents; optional int32 s_day (DATE); optional binary s_kind (UTF8); optional int64 s_at (TIMESTAMP(MICROS,false));', sales)
     }
 
     static Path save(String name, String columns, List<Map<String, Object>> rows, String file = name) {
@@ -239,6 +258,54 @@ metrics:
                 { def d = day(it.s); d != null && d >= java.time.LocalDate.of(2024, 2, 29) && d < java.time.LocalDate.of(2025, 2, 28) && d.monthValue == 2 }, { [] }, n)
     }
 
+    static java.time.LocalDateTime at(Map s) { s.s_at == null ? null : xolve.expr.TimeFn.dateTime((long) s.s_at) }
+
+    @Test
+    void timestampsAsOssieHasThem() {
+        def n = [{ it.size() }], hours = java.time.temporal.ChronoUnit.HOURS, days = java.time.temporal.ChronoUnit.DAYS, seconds = java.time.temporal.ChronoUnit.SECONDS
+        def few = ["sales.at < TIMESTAMP '2023-12-01 00:00:00'"], isFew = { at(it.s) != null && at(it.s) < java.time.LocalDateTime.of(2023, 12, 1, 0, 0) }
+        check([dimensions: ['sales.at', 'sales.later'], metrics: ['sales.n'], filters: few], isFew, { [at(it.s), at(it.s)?.plusMinutes(90)] }, n)
+        check([dimensions: ['sales.at_hour', 'sales.hour'], metrics: ['sales.n'], filters: few], isFew, { [at(it.s)?.truncatedTo(hours), at(it.s)?.hour] }, n)
+        check([dimensions: ['sales.at_month', 'sales.hour'], metrics: ['sales.n', 'sales.night']], { [at(it.s)?.withDayOfMonth(1)?.truncatedTo(days), at(it.s)?.hour] }, [{ it.size() }, { it.count { at(it) != null && at(it).hour < 6 } }])
+        check([dimensions: ['sales.at_day'], metrics: ['sales.n']], { [at(it.s)?.toLocalDate()] }, n)
+        check([metrics: ['sales.n'], filters: ['sales.seconds_in BETWEEN 100000 AND 9000000']],
+                { def t = at(it.s); t != null && seconds.between(java.time.LocalDateTime.of(2023, 10, 5, 0, 0), t.truncatedTo(seconds)).intValue() in 100_000..9_000_000 }, { [] }, n)
+        // the ways to write one; TIMESTAMP and TIMESTAMP_NTZ are the same
+        def cut = java.time.LocalDateTime.of(2024, 1, 15, 10, 30), after = sales.count { at(it) != null && at(it) >= cut } as long
+        ["TIMESTAMP '2024-01-15 10:30:00'", "TIMESTAMP_NTZ '2024-01-15 10:30:00'", "TIMESTAMP_NTZ '2024-01-15T10:30'", "CAST('2024-01-15 10:30:00' AS TIMESTAMP_NTZ)", "CAST('2024-01-15 10:30:00.000' AS timestamp)",
+         "TO_TIMESTAMP('2024-01-15 10:30:00')", "DATEADD(hour, 10, DATEADD(minute, 30, CAST(DATE '2024-01-15' AS TIMESTAMP)))", "DATEADD(minute, 630, TO_TIMESTAMP('2024-01-15'))"].each { String t ->
+            assert shop().query(metrics: ['sales.n'], filters: ["sales.at >= $t".toString()]).rows == [[after]], t
+        }
+        def exact = at(sales[1000])
+        assert exact.nano % 1_000_000 != 0 && shop().query(metrics: ['sales.n'], filters: ["sales.at = TIMESTAMP '${exact.toString().replace('T', ' ')}'".toString()]).rows == [[1L]]
+
+        def all = sales.collect { at(it) }.findAll { it != null }.sort()
+        def row = shop().query(metrics: ['sales.last_sale', 'sales.last_or_none', 'sales.first_tenth', 'sales.moments', 'sales.last_second', 'sales.days_open']).rows[0]        // from several queries
+        double open = seconds.between(all[0].truncatedTo(seconds), all[-1].truncatedTo(seconds)) / 86400d
+        assert row.take(5) == [all[-1], all[-1], all[(int) Math.ceil(all.size() / 10) - 1], all.size() as long, all[-1].second as long] && Math.abs(row[5] - open) < 1e-9
+        assert shop().query(metrics: ['sales.last_sale', 'sales.last_or_none', 'sales.last_second']).rows == [[all[-1], all[-1], all[-1].second as long]]                        // and from one
+        [['sales.last_sale', 'sales.last_or_none'], ['sales.last_sale', 'sales.last_or_none', 'sales.moments']].each { List<String> m ->
+            assert shop().query(metrics: m, filters: ['FALSE']).rows[0].take(2) == [null, java.time.LocalDateTime.of(2000, 1, 1, 0, 0, 0, 500_000_000)]
+        }
+    }
+
+    @Test
+    void nowHasItsMicroseconds() {
+        def ossie = shop(), now = java.time.Instant.parse('2025-03-10T13:59:59.123456789Z')
+        ossie.sql.clock(java.time.Clock.fixed(now, java.time.ZoneId.of('Australia/Brisbane')))
+        def local = java.time.LocalDateTime.of(2025, 3, 10, 23, 59, 59, 123_456_000)           // in the session's time zone
+        assert ossie.query(metrics: ['sales.as_of']).rows == [[local]] && ossie.query(metrics: ['sales.as_of', 'sales.shops']).rows[0][0] == local
+    }
+
+    @Test
+    void whatIsntClearAboutTimesIsDeclined() {
+        ["TIMESTAMP '2024-01-15 10:30:00Z' > sales.at", "CAST('2024-01-15 10:30:00+02:00' AS TIMESTAMP) > sales.at", "TIMESTAMP '15/01/2024' > sales.at", "TIMESTAMP '2024-01-15 10:30:00.1234567' > sales.at",
+         'EXTRACT(MILLISECOND FROM sales.at) > 5', 'EXTRACT(WEEK FROM sales.at) = 5', 'CURRENT_TIME IS NOT NULL', "TIME '10:30:00' IS NOT NULL", "TIME '2024-01-15' < sales.at", 'HOUR(sales.day) = 5', "DATE_TRUNC('hour', sales.day) = DATE '2024-01-15'",
+         'DATEADD(hour, 1, sales.day) > sales.at', "TRY_CAST('2024-01-15 10:30:00' AS TIMESTAMP) > sales.at", "TO_TIMESTAMP('2024', 'YYYY') > sales.at", 'CAST(sales.kind AS TIMESTAMP) > sales.at'].each { String f ->
+            assert assertThrows(OssieException, { shop().query(metrics: ['sales.n'], filters: [f]) }, f).code == OssieException.DECLINED, f
+        }
+    }
+
     @Test
     void currentDateIsOneDayForAQuestion() {
         def ossie = shop()
@@ -255,6 +322,12 @@ metrics:
         def since = { java.time.temporal.ChronoUnit.DAYS.between(it, today) as int }
         assert ask(metrics: ['sales.n'], filters: ['sales.since >= 0 AND sales.since < 30']) == [[days.count { since(it) in 0..<30 } as long]]
         assert ask(metrics: ['sales.this_year', 'sales.freshness']) == [[days.count { it.year == 2025 } as long, since(days.max())]]
+        // the time to the microsecond, once for a question, whether one query answers it or several
+        def moment = java.time.LocalDateTime.of(2025, 3, 10, 23, 59, 59), times = sales.collect { at(it) }.findAll { it != null }
+        def idle = { java.time.temporal.ChronoUnit.MINUTES.between(times.max().truncatedTo(java.time.temporal.ChronoUnit.MINUTES), moment.truncatedTo(java.time.temporal.ChronoUnit.MINUTES)) as int }
+        assert ask(metrics: ['sales.n'], filters: ['sales.hours_ago BETWEEN 0 AND 47']) == [[times.count { def h = java.time.temporal.ChronoUnit.HOURS; h.between(it.truncatedTo(h), moment.truncatedTo(h)).intValue() in 0..47 } as long]]
+        assert ask(metrics: ['sales.n'], filters: ['sales.at <= CURRENT_TIMESTAMP']) == [[times.count { it <= moment } as long]]
+        assert ask(metrics: ['sales.idle_minutes'])[0][0] == idle() && ask(metrics: ['sales.idle_minutes', 'sales.shops'])[0][0] == idle()
         // with a COUNT(DISTINCT ...) the metrics come from two SQL queries, then are put together here
         assert ask(metrics: ['sales.this_year', 'sales.freshness', 'sales.shops']) == [[days.count { it.year == 2025 } as long, since(days.max()), sales*.s_shop.findAll { it != null }.unique().size() as long]]
     }

@@ -41,6 +41,7 @@ class ParquetFiles {
                         case PrimitiveType.PrimitiveTypeName.FLOAT: g.append(f.name, ((Number) v).floatValue()); break
                         case PrimitiveType.PrimitiveTypeName.DOUBLE: g.append(f.name, ((Number) v).doubleValue()); break
                         case PrimitiveType.PrimitiveTypeName.INT32: g.append(f.name, ((Number) v).intValue()); break
+                        case PrimitiveType.PrimitiveTypeName.INT64: g.append(f.name, ((Number) v).longValue()); break
                         default: g.append(f.name, v.toString())
                     }
                 }

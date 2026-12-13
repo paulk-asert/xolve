@@ -77,7 +77,7 @@ class XolveOssie {
         def lowered = lower(q)
         declining {
             lowered.joins.each { checkCardinality(it) }
-            // one statement, however many SQL queries it takes: CURRENT_DATE is the same in all of them
+            // one statement, however many SQL queries it takes: CURRENT_DATE and CURRENT_TIMESTAMP are the same in all of them
             def rows = sql.statement { lowered.metrics == null ? sql.execute(lowered.sql, backend).rows : combine(lowered) } as List<List<Object>>
             new Answer(columns: lowered.columns, rows: rows, lowering: lowered.sql)
         }
@@ -127,7 +127,7 @@ class XolveOssie {
                         : (Object) v.inject(0d) { double a, Object b -> a + ((Number) b).doubleValue() }]
             } as Map<List<Object>, Object>
         }
-        def metrics = new Combine(types, lowered.metrics, sql.currentDate())
+        def metrics = new Combine(types, lowered.metrics, sql.currentTimestamp())
         keys.collect { List<Object> key, List<Object> dimensions ->
             def row = types.keySet().collectEntries { String name ->
                 def v = values[name]
@@ -171,7 +171,7 @@ class XolveOssie {
                 def planned = sql.plan(p.sql).types
                 p.names.eachWithIndex { String n, int i -> types[n] = p.distinct == 'COUNT' ? SqlTypeName.BIGINT : p.continuous ? SqlTypeName.DOUBLE : planned[lowered.dimensions + i] }
             }
-            new Combine(types, lowered.metrics, sql.currentDate())
+            new Combine(types, lowered.metrics, sql.currentTimestamp())
         }
     }
 

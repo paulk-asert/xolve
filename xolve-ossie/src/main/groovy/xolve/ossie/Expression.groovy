@@ -195,22 +195,31 @@ class Expression {
                 case ParenthesizedContext: return sql(((ParenthesizedContext) t).expr())
                 case LiteralPrimaryContext:
                     def literal = ((LiteralPrimaryContext) t).literal()
-                    if (literal instanceof TypedLiteralContext && !((TypedLiteralContext) literal).DATE()) throw unknown(literal)
+                    if (literal instanceof TypedLiteralContext && !((TypedLiteralContext) literal).DATE()) {
+                        if (((TypedLiteralContext) literal).TIME()) throw unknown(literal)
+                        return time(text(((TypedLiteralContext) literal).STRING()), literal)
+                    }
                     return source(literal)
                 case ReferencePrimaryContext: return names.apply(parts(((ReferencePrimaryContext) t).qualifiedName()))
                 case CurrentDatetimePrimaryContext:
-                    // as in the SQL standard, which Ossie builds on: today in the session's time zone, once per statement
-                    if (!((CurrentDatetimePrimaryContext) t).currentDatetime().CURRENT_DATE()) throw unknown((ParserRuleContext) t)
-                    return 'CURRENT_DATE'
+                    // as in the SQL standard, which Ossie builds on: now in the session's time zone, once per statement
+                    def now = ((CurrentDatetimePrimaryContext) t).currentDatetime()
+                    if (now.CURRENT_TIME()) throw unknown(now)
+                    return now.CURRENT_DATE() ? 'CURRENT_DATE' : 'CURRENT_TIMESTAMP'
                 case CasePrimaryContext: return sqlCase(((CasePrimaryContext) t).caseExpr())
                 case ExtractPrimaryContext:
                     def extract = ((ExtractPrimaryContext) t).extractExpr()
                     return datePart(extract.field.text, sql(extract.expr()), extract)
                 case CastPrimaryContext:
                     def cast = ((CastPrimaryContext) t).castExpr()
-                    if (cast.CAST() && cast.dataType().text.equalsIgnoreCase('DATE') && text(cast.expr()) != null) return date(text(cast.expr()), cast)
-                    if (cast.TRY_CAST() || !(cast.dataType().text.toUpperCase(Locale.ROOT) in ['DOUBLE', 'FLOAT'])) throw unknown(cast)
-                    return "CAST(${sql(cast.expr())} AS DOUBLE)"
+                    if (cast.TRY_CAST()) throw unknown(cast)
+                    String from = text(cast.expr())
+                    switch (cast.dataType().text.toUpperCase(Locale.ROOT)) {
+                        case 'DOUBLE': case 'FLOAT': return "CAST(${sql(cast.expr())} AS DOUBLE)"
+                        case 'DATE': return from != null ? date(from, cast) : "CAST(${sql(cast.expr())} AS DATE)"
+                        case 'TIMESTAMP': case 'TIMESTAMP_NTZ': return from != null ? time(from, cast) : "CAST(${sql(cast.expr())} AS TIMESTAMP)"
+                    }
+                    throw unknown(cast)
                 case FunctionPrimaryContext: return call(((FunctionPrimaryContext) t).functionCall())
                 case FunctionCallContext: return call((FunctionCallContext) t)
                 default: throw unknown((ParserRuleContext) t)
@@ -221,8 +230,10 @@ class Expression {
             "CASE ${c.operand ? sql(c.operand) + ' ' : ''}${c.whenClause().collect { "WHEN ${sql(it.condition)} THEN ${sql(it.result)}" }.join(' ')}${c.elseResult ? " ELSE ${sql(c.elseResult)}" : ''} END"
         }
 
-        // Ossie's parts of a date, as Xolve SQL's EXTRACT has them; its weeks start on Monday, day 1
-        private static final Map<String, String> PARTS = [YEAR: 'YEAR', QUARTER: 'QUARTER', MONTH: 'MONTH', DAY: 'DAY', DAYOFYEAR: 'DOY', DAYOFWEEK: 'ISODOW']
+        // Ossie's parts of a date or time, as Xolve SQL's EXTRACT has them; its weeks start on Monday, day 1. Not WEEK, whose
+        // numbering it doesn't say, nor MILLISECOND: with the second's, or within it?
+        private static final Map<String, String> PARTS = [YEAR: 'YEAR', QUARTER: 'QUARTER', MONTH: 'MONTH', DAY: 'DAY', DAYOFYEAR: 'DOY', DAYOFWEEK: 'ISODOW',
+                                                          HOUR: 'HOUR', MINUTE: 'MINUTE', SECOND: 'SECOND']
 
         private static String datePart(String part, String of, ParserRuleContext where) {
             String to = PARTS[part.toUpperCase(Locale.ROOT)]
@@ -239,6 +250,21 @@ class Expression {
         private static String date(String iso, ParserRuleContext where) {
             try {
                 return "DATE '${java.time.LocalDate.parse(iso)}'"
+            } catch (java.time.format.DateTimeParseException ignored) {
+                throw unknown(where)
+            }
+        }
+
+        private static final java.time.format.DateTimeFormatter STANDARD = java.time.format.DateTimeFormatter.ofPattern('uuuu-MM-dd HH:mm:ss.SSSSSSSSS')
+
+        /**
+         * A date and time from its ISO string, or midnight from a date's. TIMESTAMP is TIMESTAMP_NTZ, as in the SQL
+         * standard: neither has a time zone, so a string with one is declined rather than moved or cut.
+         */
+        private static String time(String iso, ParserRuleContext where) {
+            try {
+                def t = iso ==~ /\d{4}-\d{2}-\d{2}/ ? java.time.LocalDate.parse(iso).atStartOfDay() : java.time.LocalDateTime.parse(iso.replaceFirst(' ', 'T'))
+                return "TIMESTAMP '${STANDARD.format(t).replaceFirst(/\.?0*$/, '')}'"
             } catch (java.time.format.DateTimeParseException ignored) {
                 throw unknown(where)
             }
@@ -285,6 +311,7 @@ class Expression {
             if (fn == 'AGG') return names.apply(references(given[0])[0])
             if ("$fn/${given.size()}".toString() in ['DATE_PART/2', 'DATE_TRUNC/2', 'DATEDIFF/3', 'DATEADD/3']) return dates(c, fn, given)
             if (fn == 'TO_DATE' && given.size() == 1 && text(given[0]) != null) return date(text(given[0]), c)
+            if (fn == 'TO_TIMESTAMP' && given.size() == 1 && text(given[0]) != null) return time(text(given[0]), c)
             if (given.size() == 1 && PARTS.containsKey(fn) && fn != 'DAYOFWEEK') return datePart(fn, sql(given[0]), c)
             List<String> a = given.collect { sql(it) }
             switch ("$fn/${a.size()}".toString()) {

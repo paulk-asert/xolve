@@ -837,7 +837,8 @@ ossie.query(dimensions: ['customers.region'], metrics: ['orders.total_revenue', 
 
 A spike. The model says what `total_revenue` means and how orders relate to customers; the question names them, with
 no SQL. Xolve answers it, with one query for each dataset that has metrics, or declines with Ossie's error code and the reason: a customers table
-with a repeated key is declined, as its orders would count twice. On Ossie's own compliance suite
+with a repeated key is declined, as its orders would count twice. Dates and timestamps are in: by the hour with
+`DATE_TRUNC('hour', ordered_at)`, or how stale the data is with `DATEDIFF(minute, MAX(ordered_at), CURRENT_TIMESTAMP)`. On Ossie's own compliance suite
 (`./gradlew :xolve-ossie:test`), all 53 cases pass.
 
 For an agent, give the MCP server below the model too, and it gets `list_metrics` and `query_metrics`:

@@ -351,7 +351,7 @@ class XolveSql {
     }
 
     /** a SUM of integers is a BIGINT, as in most engines: Calcite's default is the column's own type, which a total soon outgrows */
-    private static final RelDataTypeSystemImpl TYPES = new RelDataTypeSystemImpl() {
+    static final RelDataTypeSystemImpl TYPES = new RelDataTypeSystemImpl() {
         @Override
         RelDataType deriveSumType(RelDataTypeFactory types, RelDataType argument) {
             argument.sqlTypeName in SqlTypeName.INT_TYPES ?
@@ -372,7 +372,7 @@ class XolveSql {
      * Calcite's milliseconds, or a TIMESTAMP finer than a microsecond, refused, since it would be cut
      * short without a word.
      */
-    private static org.apache.calcite.sql.SqlNode times(org.apache.calcite.sql.SqlNode parsed) {
+    static org.apache.calcite.sql.SqlNode times(org.apache.calcite.sql.SqlNode parsed) {
         parsed.accept(new org.apache.calcite.sql.util.SqlShuttle() {
             org.apache.calcite.sql.SqlNode visit(org.apache.calcite.sql.SqlIdentifier id) {
                 def now = !id.isSimple() || id.isComponentQuoted(0) ? null : [CURRENT_TIMESTAMP: org.apache.calcite.sql.fun.SqlStdOperatorTable.CURRENT_TIMESTAMP,

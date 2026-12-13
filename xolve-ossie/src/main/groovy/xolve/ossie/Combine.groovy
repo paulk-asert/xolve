@@ -31,8 +31,8 @@ class Combine {
     private final List<SqlTypeName> types = []
 
     /** @param metrics each metric in SQL over the parts' names
-     *  @param today what CURRENT_DATE is in them */
-    Combine(Map<String, SqlTypeName> parts, List<String> metrics, java.time.LocalDate today) {
+     *  @param now what CURRENT_TIMESTAMP is in them, and CURRENT_DATE the day of */
+    Combine(Map<String, SqlTypeName> parts, List<String> metrics, java.time.LocalDateTime now) {
         this.parts = parts.keySet().toList()
         def computed = parts.collectEntries { String n, SqlTypeName t -> [n, t in SqlTypeName.NUMERIC_TYPES ? SqlTypeName.DOUBLE : t] } as Map<String, SqlTypeName>
         metrics.each { String m ->
@@ -41,9 +41,9 @@ class Combine {
                 types << null
                 return
             }
-            def p = project(computed, m, today)
+            def p = project(computed, m, now)
             expressions << new RexToXolve(this.parts, p.cluster.rexBuilder).translate(p.projects[0]).expr
-            types << project(parts, m, today).rowType.fieldList[0].type.sqlTypeName
+            types << project(parts, m, now).rowType.fieldList[0].type.sqlTypeName
         }
         this.metrics = metrics
     }
@@ -59,7 +59,7 @@ class Combine {
         } as List<Object>
     }
 
-    private static Project project(Map<String, SqlTypeName> columns, String expression, java.time.LocalDate today) {
+    private static Project project(Map<String, SqlTypeName> columns, String expression, java.time.LocalDateTime now) {
         def schema = Frameworks.createRootSchema(true)
         schema.add('PARTS', new AbstractTable() {
             RelDataType getRowType(RelDataTypeFactory types) {
@@ -68,11 +68,11 @@ class Combine {
                 b.build()
             }
         })
-        def planner = new xolve.sql.Utf8Planner(Frameworks.newConfigBuilder().defaultSchema(schema)
+        def planner = new xolve.sql.Utf8Planner(Frameworks.newConfigBuilder().defaultSchema(schema).typeSystem(XolveSql.TYPES)
                 .operatorTable(SqlOperatorTables.chain(SqlStdOperatorTable.instance(), DateFunctions.TABLE))
                 .parserConfig(SqlParser.config().withLex(Lex.JAVA).withQuoting(Quoting.DOUBLE_QUOTE).withCaseSensitive(false)).build())
         try {
-            return (Project) XolveSql.withCurrentTime(planner.rel(planner.validate(planner.parse("SELECT $expression AS m FROM PARTS".toString()))).project(), today.atStartOfDay())
+            return (Project) XolveSql.withCurrentTime(planner.rel(planner.validate(XolveSql.times(planner.parse("SELECT $expression AS m FROM PARTS".toString())))).project(), now)
         } finally {
             planner.close()
         }

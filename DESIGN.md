@@ -4261,8 +4261,11 @@ of each value, read off in order. So they are all exact, and hold every distinct
 **Dates and case.** `DATE_TRUNC`, `DATEADD`, `DATEDIFF` (boundaries crossed, not whole months elapsed), `EXTRACT`,
 `LOWER`, `UPPER`, `LENGTH`, `TRIM`, `LTRIM`, `RTRIM`, `LEFT` and `SUBSTRING` (from a constant position of 1 or more) are Xolve's own (§5zm), with Ossie's meaning: its weeks start on a Monday, day 1. Its grammar reads the
 `day` of `DATEADD(day, 7, d)` as a column's name, so that is left out when a model's names are resolved.
-`CURRENT_DATE` is SQL's (§5zm): Ossie's language builds on the SQL standard, and what its specification leaves out, the
-standard says. A question is one statement, so all the SQL queries it takes have the same date. `EXTRACT(WEEK ...)` is
+Timestamps go with them: `HOUR`, `MINUTE` and `SECOND`, hours to seconds in `DATE_TRUNC`, `DATEADD` and `DATEDIFF`, literals, `CAST`,
+`TO_TIMESTAMP` of an ISO string, and `CURRENT_TIMESTAMP`. `TIMESTAMP` and `TIMESTAMP_NTZ` are the same, as the standard's `TIMESTAMP` has
+no time zone, and a string with a time zone is declined. So is `MILLISECOND`, as Ossie doesn't say whether it counts the seconds too.
+`CURRENT_DATE` and `CURRENT_TIMESTAMP` are SQL's (§5zm), the session's: Ossie's language builds on the SQL standard, and what its specification leaves out, the
+standard says. A question is one statement, so all the SQL queries it takes have the same date and time. `EXTRACT(WEEK ...)` is
 declined, though Xolve SQL has it: it isn't one of the standard's fields, and Ossie doesn't say yet how its weeks are
 numbered (ISO's way is favoured on its list).
 
@@ -4303,7 +4306,7 @@ runs of one small model on questions that use the example model's synonyms: they
 
 **Not done.**
 * The rest of the expression language that Ossie requires: `||` and the other string
-  functions, `ROUND`, times and timestamps, window functions.
+  functions, `ROUND`, `TIME` values, window functions.
 * Layer 2, ontologies, and metrics over a source that has measures of its own.
 * Tests of NULL on a string field of a joined dataset, which Xolve's kernels refuse.
 * Sources are matched by name to tables given in code. Ossie has no way to name a Parquet file yet (its issue 104).
@@ -4480,8 +4483,7 @@ builds on.
 23. **Superset:** a chart over a time column, now that the grains are there (§5s, §5zm), and joins.
 24. **Apache Ossie (incubating)** (§5zzb passes Ossie's wide table suite and offers the metrics to agents through MCP, a
     spike): enough to follow the specification until it settles. Left of the required language: the
-    other string functions, `ROUND`, times and timestamps (the kernels have them now,
-    §5zm), and window functions. The fraud
+    other string functions, `ROUND`, `TIME` values and window functions. The fraud
     demo's outputs (expected frauds, amount at risk) would make a model to show it with. Superset
     needs a design of its own: in Ossie a model isn't a SQL table. Ossie has no release yet, so each
     step follows a pinned commit; and Xolve's results on its suite are worth taking to the podling.
