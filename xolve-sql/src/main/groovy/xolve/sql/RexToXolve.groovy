@@ -30,7 +30,7 @@ import xolve.expr.*
  * an IN list's literals to one length). DATE is a day count, an INT to the kernels, and a DATE
  * literal is its day count.
  * <p>
- * Refused, with the reason: whole numbers that might not fit 64 bits, casts to integers from floating point, strings beyond a bare column compared
+ * Refused, with the reason: whole numbers that might not fit 64 bits, casts of strings to numbers, strings beyond a bare column compared
  * with constants, and operators with no kernel equivalent.
  */
 @CompileStatic
@@ -527,11 +527,15 @@ class RexToXolve {
         }
         if (StringFunctions.cuts(c)) throw new Refused("CAST to ${c.type}, which cuts a string or pads it, here: $c")
         def operand = translate(from)
+        if (c.type.sqlTypeName in SqlTypeName.INT_TYPES && from.type.sqlTypeName in SqlTypeName.NUMERIC_TYPES) {
+            // an INTEGER widened to BIGINT stays an int column here (Calcite adds that to join an INT key to a BIGINT one)
+            if (c.type.sqlTypeName in [SqlTypeName.INTEGER, SqlTypeName.BIGINT] && operand.type in ['int', type]) return operand
+            return Decimals.whole(operand, from.type, c.type.sqlTypeName, c)
+        }
         if (operand.type == type) return operand
         // an INTEGER widened to BIGINT is the same value (Calcite adds it to join an INT key to a BIGINT one);
         // it stays an int column here, and only a join key or the output reads it
         if (type == 'bigint' && operand.type == 'int') return new Typed(operand.expr, 'int')
-        if (type == 'bigint' && operand.type == 'decimal' && operand.scale == 0 && !(operand.expr instanceof Lit)) return new Typed(operand.expr, type)
         if (type == 'int' && operand.type != 'int') throw new Refused("CAST to an integer from ${operand.type}: $c")
         if (!(type in ['float', 'double', 'int'])) throw new Refused("CAST to ${c.type}: $c")
         new Typed(as(operand, type, c), type)

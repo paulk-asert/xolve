@@ -274,7 +274,7 @@ class XolveSql {
      */
     private List<org.apache.calcite.rex.RexNode> stringFunctions(List<org.apache.calcite.rex.RexNode> nodes, List<String> names, Frame frame, Plan plan,
                                                                   org.apache.calcite.rex.RexBuilder rb) {
-        if (frame.host && !plan.buildSide) throw new RexToXolve.Refused('a function of a string after a GROUP BY: group by it instead')
+        boolean host = frame.host && !plan.buildSide          // over the groups, a row at a time
         Map<String, Integer> seen = [:]
         def shuttle = new org.apache.calcite.rex.RexShuttle() {
             @Override
@@ -291,6 +291,7 @@ class XolveSql {
                 if (!StringFunctions.isOne(call)) return super.visitCall(call)
                 def constant = StringFunctions.constant(call)
                 if (constant != null) return rb.makeLiteral(constant, call.type, true)
+                if (StringFunctions.isText(call)) return text(call)
                 if (!StringFunctions.isConcat(call)) return step(StringFunctions.operand(call), call, StringFunctions.function(call), call.type)
                 // neighbouring constants as one; nothing but constants is a constant
                 List<Object> parts = []
@@ -301,21 +302,58 @@ class XolveSql {
                     else parts << v.getBytes('UTF-8')
                 }
                 if (parts.every { it instanceof byte[] }) return rb.makeLiteral(new String((byte[]) parts[0], 'UTF-8'), call.type, true)
-                added(xolve.ops.ConcatOperator.describe(parts), call.type) { String output -> plan.query.concat(output, parts) }
+                added(xolve.ops.ConcatOperator.describe(parts), call.type, { String output -> plan.query.concat(output, parts) }) { Map<String, Object> row ->
+                    def values = parts.collect { it instanceof byte[] ? new String((byte[]) it, 'UTF-8') : row[(String) it] }
+                    values.contains(null) ? null : values.join('')
+                }
             }
 
             /** a function of a string as a step, and the column it adds */
             private org.apache.calcite.rex.RexNode step(org.apache.calcite.rex.RexNode of, RexCall where, xolve.ops.StringFn function, RelDataType type) {
                 String column = column(of, where)
-                added(function.of(column), type) { String output -> plan.query.string(output, column, function) }
+                added(function.of(column), type, { String output -> plan.query.string(output, column, function) }) { Map<String, Object> row ->
+                    byte[] v = row[column]?.toString()?.getBytes('UTF-8')
+                    v == null ? null : function.whole ? (Object) function.whole(v) : new String(function.apply(v), 'UTF-8')
+                }
             }
 
-            private org.apache.calcite.rex.RexNode added(String text, RelDataType type, Closure step) {
+            /** a number or a DATE as a string: of a column, or of one made for it */
+            private org.apache.calcite.rex.RexNode text(RexCall call) {
+                def of = call.operands[0].accept(this)
+                def t = rex(names, rb, plan).translate(of)
+                // a floating-point number cast to a DECIMAL is one held in DOUBLE: its units, exactly
+                if (t.type == 'double' && of instanceof RexCall && ((RexCall) of).kind == SqlKind.CAST && of.type.sqlTypeName == SqlTypeName.DECIMAL) t = Decimals.unitsOf(t, of.type, call)
+                def how = StringFunctions.text(call, of, t)
+                if (t.expr instanceof Lit) {
+                    def v = Decimals.constant(t)
+                    if (v == null) return rb.makeNullLiteral(call.type)
+                    def s = how.date || t.type != 'decimal' ? how.of(v.longValueExact()) : v.setScale(how.places).toPlainString()
+                    return s == null || s.length() > how.most ? rb.makeNullLiteral(call.type) : rb.makeLiteral(s, call.type, true)
+                }
+                Expr e = t.expr
+                added("CAST($e AS ${call.type})".toString(), call.type, { String output ->
+                    String column = e instanceof Col ? ((Col) e).name : fresh('n')
+                    if (!(e instanceof Col)) {
+                        Map<String, Object> all = [:]
+                        names.each { all[it] = new Col(it) }
+                        all[column] = t.type == 'decimal' ? e : RexToXolve.whole(t, call)
+                        plan.query.project(all)
+                    }
+                    plan.query.text(output, column, how)
+                }) { Map<String, Object> row ->
+                    def v = RowEvaluator.eval(e, row)
+                    if (v instanceof Double && Math.abs((double) v) > 9007199254740992d) throw new RexToXolve.Refused("$v as ${call.type}: past what Xolve computes exactly")
+                    v == null ? null : how.of(v instanceof java.time.LocalDate ? ((java.time.LocalDate) v).toEpochDay() : ((Number) v).longValue())
+                }
+            }
+
+            private org.apache.calcite.rex.RexNode added(String text, RelDataType type, Closure step, Closure<Object> ofRow) {
                 Integer index = seen[text]
                 if (index == null) {
                     String output = fresh('s')
-                    step.call(output)
-                    plan.describe << "$text AS $output".toString()
+                    if (host) plan.host << new AddedStep(text: "host $text".toString(), output: output, value: ofRow)
+                    else step.call(output)
+                    plan.describe << "${host ? 'host: ' : ''}$text AS $output".toString()
                     names << output
                     index = names.size() - 1
                     seen[text] = index
@@ -617,6 +655,10 @@ class XolveSql {
             plan.query = Query.files(plan.table.format, files as Object[]).sourceColumns(f.input.rowType.fieldNames)
             plan.describe[plan.describe.size() - 1] = "scan ${plan.table.path} (${plan.table.describePruning(condition)})".toString()
         }
+        filter(condition, frame, plan)
+    }
+
+    private static void filter(Expr condition, Frame frame, Plan plan) {
         if (!frame.host || plan.buildSide) {
             plan.query.filter(condition)
             plan.describe << "filter $condition".toString()
@@ -653,8 +695,7 @@ class XolveSql {
                     List<String> names = new ArrayList<>(frame.fields)
                     def rewritten = stringFunctions(ofStrings, names, frame, plan, rb)
                     Expr condition = rex(names, rb, plan).predicate(RexUtil.composeConjunction(rb, rewritten))
-                    plan.query.filter(condition)
-                    plan.describe << "filter $condition".toString()
+                    filter(condition, frame, plan)
                 }
                 aiFilters.each { aiFilter((RexCall) it, frame, plan) }
                 if (classifying) {
@@ -1033,6 +1074,21 @@ class XolveSql {
         Expr condition
         List<Map<String, Object>> apply(List<Map<String, Object>> rows) {
             rows.findAll { Map<String, Object> r -> RowEvaluator.eval(condition, r) == Boolean.TRUE }
+        }
+    }
+
+    /** a column more, of each row */
+    static class AddedStep extends HostStep {
+        String output
+        Closure<Object> value
+        List<Map<String, Object>> apply(List<Map<String, Object>> rows) {
+            List<Map<String, Object>> result = []
+            rows.each { Map<String, Object> r ->
+                Map<String, Object> out = new LinkedHashMap<>(r)
+                out[output] = value.call(r)
+                result << out
+            }
+            result
         }
     }
 

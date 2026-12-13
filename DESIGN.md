@@ -609,7 +609,7 @@ projections, merged projections). Then:
 * joins become `Query.join` (§5u; below, "Joins");
 * refused, with the reason: joins other than equi-joins on integer and string keys, correlated subqueries
   Calcite can't decorrelate, strings in expressions (string columns can pass through and be grouped on), `IS NULL` on a string column, arithmetic
-  that might not fit 64 bits, DECIMAL columns (the scan leaves them out; decimal constants are fine, below), and casts from floating point to integers.
+  that might not fit 64 bits, DECIMAL columns (the scan leaves them out; decimal constants are fine, §5zm), and casts of strings to numbers.
 
 **Spatial.** Calcite's `ST_` functions are on: a point of columns against a constant geometry
 runs as a kernel (§5y).
@@ -3120,7 +3120,7 @@ is converted once: about 40 ms more over 4M rows. The case rules are Java's for 
 them, so `LOWER('İ')` is two characters and `UPPER('ß')` is `SS`. `SUBSTRING`'s positions, and the one character `TRIM` takes off, are
 constants; a position before 1 counts as the SQL standard has it. Characters are code points: an emoji is one, where
 Calcite's own runtime counts two and can cut it in half. SQL has `LENGTH`, `LEFT`, `LTRIM` and `RTRIM` too, and the
-functions nest (`UPPER(SUBSTRING(TRIM(s) FROM 1 FOR 1))`).
+functions nest (`UPPER(SUBSTRING(TRIM(s) FROM 1 FOR 1))`). After a GROUP BY, where they were refused before, they are worked out for each group: `SELECT UPPER(s), COUNT(*) ... GROUP BY s`.
 
 **More of them** work the same way, their other arguments constants:
 * `REPLACE(s, 'a', 'b')` goes from left to right, and leaves the string alone if there is nothing to look for. `RIGHT(s, 3)` is the last characters.
@@ -3171,6 +3171,15 @@ read with two places, and costs nothing until it is written out.
 `DecimalsTest` checks 42 expressions and 21 filters over 5,000 rows against `BigDecimal`, and `:xolve-sql:testDecimalsGpu` runs them with the device:
 filters and whole-number results there, and what needs a DOUBLE on the CPU if the device has no fp64. On the way, a `COUNT` or a BIGINT's `MAX` in a
 grouped subquery can now be computed with when that subquery is the side of a join built into a table; before, the query failed.
+
+**Casts** (`CastsTest`, against `BigDecimal` and `java.time`):
+* **To INTEGER, BIGINT, SMALLINT and TINYINT**, the nearest whole number, with a half going away from zero. The standard leaves rounding or cutting to
+  the engine: PostgreSQL, MySQL and Snowflake round, while Spark and SQL Server cut. `TRUNC` first cuts whichever it is. A value the type doesn't hold, NaN
+  included, is NULL, as for DECIMAL. Until 14 December 2026 an INTEGER cast to a SMALLINT stayed as it was, however large.
+* **To VARCHAR**, from whole numbers, decimals and DATEs, on the host (`NumberTextOperator`; `Query.text`). A decimal has the places of its type: `CAST(cents * 0.01 AS VARCHAR)`
+  is `12.50`. One too long for a `VARCHAR(n)` is NULL, since cut short it would be another number.
+* **Refused:** a REAL or DOUBLE as a string, which engines write differently (`CAST(CAST(x AS DECIMAL(10, 2)) AS VARCHAR)` says how), a TIMESTAMP
+  as one, for the zeros after its seconds, a BOOLEAN as one, and strings as numbers.
 
 **More functions of numbers.** `TRUNC(x, d)` cuts towards zero, but goes by the number as it is written, not as stored: 0.29 is stored as a little
 less, and cut to 0.28 it would lose a cent, and another each time. `MOD` takes any numbers, and has the sign of the first. `GREATEST` and `LEAST`
@@ -4316,7 +4325,7 @@ values counted here, 0.0 and -0.0 as one. MEDIAN, `PERCENTILE_CONT` and `PERCENT
 of each value, read off in order. So they are all exact, and hold every distinct value in memory. `STDDEV` and `VARIANCE` are Xolve SQL's (§5h).
 
 **Dates and case.** `DATE_TRUNC`, `DATEADD`, `DATEDIFF` (boundaries crossed, not whole months elapsed), `EXTRACT`,
-Ossie's functions of numbers, `CAST(x AS DECIMAL(10, 2))`, `||`, `LOWER`, `UPPER`, `LENGTH`, `TRIM`, `LTRIM`, `RTRIM`, `LEFT`, `RIGHT`, `SUBSTRING` (from a constant position of 1 or more), `REPLACE`, `SPLIT_PART`, `POSITION`, `CHARINDEX`, `CONTAINS`, `STARTSWITH`, `ENDSWITH` and `ILIKE` are Xolve's own (§5zm), with Ossie's meaning: its weeks start on a Monday, day 1. Its grammar reads the
+Ossie's functions of numbers, `CAST` to numbers and strings, `||`, `LOWER`, `UPPER`, `LENGTH`, `TRIM`, `LTRIM`, `RTRIM`, `LEFT`, `RIGHT`, `SUBSTRING` (from a constant position of 1 or more), `REPLACE`, `SPLIT_PART`, `POSITION`, `CHARINDEX`, `CONTAINS`, `STARTSWITH`, `ENDSWITH` and `ILIKE` are Xolve's own (§5zm), with Ossie's meaning: its weeks start on a Monday, day 1. Its grammar reads the
 `day` of `DATEADD(day, 7, d)` as a column's name, so that is left out when a model's names are resolved.
 Timestamps go with them: `HOUR`, `MINUTE` and `SECOND`, hours to seconds in `DATE_TRUNC`, `DATEADD` and `DATEDIFF`, literals, `CAST`,
 `TO_TIMESTAMP` of an ISO string, and `CURRENT_TIMESTAMP`. `TIMESTAMP` and `TIMESTAMP_NTZ` are the same, as the standard's `TIMESTAMP` has
@@ -4362,7 +4371,7 @@ reported none; the tool's description now says that a missing value is NULL, and
 runs of one small model on questions that use the example model's synonyms: they show what can happen, not how often.
 
 **Not done.**
-* The rest of the expression language that Ossie requires: `TIME` values, window functions, `CAST` to strings and integers, and
+* The rest of the expression language that Ossie requires: `TIME` values, window functions, and
   `REGEXP_LIKE`. Ossie doesn't say which regular expressions it takes, or whether one has to match the whole string, and engines differ. The SQL
   standard has no function of that name, but its `LIKE_REGEX` takes XQuery's regular expressions and matches any part of the string, which is the
   meaning to give it: for patterns that mean the same in Java, with the rest declined.
@@ -4428,7 +4437,7 @@ builds on.
      Xolve's own queries, which have decimal constants (§5zm);
    * string-filtered GROUP BYs fused with the aggregate (§5d), with the codes' answers on the device;
    * functions of two string columns, string-to-string comparisons, and regular expressions (§5zzb);
-   * casts of numbers and dates to strings, and of floating point and decimals to integers;
+   * casts of strings to numbers, and of floating point and timestamps to strings (the others are built, §5zm);
    * TIMESTAMP is built in Xolve's own queries (§5zm). Next for it: TIMESTAMP WITH TIME ZONE, which is what Spark writes by
      default, and TIMESTAMP and the parts of dates under the Spark rule;
    * whole-number arithmetic and BIGINT columns are built in Xolve's own queries (§5zm). Next: the Spark rule's, and aggregates of DOUBLE fused into the kernel (§5d; filters and projections in double run on GPUs with fp64).
@@ -4542,7 +4551,7 @@ builds on.
 23. **Superset:** a chart over a time column, now that the grains are there (§5s, §5zm), and joins.
 24. **Apache Ossie (incubating)** (§5zzb passes Ossie's wide table suite and offers the metrics to agents through MCP, a
     spike): enough to follow the specification until it settles. Left of the required language:
-    `CAST` to strings and integers, `REGEXP_LIKE` (§5zzb says what it could mean), `TIME` values and window functions, smallest first. The fraud
+    `REGEXP_LIKE` (§5zzb says what it could mean), `TIME` values and window functions, smallest first. The fraud
     demo's outputs (expected frauds, amount at risk) would make a model to show it with. Superset
     needs a design of its own: in Ossie a model isn't a SQL table. Ossie has no release yet, so each
     step follows a pinned commit; and Xolve's results on its suite are worth taking to the podling.

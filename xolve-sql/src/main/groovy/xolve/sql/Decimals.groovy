@@ -180,6 +180,47 @@ class Decimals {
         new Typed(new Case([(Expr) new Logic('and', new Cmp('<', a.expr, WholeNumbers.whole(most)), new Cmp('>', a.expr, WholeNumbers.whole(-most)))], [a.expr], null), 'decimal', a.scale)
     }
 
+    /** a DOUBLE that was cast to a DECIMAL type, as the units it is the nearest DOUBLE to */
+    static Typed unitsOf(Typed t, RelDataType type, Object where) {
+        if (type.precision > 15) throw new Refused("a floating-point number as a $type, more digits than a DOUBLE holds: $where")
+        def units = new Arith('*', t.expr, new Lit(BigDecimal.ONE.movePointRight(type.scale).doubleValue(), 'double'))
+        new Typed(new Cast(new Call('round', [(Expr) units, new Lit(0, 'double')], 'double'), 'long'), 'decimal', type.scale)
+    }
+
+    // ---- CAST AS INTEGER, and the other whole-number types
+
+    private static final Map<SqlTypeName, BigInteger> LARGEST = [(SqlTypeName.TINYINT): 127G, (SqlTypeName.SMALLINT): 32767G, (SqlTypeName.INTEGER): 2147483647G, (SqlTypeName.BIGINT): BigInteger.valueOf(Long.MAX_VALUE)]
+
+    /**
+     * The nearest whole number, a half going away from zero: the standard leaves rounding or cutting to the
+     * engine, and this is what most do, and what a CAST AS DECIMAL does. NULL if the type doesn't hold it.
+     */
+    static Typed whole(Typed t, RelDataType from, SqlTypeName to, Object where) {
+        BigInteger most = LARGEST[to], least = -most - 1G
+        String type = to == SqlTypeName.BIGINT ? 'bigint' : 'int'
+        if (t.expr instanceof Lit) {
+            def v = constant(t)?.setScale(0, RoundingMode.HALF_UP)?.toBigInteger()
+            if (v == null || v > most || v < least) return new Typed(new Lit(null, 'int'), type)
+            return new Typed(new Lit(v.longValueExact(), v.bitLength() < 32 ? 'int' : 'long'), type)
+        }
+        if (exact(t)) {
+            def a = places('round', t, 0, where)
+            Expr whole = a.scale == 0 ? a.expr : new FloorDiv(a.expr, power(a.scale, where))
+            boolean fits = from.sqlTypeName in LARGEST && LARGEST[from.sqlTypeName] <= most || to == SqlTypeName.BIGINT
+            return new Typed(fits ? whole : within(whole, WholeNumbers.whole(least.longValueExact()), WholeNumbers.whole(most.longValueExact()), '<=', whole, most), type)
+        }
+        if (!(t.type in ['float', 'double'])) throw new Refused("CAST to an integer from ${t.type}: $where")
+        Expr r = new Call('round', [t.type == 'float' ? (Expr) new Cast(t.expr, 'double') : t.expr, new Lit(0, 'double')], 'double')
+        // 2^63 - 1 isn't a double: below 2^63, then. NaN is in no range
+        new Typed(within(r, new Lit(least, 'double'), new Lit(most + 1G, 'double'), '<', new Cast(r, 'long'), most), type)
+    }
+
+    private static Expr within(Expr x, Lit least, Lit end, String op, Expr value, BigInteger most) {
+        // what is in the range is itself after this division, whose remainder says to WholeNumbers how large it can be
+        if (most.bitLength() < 63) value = WholeNumbers.mod(value, WholeNumbers.whole(most.longValueExact() + 2L))
+        new Case([(Expr) new Logic('and', new Cmp('>=', x, least), new Cmp(op, x, end))], [value], null)
+    }
+
     /** the most digits a type has before the point */
     private static int digits(RelDataType t) {
         switch (t.sqlTypeName) {

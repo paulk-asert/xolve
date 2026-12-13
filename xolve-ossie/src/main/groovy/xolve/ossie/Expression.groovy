@@ -217,6 +217,10 @@ class Expression {
                         case 'DATE': return from != null ? date(from, cast) : "CAST(${sql(cast.expr())} AS DATE)"
                         case 'TIMESTAMP': case 'TIMESTAMP_NTZ': return from != null ? time(from, cast) : "CAST(${sql(cast.expr())} AS TIMESTAMP)"
                     }
+                    // to the nearest whole number: the standard leaves rounding or cutting to the engine
+                    if (cast.dataType().text.toUpperCase(Locale.ROOT) in ['INTEGER', 'INT', 'BIGINT']) return "CAST(${sql(cast.expr())} AS ${cast.dataType().text})"
+                    def string = cast.dataType().text.toUpperCase(Locale.ROOT) =~ /(?:VARCHAR|STRING)(\(\d{1,5}\))?/
+                    if (string.matches()) return "CAST(${sql(cast.expr())} AS VARCHAR${string.group(1) ?: ''})"
                     def decimal = cast.dataType().text.toUpperCase(Locale.ROOT) =~ /(?:DECIMAL|NUMERIC)\((\d{1,2}),(\d{1,2})\)/
                     if (decimal.matches()) return "CAST(${sql(cast.expr())} AS DECIMAL(${decimal.group(1)}, ${decimal.group(2)}))"
                     throw unknown(cast)

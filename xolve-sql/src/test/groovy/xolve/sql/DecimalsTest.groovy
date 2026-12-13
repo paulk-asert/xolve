@@ -142,7 +142,7 @@ class DecimalsTest {
     @Test
     void refusedRatherThanWrong() {
         ['SELECT q / 0.0 FROM t': 'division by 0', 'SELECT MOD(q, 0.0) FROM t': 'division by 0', 'SELECT q * 0.1234567890123456789 FROM t': '19 decimal places',
-         'SELECT q * 123456789012345678901.5 FROM t': '18 digits', 'SELECT cents * 123456789.5 FROM t': 'could overflow 64 bits', 'SELECT CAST(q * 0.1 AS INTEGER) FROM t': 'CAST to an integer from decimal',
+         'SELECT q * 123456789012345678901.5 FROM t': '18 digits', 'SELECT cents * 123456789.5 FROM t': 'could overflow 64 bits', 'SELECT CAST(d AS VARCHAR) FROM t': 'differently',
          'SELECT a.id FROM t a JOIN (SELECT z * 0.5 AS h FROM t) b ON a.id = b.h': 'integer and string keys'].each { String q, String why ->
             def e = assertThrows(RexToXolve.Refused, { one(q) }, q)
             assert e.message.contains(why), "$q: ${e.message}"

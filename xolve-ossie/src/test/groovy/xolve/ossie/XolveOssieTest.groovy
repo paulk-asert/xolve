@@ -388,7 +388,8 @@ metrics:
         Map<String, Closure> filters = ['MOD(sales.id, 10) = 3': { it.s.s_id % 10 == 3 }, 'sales.id % 10 = 3': { it.s.s_id % 10 == 3 }, 'TRUNC(sales.price, -1) = 40': { price(it) != null && (int) (price(it) / 10) == 4 },
                 'TRUNCATE(sales.price / 10) = 4': { price(it) != null && (int) (price(it) / 10) == 4 }, 'SIGN(sales.price - 50) < 0': { price(it) != null && price(it) < 50 }, 'ABS(sales.id) < 100 AND SIGN(sales.id) = 1': { it.s.s_id in 1..99 }, 'sales.id - 100 < sales.cents - 900000': { it.s.s_id - 100 < it.s.s_cents - 900_000 },
                 'sales.id * 2 + 1 > 30000': { it.s.s_id * 2 + 1 > 30_000 }, 'sales.cents / 100 < 9500': { it.s.s_cents < 950_000 }, 'CAST(sales.cents * 0.01 AS DECIMAL(10, 1)) >= 9500.5': { it.s.s_cents >= 950_045 }, 'CAST(sales.price AS NUMERIC(5, 0)) = 50': { price(it) != null && price(it) >= 49.5 && price(it) < 50.5 },
-                'sales.cents * 0.01 <= 9500.005': { it.s.s_cents <= 950_000 }, 'LOG10(sales.price) > 1.5': { price(it) != null && Math.log10(price(it)) > 1.5 },
+                'sales.cents * 0.01 <= 9500.005': { it.s.s_cents <= 950_000 }, 'CAST(sales.price AS INTEGER) = 50': { price(it) != null && price(it) >= 49.5 && price(it) < 50.5 }, "CAST(sales.id AS VARCHAR) LIKE '%77'": { it.s.s_id % 100 == 77 }, "CAST(sales.id AS STRING) || '!' = '77!'": { it.s.s_id == 77 },
+                'LOG10(sales.price) > 1.5': { price(it) != null && Math.log10(price(it)) > 1.5 },
                 'LEAST(sales.price, 50, sales.id) = 50': { price(it) != null && price(it) >= 50 && it.s.s_id >= 50 }, 'SIN(RADIANS(sales.price)) > 0.5': { price(it) != null && Math.sin(Math.toRadians(price(it))) > 0.5 },
                 'DEGREES(ATAN2(sales.price, 50)) > 45': { price(it) != null && price(it) > 50 }, 'sales.price > PI() * 10': { price(it) != null && price(it) > Math.PI * 10 }, 'LOG(2, sales.cents) < 19.8': { Math.log(it.s.s_cents) / Math.log(2) < 19.8 }]
         filters.each { String f, Closure keep -> check([metrics: ['sales.n'], filters: [f]], keep, { [] }, [{ it.size() }]) }
@@ -409,7 +410,7 @@ metrics:
                 "CONTAINS(sales.kind, '%')": { false }, "STARTSWITH(sales.kind, 'st')": { it.startsWith('st') }, "ENDSWITH(sales.kind, 'e')": { it.endsWith('e') }, "sales.kind ILIKE 'ST%E'": { it.startsWith('st') && it.endsWith('e') }, "sales.kind NOT ILIKE '%E%'": { !it.contains('e') }]
         tests.each { String f, Closure keep -> check([dimensions: ['shops.name'], metrics: ['sales.n'], filters: [f]], { it.s.s_kind != null && keep(it.s.s_kind.toLowerCase(Locale.ROOT)) }, { [it.h?.h_name] }, [{ it.size() }]) }
         // which regular expressions, and whether one has to match all of the string, Ossie doesn't say
-        ["REGEXP_LIKE(sales.kind, 'w.b')", 'CONTAINS(sales.kind, sales.kind)', 'POSITION(sales.kind IN sales.kind) = 1'].each { String f ->
+        ["REGEXP_LIKE(sales.kind, 'w.b')", 'CONTAINS(sales.kind, sales.kind)', "CAST(sales.price AS VARCHAR) = '1'", 'CAST(sales.id AS BOOLEAN)', 'POSITION(sales.kind IN sales.kind) = 1'].each { String f ->
             assert assertThrows(OssieException, { shop().query(metrics: ['sales.n'], filters: [f]) }, f).code == OssieException.DECLINED, f
         }
         // what a position before the first means differs between engines

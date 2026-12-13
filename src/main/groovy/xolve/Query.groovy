@@ -210,6 +210,12 @@ class Query {
         this
     }
 
+    /** {@code output}: the INT, BIGINT or DATE column {@code input} as a string (SQL's CAST AS VARCHAR) */
+    Query text(String output, String input, NumberText text) {
+        steps << ([kind: 'string', output: output, inputs: [input], text: text] as Map<String, Object>)
+        this
+    }
+
     /** {@code output}: a vector column of the model's embeddings of the string column {@code input} */
     Query embed(String output, String input, xolve.ai.TextEmbedder model) {
         steps << [kind: 'embed', output: output, input: input, model: model]
@@ -1011,6 +1017,7 @@ class Query {
                     break
                 case 'string':
                     op = attach(step.parts != null ? new ConcatOperator(op, (String) step.output, (List<Object>) step.parts, allocator)
+                            : step.text != null ? new NumberTextOperator(op, (String) step.output, ((List<String>) step.inputs)[0], (NumberText) step.text, allocator)
                             : new StringFunctionOperator(op, (String) step.output, ((List<String>) step.inputs)[0], (StringFn) step.function, allocator))
                     break
                 case 'custom':

@@ -11,6 +11,7 @@ import org.apache.calcite.sql.fun.SqlLibraryOperators
 import org.apache.calcite.sql.fun.SqlTrimFunction
 import org.apache.calcite.sql.type.SqlTypeName
 import org.apache.calcite.sql.util.SqlOperatorTables
+import xolve.ops.NumberText
 import xolve.ops.StringFn
 
 /**
@@ -29,7 +30,23 @@ class StringFunctions {
     private static final List<String> NAMES = ['LOWER', 'UPPER', 'SUBSTRING', 'TRIM', 'LTRIM', 'RTRIM', 'LEFT', 'CHAR_LENGTH', 'CHARACTER_LENGTH', 'LENGTH',
                                               'RIGHT', 'REPLACE', 'SPLIT_PART', 'POSITION', 'STRPOS']
 
-    static boolean isOne(RexCall c) { c.operator.name in NAMES || isConcat(c) || cuts(c) }
+    static boolean isOne(RexCall c) { c.operator.name in NAMES || isConcat(c) || cuts(c) || isText(c) }
+
+    /** a CAST of something else to a string */
+    static boolean isText(RexCall c) { c.kind == SqlKind.CAST && string(c) && !string(c.operands[0]) && c.operands[0].type.sqlTypeName != SqlTypeName.NULL }
+
+    /** how a whole number, a decimal or a DATE, translated, is written; refused if engines don't agree on it */
+    static NumberText text(RexCall c, RexNode of, RexToXolve.Typed t) {
+        def from = of.type
+        if (c.type.sqlTypeName == SqlTypeName.CHAR) throw new RexToXolve.Refused("$c: a CHAR is padded with spaces; a VARCHAR isn't")
+        if (from.sqlTypeName == SqlTypeName.TIMESTAMP) throw new RexToXolve.Refused("$c: engines don't agree on the zeros after the seconds; CAST it to a DATE, or EXTRACT its parts")
+        int most = c.type.precision == RelDataType.PRECISION_NOT_SPECIFIED ? Integer.MAX_VALUE : c.type.precision
+        if (from.sqlTypeName == SqlTypeName.DATE) return new NumberText(true, 0, 0, most)
+        if (!(t.type in ['int', 'bigint', 'decimal'])) throw new RexToXolve.Refused("$c: engines write a ${from.sqlTypeName} differently; CAST it to a DECIMAL with the places it should have first")
+        if (t.type != 'decimal') return new NumberText(false, 0, 0, most)
+        if (of instanceof RexCall && ((RexCall) of).operator.name in ['ROUND', 'TRUNC', 'TRUNCATE']) throw new RexToXolve.Refused("$c: engines don't agree on the zeros it ends in; CAST it to a DECIMAL with the places it should have first")
+        new NumberText(false, t.scale, Math.max(t.scale, from.scale), most)
+    }
 
     /** ILIKE, whose string is folded as a step of its own */
     static boolean isILike(RexCall c) { c.kind == SqlKind.LIKE && c.operator.name.contains('ILIKE') }

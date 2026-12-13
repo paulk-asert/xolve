@@ -545,10 +545,9 @@ class XolveSqlTest {
         // strings beyond a column against constants: two string columns, a function of a string
         ['SELECT COUNT(*) FROM sales WHERE category = review': 'string comparison',
          "SELECT COUNT(*) FROM sales WHERE INITCAP(category) = 'Books'": 'INITCAP',
-         "SELECT category FROM sales GROUP BY category HAVING LOWER(category) = 'books'": 'group by it instead',
          'SELECT ROUND(price, region) FROM sales': 'constant whole number',
          'SELECT TRUNC(price, region) FROM sales': 'constant whole number',
-         "SELECT CONCAT(category, 'x') FROM sales GROUP BY category HAVING CONCAT(category, 'x') = 'a'": 'group by it instead',
+         "SELECT category FROM sales GROUP BY category HAVING LOWER(category) = category": 'string comparison',
          'SELECT CAST(category AS CHAR(3)) FROM sales': 'padded with spaces',
          'SELECT id / 0 FROM sales': 'division by 0',
          'SELECT SUBSTRING(category FROM region) FROM sales': 'constant whole numbers',
