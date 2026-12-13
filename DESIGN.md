@@ -4342,11 +4342,12 @@ Ossie's functions of numbers, `CAST` to numbers and strings, `||`, `LOWER`, `UPP
 `day` of `DATEADD(day, 7, d)` as a column's name, so that is left out when a model's names are resolved.
 Timestamps go with them: `HOUR`, `MINUTE` and `SECOND`, hours to seconds in `DATE_TRUNC`, `DATEADD` and `DATEDIFF`, literals, `CAST`,
 `TO_TIMESTAMP` of an ISO string, and `CURRENT_TIMESTAMP`. `TIMESTAMP` and `TIMESTAMP_NTZ` are the same, as the standard's `TIMESTAMP` has
-no time zone, and a string with a time zone is declined. So is `MILLISECOND`, as Ossie doesn't say whether it counts the seconds too.
+no time zone, and a string with a time zone is declined. So is `MILLISECOND`, as Ossie doesn't say whether it counts the seconds too (a pull request to settle that is open: item 24 of §7).
 `CURRENT_DATE` and `CURRENT_TIMESTAMP` are SQL's (§5zm), the session's: Ossie's language builds on the SQL standard, and what its specification leaves out, the
 standard says. A question is one statement, so all the SQL queries it takes have the same date and time. `EXTRACT(WEEK ...)` is
 declined, though Xolve SQL has it: it isn't one of the standard's fields, and Ossie doesn't say yet how its weeks are
-numbered (ISO's way is favoured on its list). Nor does it say what `CONCAT`, `GREATEST` and `LEAST` make of a NULL: here they are all NULL, as `||` is.
+numbered (ISO's way is favoured on its list). `GREATEST` and `LEAST` are NULL if any argument is, which
+Ossie has specified since 13 December 2026, as SQL:2023 does (its pull request 933). It doesn't say what `CONCAT` makes of a NULL: here it is NULL, as `||` is.
 It doesn't say which regular expressions `REGEXP_LIKE` takes, or whether one has to match the whole string: it is read as the standard's `LIKE_REGEX` (§5zm). Nor which whole
 number a `CAST` of 2.5 gives, which the standard leaves to the engine: 3. And it doesn't say which sign `MOD` has.
 
@@ -4563,7 +4564,10 @@ builds on.
 23. **Superset:** a chart over a time column, now that the grains are there (§5s, §5zm), and joins.
 24. **Apache Ossie (incubating)** (§5zzb passes Ossie's wide table suite and offers the metrics to agents through MCP, a
     spike): enough to follow the specification until it settles. Left of the required language:
-    `TIME` values, window functions, and a few casts. The fraud
+    `TIME` values, window functions, and a few casts. When its pull request 873 merges (open on 14
+    December 2026), the parts of `EXTRACT` and `DATE_PART` need a change: `SECOND` is to keep its fraction, exactly,
+    where Xolve gives a whole number, and `MILLISECOND` (0 to 999), `MICROSECOND` and `NANOSECOND` are to count
+    within the second, where Xolve declines them. It leaves the `SECOND()` function as it is. The fraud
     demo's outputs (expected frauds, amount at risk) would make a model to show it with. Superset
     needs a design of its own: in Ossie a model isn't a SQL table. Ossie has no release yet, so each
     step follows a pinned commit; and Xolve's results on its suite are worth taking to the podling.
