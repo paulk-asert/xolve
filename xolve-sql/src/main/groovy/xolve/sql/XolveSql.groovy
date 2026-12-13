@@ -427,10 +427,9 @@ class XolveSql {
                 // identifiers as written, matched case-insensitively; double quotes for quoting
                 .parserConfig(SqlParser.config().withLex(Lex.JAVA).withQuoting(org.apache.calcite.avatica.util.Quoting.DOUBLE_QUOTE)
                         .withCaseSensitive(false))
-                // the standard functions, and TANH (a library function in Calcite; Xolve has a kernel for it)
+                // the standard functions, and those Xolve SQL adds or has its own version of
                 .operatorTable(org.apache.calcite.sql.util.SqlOperatorTables.chain(
-                        SpreadFunctions.STANDARD, SpreadFunctions.TABLE,
-                        org.apache.calcite.sql.util.SqlOperatorTables.of(org.apache.calcite.sql.fun.SqlLibraryOperators.TANH),
+                        MathFunctions.STANDARD, SpreadFunctions.TABLE, MathFunctions.TABLE,
                         StringFunctions.TABLE,
                         // the ST_ functions (OGC names, as Sedona's): Xolve runs a point against a constant geometry
                         org.apache.calcite.sql.util.SqlOperatorTables.spatialInstance(),
@@ -1088,6 +1087,7 @@ class XolveSql {
 
     /** a value computed in floating point, if an integer type can hold it exactly */
     private static Number integer(Number v, long most, SqlTypeName type) {
+        if (v instanceof Double && Double.isNaN((double) v)) throw new RexToXolve.Refused("not a number, as $type: a MOD by 0")
         if ((v instanceof Double && !(Math.abs((double) v) <= most)) || (v instanceof Long && type == SqlTypeName.INTEGER && Math.abs((long) v) > most)) throw new RexToXolve.Refused("$v as $type: past what Xolve computes exactly")
         v
     }

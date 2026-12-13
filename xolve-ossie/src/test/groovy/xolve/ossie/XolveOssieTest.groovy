@@ -76,6 +76,10 @@ datasets:
       - {name: rounded, expression: {sql: 'ROUND(SUM(price), 1)'}}
       - {name: rounded_mean, expression: {sql: 'ROUND(AVG(cents) / 100, 2)'}}
       - {name: sum_of_rounded, expression: {sql: 'SUM(ROUND(price, 0))'}}
+      - {name: per_sale, expression: {sql: 'SUM(price) / GREATEST(COUNT(*), 1)'}}
+      - {name: odd_cents, expression: {sql: 'SUM(cents % 2)'}}
+      - {name: size_of, expression: {sql: 'TRUNC(LOG(10, SUM(cents)), 0)'}}
+      - {name: growth, expression: {sql: 'POWER(EXP(LN(SUM(price))), 0.5) * SIGN(MIN(price) - 1000)'}}
       - {name: last_sale, expression: {sql: MAX(at)}}
       - {name: last_or_none, expression: {sql: "COALESCE(MAX(at), TIMESTAMP_NTZ '2000-01-01 00:00:00.5')"}}
       - {name: idle_minutes, expression: {sql: 'DATEDIFF(minute, MAX(at), CURRENT_TIMESTAMP())'}}
@@ -370,6 +374,23 @@ metrics:
         ["ROUND(sales.price, sales.shop) = 5", "CONCAT(sales.kind, sales.price) = 'x'", "sales.price || 'x' = 'x'"].each { String f ->
             assert assertThrows(OssieException, { shop().query(metrics: ['sales.n'], filters: [f]) }, f).code == OssieException.DECLINED, f
         }
+    }
+
+    @Test
+    void mathsAsOssieHasIt() {
+        def metrics = [{ sum(it*.s_price) / it.size() }, { it.sum { r -> r.s_cents % 2 } }, { Math.floor(Math.log10(it.sum { r -> (double) r.s_cents })) }, { 0 - Math.sqrt(sum(it*.s_price)) }]
+        def names = ['sales.per_sale', 'sales.odd_cents', 'sales.size_of', 'sales.growth']
+        check([dimensions: ['shops.name'], metrics: names], { [it.h?.h_name] }, metrics)
+        check([dimensions: ['shops.name'], metrics: names + 'sales.moments'], { [it.h?.h_name] }, metrics + [{ it*.s_at.findAll { x -> x != null }.unique().size() }])   // two queries
+        def price = { it.s.s_price == null ? null : (double) it.s.s_price }
+        Map<String, Closure> filters = ['MOD(sales.id, 10) = 3': { it.s.s_id % 10 == 3 }, 'sales.id % 10 = 3': { it.s.s_id % 10 == 3 }, 'TRUNC(sales.price, -1) = 40': { price(it) != null && (int) (price(it) / 10) == 4 },
+                'TRUNCATE(sales.price / 10) = 4': { price(it) != null && (int) (price(it) / 10) == 4 }, 'SIGN(sales.price - 50) < 0': { price(it) != null && price(it) < 50 }, 'ABS(sales.id) < 100 AND SIGN(sales.id) = 1': { it.s.s_id in 1..99 }, 'LOG10(sales.price) > 1.5': { price(it) != null && Math.log10(price(it)) > 1.5 },
+                'LEAST(sales.price, 50, sales.id) = 50': { price(it) != null && price(it) >= 50 && it.s.s_id >= 50 }, 'SIN(RADIANS(sales.price)) > 0.5': { price(it) != null && Math.sin(Math.toRadians(price(it))) > 0.5 },
+                'DEGREES(ATAN2(sales.price, 50)) > 45': { price(it) != null && price(it) > 50 }, 'sales.price > PI() * 10': { price(it) != null && price(it) > Math.PI * 10 }, 'LOG(2, sales.cents) < 19.8': { Math.log(it.s.s_cents) / Math.log(2) < 19.8 }]
+        filters.each { String f, Closure keep -> check([metrics: ['sales.n'], filters: [f]], keep, { [] }, [{ it.size() }]) }
+        // strings by their bytes, as everywhere: 'web' is after 'straße', and both after 'store'
+        check([metrics: ['sales.n'], filters: ["LEAST(sales.kind, 'strasse') = 'strasse'"]], { it.s.s_kind != null && !(it.s.s_kind.toLowerCase(Locale.ROOT) in ['store']) }, { [] }, [{ it.size() }])
+        assert assertThrows(OssieException) { shop().query(metrics: ['sales.n'], filters: ['TRUNC(sales.price, sales.shop) = 5']) }.code == OssieException.DECLINED
     }
 
     @Test

@@ -186,7 +186,7 @@ class Expression {
                     def m = (MultiplicativeValueContext) t
                     // Ossie's / keeps the fraction whatever the types; SQL's divides integers to an integer
                     if (m.op.text == '/') return "(CAST(${sql(m.valueExpr(0))} AS DOUBLE) / ${sql(m.valueExpr(1))})"
-                    if (m.op.text == '%') throw unknown(m)
+                    if (m.op.text == '%') return "MOD(${sql(m.valueExpr(0))}, ${sql(m.valueExpr(1))})"
                     return "(${sql(m.valueExpr(0))} * ${sql(m.valueExpr(1))})"
                 case AdditiveValueContext:
                     def a = (AdditiveValueContext) t
@@ -330,11 +330,16 @@ class Expression {
                 case 'LEFT/2':
                     if (!(a[1] ==~ /\d{1,9}/)) throw unknown(c)
                     return "SUBSTRING(${a[0]}, 1, ${a[1]})"
-                case 'ROUND/1': return "ROUND(${a[0]})"
-                case 'ROUND/2':
+                case 'SIGN/1': case 'EXP/1': case 'LN/1': case 'LOG10/1': case 'POWER/2': case 'MOD/2':
+                case 'SIN/1': case 'COS/1': case 'TAN/1': case 'ASIN/1': case 'ACOS/1': case 'ATAN/1': case 'ATAN2/2': case 'RADIANS/1': case 'DEGREES/1':
+                    return "$fn(${a.join(', ')})"
+                case 'PI/0': return 'PI'
+                case 'LOG/2': return "XOLVE_LOG(${a.join(', ')})"
+                case 'ROUND/1': case 'TRUNC/1': case 'TRUNCATE/1': return "${fn.take(5)}(${a[0]})"
+                case 'ROUND/2': case 'TRUNC/2': case 'TRUNCATE/2':
                     String places = given[1].text
                     if (!(places ==~ /[+-]?\d{1,3}/)) throw unknown(c)
-                    return "ROUND(${a[0]}, ${places - '+'})"
+                    return "${fn.take(5)}(${a[0]}, ${places - '+'})"
                 case 'CEILING/1': return "CEIL(${a[0]})"
                 case 'IFNULL/2': case 'NVL/2': return "COALESCE(${a.join(', ')})"
                 case 'IF/3': case 'IFF/3': return "CASE WHEN ${a[0]} THEN ${a[1]} ELSE ${a[2]} END"
@@ -344,6 +349,8 @@ class Expression {
                 default:
                     // as ||: Ossie doesn't say what a NULL does to CONCAT, and engines differ; the standard, which has only ||, does
                     if (fn == 'CONCAT' && a) return "(${a.join(' || ')})"
+                    // NULL if an argument is, as SQL:2023 has them; Ossie doesn't say, and some engines leave NULLs out
+                    if (fn in ['GREATEST', 'LEAST'] && a) return a.size() == 1 ? a[0] : "$fn(${a.join(', ')})"
                     if (fn == 'COALESCE' && a) return "COALESCE(${a.join(', ')})"
                     throw unknown(c)
             }

@@ -3133,6 +3133,13 @@ that product's error too, with a fused multiply-add. The answer is the one decim
 good part of them on a half or next to one). It needs doubles, so a kernel with a ROUND in it runs on the CPU. After a GROUP BY functions are computed in double,
 as the aggregates are: `ROUND(SUM(x), 2)` keeps the cents of a large total.
 
+**More functions of numbers.** `TRUNC(x, d)` cuts towards zero, but goes by the number as it is written, not as stored: 0.29 is stored as a little
+less, and cut to 0.28 it would lose a cent, and another each time. `MOD` takes any numbers, and has the sign of the first. `GREATEST` and `LEAST`
+are NULL if an argument is, as SQL:2023 has them (PostgreSQL and DuckDB leave NULLs out), and take dates, timestamps and, in a filter, strings too. `XOLVE_LOG(base, x)` gives a whole
+power's logarithm exactly; it has its own name since engines disagree on which argument is the base. `LOG10`, `ATAN2`, `RADIANS`, `DEGREES` and `PI` are the
+standard's. `ABS`, `SIGN`, `FLOOR`, `MOD` and the like take whole numbers, computed in double, which holds them exactly. `TRUNC`, `MOD`, `LOG10`, `XOLVE_LOG` and `ATAN2`
+run on the CPU, as ROUND does (`HostMath`).
+
 **Tested:**
 * `StringsAndDatesTest`: 19 DSL filters against plain Groovy over the same seeded rows, with
   string, NULL and numeric mixes; grouping and CASE; pruning; code point order; DATE filters,
@@ -4270,7 +4277,7 @@ values counted here, 0.0 and -0.0 as one. MEDIAN, `PERCENTILE_CONT` and `PERCENT
 of each value, read off in order. So they are all exact, and hold every distinct value in memory. `STDDEV` and `VARIANCE` are Xolve SQL's (§5h).
 
 **Dates and case.** `DATE_TRUNC`, `DATEADD`, `DATEDIFF` (boundaries crossed, not whole months elapsed), `EXTRACT`,
-`ROUND`, `||`, `LOWER`, `UPPER`, `LENGTH`, `TRIM`, `LTRIM`, `RTRIM`, `LEFT` and `SUBSTRING` (from a constant position of 1 or more) are Xolve's own (§5zm), with Ossie's meaning: its weeks start on a Monday, day 1. Its grammar reads the
+Ossie's functions of numbers, `||`, `LOWER`, `UPPER`, `LENGTH`, `TRIM`, `LTRIM`, `RTRIM`, `LEFT` and `SUBSTRING` (from a constant position of 1 or more) are Xolve's own (§5zm), with Ossie's meaning: its weeks start on a Monday, day 1. Its grammar reads the
 `day` of `DATEADD(day, 7, d)` as a column's name, so that is left out when a model's names are resolved.
 Timestamps go with them: `HOUR`, `MINUTE` and `SECOND`, hours to seconds in `DATE_TRUNC`, `DATEADD` and `DATEDIFF`, literals, `CAST`,
 `TO_TIMESTAMP` of an ISO string, and `CURRENT_TIMESTAMP`. `TIMESTAMP` and `TIMESTAMP_NTZ` are the same, as the standard's `TIMESTAMP` has
@@ -4278,7 +4285,7 @@ no time zone, and a string with a time zone is declined. So is `MILLISECOND`, as
 `CURRENT_DATE` and `CURRENT_TIMESTAMP` are SQL's (§5zm), the session's: Ossie's language builds on the SQL standard, and what its specification leaves out, the
 standard says. A question is one statement, so all the SQL queries it takes have the same date and time. `EXTRACT(WEEK ...)` is
 declined, though Xolve SQL has it: it isn't one of the standard's fields, and Ossie doesn't say yet how its weeks are
-numbered (ISO's way is favoured on its list). Nor does it say what `CONCAT` makes of a NULL: here it is the same as `||`, NULL.
+numbered (ISO's way is favoured on its list). Nor does it say what `CONCAT`, `GREATEST` and `LEAST` make of a NULL: here they are all NULL, as `||` is. And it doesn't say which sign `MOD` has.
 
 A relationship's cardinality is only the model's claim. If the customers table has a key twice, a plain join
 counts that customer's orders twice. So each joined dataset's keys are checked first, at the cost of a GROUP
@@ -4316,8 +4323,8 @@ reported none; the tool's description now says that a missing value is NULL, and
 runs of one small model on questions that use the example model's synonyms: they show what can happen, not how often.
 
 **Not done.**
-* The rest of the expression language that Ossie requires: more string functions (`RIGHT`, `REPLACE`, `SPLIT_PART`, `POSITION`), more maths (`TRUNC`,
-  `MOD`, `SIGN`, `POWER`, `EXP`, logarithms, `GREATEST` and `LEAST`, several of which Xolve SQL has), `TIME` values, window functions.
+* The rest of the expression language that Ossie requires: more string functions (`RIGHT`, `REPLACE`, `SPLIT_PART`, `POSITION`),
+  adding and multiplying whole numbers row by row, `TIME` values, window functions.
 * Layer 2, ontologies, and metrics over a source that has measures of its own.
 * Tests of NULL on a string field of a joined dataset, which Xolve's kernels refuse.
 * Sources are matched by name to tables given in code. Ossie has no way to name a Parquet file yet (its issue 104).
@@ -4494,7 +4501,7 @@ builds on.
 23. **Superset:** a chart over a time column, now that the grains are there (§5s, §5zm), and joins.
 24. **Apache Ossie (incubating)** (§5zzb passes Ossie's wide table suite and offers the metrics to agents through MCP, a
     spike): enough to follow the specification until it settles. Left of the required language: the
-    other string functions and maths, `TIME` values and window functions. The fraud
+    other string functions, `TIME` values and window functions. The fraud
     demo's outputs (expected frauds, amount at risk) would make a model to show it with. Superset
     needs a design of its own: in Ossie a model isn't a SQL table. Ossie has no release yet, so each
     step follows a pinned commit; and Xolve's results on its suite are worth taking to the podling.

@@ -14,8 +14,8 @@ import xolve.expr.Expr
 import xolve.expr.RowEvaluator
 import xolve.sql.RexToXolve
 import xolve.sql.DateFunctions
+import xolve.sql.MathFunctions
 import xolve.sql.XolveSql
-import org.apache.calcite.sql.fun.SqlStdOperatorTable
 import org.apache.calcite.sql.util.SqlOperatorTables
 
 /**
@@ -69,7 +69,7 @@ class Combine {
             }
         })
         def planner = new xolve.sql.Utf8Planner(Frameworks.newConfigBuilder().defaultSchema(schema).typeSystem(XolveSql.TYPES)
-                .operatorTable(SqlOperatorTables.chain(SqlStdOperatorTable.instance(), DateFunctions.TABLE))
+                .operatorTable(SqlOperatorTables.chain(MathFunctions.STANDARD, MathFunctions.TABLE, DateFunctions.TABLE))
                 .parserConfig(SqlParser.config().withLex(Lex.JAVA).withQuoting(Quoting.DOUBLE_QUOTE).withCaseSensitive(false)).build())
         try {
             return (Project) XolveSql.withCurrentTime(planner.rel(planner.validate(XolveSql.times(planner.parse("SELECT $expression AS m FROM PARTS".toString())))).project(), now)

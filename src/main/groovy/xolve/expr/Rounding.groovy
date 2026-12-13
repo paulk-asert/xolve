@@ -14,7 +14,7 @@ import java.math.RoundingMode
  */
 @CompileStatic
 class Rounding {
-    private static final double[] POWERS = new double[23]          // powers of ten a double holds exactly
+    static final double[] POWERS = new double[23]          // powers of ten a double holds exactly
     static {
         BigDecimal p = 1
         for (int i = 0; i < POWERS.length; i++) { POWERS[i] = p.doubleValue(); p = p * 10 }

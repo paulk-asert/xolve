@@ -81,7 +81,7 @@ class TornadoBackend implements Backend {
     BoundKernel bind(GeneratedKernel kernel, Class<?> kernelClass, Object[] args, int capacity) {
         def cpu = fallback.bind(kernel, kernelClass, args, capacity)
         if (!kernel.gpuCapable) {
-            String why = xolve.expr.Functions.hostOnly(kernel.source) ? 'ROUND is the CPU\'s' : 'too many parameters for a TornadoVM task'
+            String why = xolve.expr.Functions.hostOnly(kernel.source) ? 'it calls a function only the CPU has (ROUND, TRUNC, MOD, LOG10, ATAN2)' : 'too many parameters for a TornadoVM task'
             System.err.println "[xolve] ${kernel.className}: $why, using the CPU"
             return cpu
         }

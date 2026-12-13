@@ -49,7 +49,8 @@ class RexToXolve {
     static final Map<String, String> FUNCTIONS = [SQRT: 'sqrt', ABS: 'abs', EXP: 'exp', LN: 'ln', POWER: 'pow',
                                                  FLOOR: 'floor', CEIL: 'ceil', CEILING: 'ceil', SIN: 'sin', COS: 'cos',
                                                  TAN: 'tan', ASIN: 'asin', ACOS: 'acos', ATAN: 'atan', SIGN: 'sign',
-                                                 TANH: 'tanh', GREATEST: 'greatest', LEAST: 'least']
+                                                 TANH: 'tanh', GREATEST: 'greatest', LEAST: 'least',
+                                                 MOD: 'mod', LOG10: 'log10', XOLVE_LOG: 'logbase', ATAN2: 'atan2']
 
     private final List<String> names
     private final RexBuilder rexBuilder
@@ -237,8 +238,21 @@ class RexToXolve {
         // a REAL's function has no type of its own: in a kernel that is float, and after a GROUP BY, where the
         // aggregates are DOUBLE, it is computed as they are (the cents of a large total don't fit a float)
         String computed = type == 'float' ? null : type
-        if (c.operator.name.equalsIgnoreCase('ROUND')) return round(c, type, computed)
-        String function = FUNCTIONS[c.operator.name.toUpperCase()]
+        String name = c.operator.name.toUpperCase()
+        // whole numbers are computed in double, which holds an INTEGER, and a BIGINT to 2^53, exactly
+        if (type in ['int', 'bigint'] && name in WHOLE) {
+            if (name in ['FLOOR', 'CEIL', 'CEILING'] && c.operands.size() == 1) return translate(c.operands[0])
+            type = computed = 'double'
+        }
+        switch (name) {
+            case 'ROUND': return places('round', c, type, computed)
+            case 'TRUNC': case 'TRUNCATE': return places('trunc', c, type, computed)
+            case 'PI': return new Typed(new Lit(Math.PI, 'double'), 'double')
+            // as Math.toRadians and toDegrees have them
+            case 'RADIANS': return new Typed(new Arith('*', as(translate(c.operands[0]), 'double', c), new Lit(0.017453292519943295d, 'double')), 'double')
+            case 'DEGREES': return new Typed(new Arith('*', as(translate(c.operands[0]), 'double', c), new Lit(57.29577951308232d, 'double')), 'double')
+        }
+        String function = FUNCTIONS[name]
         if (function != null) {
             approximate(type, c)
             return new Typed(new Call(function, c.operands.collect { as(translate(it), type, c) }, computed), type)
@@ -246,14 +260,17 @@ class RexToXolve {
         throw new Refused("${c.operator.name} ($kind) has no Xolve kernel equivalent")
     }
 
-    /** ROUND(x) and ROUND(x, d), d a constant; an integer with no decimals to lose is itself */
-    private Typed round(RexCall c, String type, String computed) {
+    /** functions of whole numbers whose value is one */
+    private static final Set<String> WHOLE = ['ABS', 'SIGN', 'FLOOR', 'CEIL', 'CEILING', 'MOD', 'ROUND', 'TRUNC', 'TRUNCATE'] as Set
+
+    /** ROUND and TRUNC, (x) and (x, d), d a constant; an integer with no decimals to lose is itself */
+    private Typed places(String function, RexCall c, String type, String computed) {
         Double places = c.operands.size() > 1 ? constant(c.operands[1]) : (Double) 0d
-        if (places == null || places != Math.rint(places) || Math.abs(places) > 300) throw new Refused("ROUND's number of places has to be a constant whole number: $c")
-        if (type in ['int', 'bigint'] && places >= 0) return translate(c.operands[0])
+        if (places == null || places != Math.rint(places) || Math.abs(places) > 300) throw new Refused("${c.operator.name}'s number of places has to be a constant whole number: $c")
+        if (kernelType(c.type) in ['int', 'bigint'] && places >= 0) return translate(c.operands[0])
         if (type == 'decimal' && c.operands[0] instanceof RexLiteral) type = computed = 'double'
         approximate(type, c)
-        new Typed(new Call('round', [as(translate(c.operands[0]), type, c), new Lit(places, type)], computed), type)
+        new Typed(new Call(function, [as(translate(c.operands[0]), type, c), new Lit(places, type)], computed), type)
     }
 
     // ---- spatial: a point of columns against a constant geometry (Calcite's ST_ functions, as Sedona names them)

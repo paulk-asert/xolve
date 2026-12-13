@@ -206,6 +206,11 @@ class RowEvaluator {
             case 'atan': v = Math.atan(x[0]); break
             case 'sign': v = Math.signum(x[0]); break
             case 'round': v = Rounding.round(x[0], x[1]); break
+            case 'trunc': v = type == 'float' ? (double) HostMath.trunc((float) x[0], (float) x[1]) : HostMath.trunc(x[0], x[1]); break
+            case 'mod': v = HostMath.mod(x[0], x[1]); break
+            case 'log10': v = HostMath.log10(x[0]); break
+            case 'logbase': v = HostMath.log(x[0], x[1]); break
+            case 'atan2': v = HostMath.atan2(x[0], x[1]); break
             case 'pow': v = Math.pow(x[0], x[1]); break
             case 'least': v = Math.min(x[0], x[1]); break
             case 'greatest': v = Math.max(x[0], x[1]); break

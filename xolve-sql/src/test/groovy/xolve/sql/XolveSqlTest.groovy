@@ -117,6 +117,12 @@ class XolveSqlTest {
         // ROUND of what binary holds exactly, where Calcite's, which goes by the decimal text, agrees
         'SELECT id, ROUND(amount / 8, 1) AS a, ROUND(amount / 8, 0) AS b, ROUND(0 - amount / 8, 1) AS c, ROUND(amount * 10, -2) AS d, ROUND(CAST(amount AS DOUBLE) / 16, 3) AS e, ROUND(id, 2) AS i FROM orders',
         'SELECT sold_on, ROUND(SUM(amount) / 8, 2) AS s, ROUND(AVG(CAST(amount AS DOUBLE)), 1) AS a, ROUND(COUNT(*), 1) AS n FROM orders GROUP BY sold_on HAVING ROUND(SUM(amount) / 8, 0) > 20',
+        // functions of numbers, whole ones too
+        'SELECT id, MOD(id, 7) AS a, MOD(SIGN(id), 2) AS b, ABS(MOD(id, 5)) AS c, SIGN(MOD(id, 3)) AS d, FLOOR(id) AS e, CEIL(id) AS f, TRUNCATE(id, -2) AS g, ROUND(id, -1) AS h FROM orders',
+        'SELECT MOD(id, 4) AS k, COUNT(*) AS n, SUM(MOD(id, 10)) AS s FROM orders WHERE MOD(id, 3) = 1 GROUP BY MOD(id, 4)',
+        'SELECT id, TRUNCATE(CAST(amount AS DOUBLE) / 100, 1) AS a, TRUNCATE(0 - CAST(amount AS DOUBLE) / 8, 2) AS b, LOG10(amount + 1) AS c, ATAN2(amount, 7) AS d, RADIANS(amount) AS e, DEGREES(amount) AS f, PI AS g FROM orders',
+        'SELECT id, SIGN(amount - 20) AS a, POWER(amount, 2) AS b, EXP(amount / 10) AS c, LN(amount + 1) AS d, SIN(amount) AS e FROM orders',
+        'SELECT sold_on, ABS(COUNT(*)) AS a, MOD(SUM(id), 1000) AS b FROM orders GROUP BY sold_on',
         // spreads (as DOUBLE, whatever they are of: Calcite's have the argument's type)
         'SELECT region, STDDEV(CAST(price AS DOUBLE)) AS a, STDDEV_POP(CAST(qty AS DOUBLE)) AS b, VAR_SAMP(CAST(price * qty AS DOUBLE)) AS c, VAR_POP(CAST(id AS DOUBLE)) AS d, COUNT(*) AS n FROM sales WHERE price > 20 GROUP BY region',
         'SELECT category, VARIANCE(CAST(price AS DOUBLE)) / AVG(CAST(price AS DOUBLE)) AS r FROM sales GROUP BY category HAVING STDDEV_SAMP(CAST(price AS DOUBLE)) > 1',
@@ -433,6 +439,27 @@ class XolveSqlTest {
     }
 
     @Test
+    void mathsCalcitesStandardHasNot() {
+        write(dir.resolve('maths.parquet'), 'message f { required int32 id; optional float x; required double d; optional int32 sold (DATE); required int64 ts (TIMESTAMP(MICROS,false)); }',
+                [[id: 5, x: 0.29f, d: 1000d, sold: 20_000, ts: 7_000_000L], [id: -7, x: null, d: 8d, sold: 20_500, ts: 9_000_000_001L], [id: 0, x: -7.5f, d: 0.29d, sold: null, ts: 8_000_000L]])
+        def sql = new XolveSql().table('maths', dir.resolve('maths.parquet'))
+        def one = { String e -> sql.execute("SELECT $e AS v FROM maths".toString(), new CpuBackend()).rows*.get(0) }
+        assert one('GREATEST(id, 1)') == [5, 1, 1] && one('LEAST(id, 1, -3)') == [-3, -7, -3] && one('GREATEST(x, 0)') == [0.29f, null, 0f]       // NULL if one is
+        assert one('GREATEST(x, d, 2)') == [1000d, null, 2d]
+        assert one("GREATEST(sold, DATE '2025-01-01')") == [java.time.LocalDate.of(2025, 1, 1), java.time.LocalDate.ofEpochDay(20_500), null]
+        def at = { long micros -> java.time.LocalDateTime.of(1970, 1, 1, 0, 0).plusNanos(micros * 1000) }
+        assert one("GREATEST(ts, TIMESTAMP '1970-01-01 00:00:08')") == [at(8_000_000), at(9_000_000_001L), at(8_000_000)]
+        assert one("LEAST(ts, TIMESTAMP '1970-01-01 00:00:08', TIMESTAMP '1970-01-01 00:00:07.5')") == [at(7_000_000), at(7_500_000), at(7_500_000)]
+        // TRUNC goes by the number as written, though 0.29 is stored as a little less
+        assert one('TRUNC(x, 2)') == [0.29f, null, -7.5f] && one('TRUNC(d, 2)') == [1000d, 8d, 0.29d] && one('TRUNC(x)') == [0f, null, -7f]
+        assert one('MOD(x, 2)') == [0.29f, null, -1.5f] && one('MOD(id, 3)') == [2, -1, 0]                  // the sign of the first
+        assert one('XOLVE_LOG(10, d)').take(1) == [3d] && one('XOLVE_LOG(2, d)')[1] == 3d
+        assert sql.execute('SELECT SUM(d) / GREATEST(COUNT(*), 1) AS v FROM maths WHERE id > 100', new CpuBackend()).rows == [[null]]
+        assert sql.execute('SELECT GREATEST(COUNT(*), 5) AS v, TRUNC(SUM(d), 1) AS t FROM maths', new CpuBackend()).rows == [[5L, 1008.2d]]
+        try { one('MOD(5, id)'); assert false } catch (RexToXolve.Refused e) { assert e.message.contains('MOD by 0') }
+    }
+
+    @Test
     void roundAndConcatWhereCalciteSaysNothingOrOtherwise() {
         write(dir.resolve('cents.parquet'), 'message f { required int32 k; required float x; optional binary a (UTF8); optional binary b (UTF8); }',
                 [[k: 1, x: 1.005f, a: 'x', b: null], [k: 1, x: 12_345_678f, a: 'y', b: 'z'], [k: 1, x: 12_345_678f, a: null, b: 'w'], [k: 2, x: 0.375f, a: '日', b: '本']])
@@ -483,7 +510,7 @@ class XolveSqlTest {
          "SELECT COUNT(*) FROM sales WHERE INITCAP(category) = 'Books'": 'INITCAP',
          "SELECT category FROM sales GROUP BY category HAVING LOWER(category) = 'books'": 'group by it instead',
          'SELECT ROUND(price, region) FROM sales': 'constant whole number',
-         'SELECT ROUND(region, -1) FROM sales': 'integer arithmetic',
+         'SELECT TRUNC(price, region) FROM sales': 'constant whole number',
          "SELECT CONCAT(category, 'x') FROM sales GROUP BY category HAVING CONCAT(category, 'x') = 'a'": 'group by it instead',
          'SELECT CAST(category AS CHAR(3)) FROM sales': 'padded with spaces',
          'SELECT SUBSTRING(category FROM region) FROM sales': 'constant whole numbers',
