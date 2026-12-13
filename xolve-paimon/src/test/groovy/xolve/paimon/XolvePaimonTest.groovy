@@ -191,6 +191,10 @@ class XolvePaimonTest {
         def expected = paimonRows(t).findAll { it.tax > 20.5d }
         assert rows[0] == expected.size()
         close(rows[1] as double, expected.sum { it.tax } as double)
+        // id was an INT when the first files were written, and is a BIGINT to kernels in all of them
+        def ids = paimonRows(t)*.id
+        assert new XolveSql().table('t', new XolvePaimon(t).sqlTable()).execute('SELECT COUNT(*), SUM(id * 2 - 1) FROM t WHERE id >= 100 AND id + 1 < 900', new CpuBackend()).rows ==
+                [[ids.count { it >= 100 && it + 1 < 900 } as long, ids.findAll { it >= 100 && it + 1 < 900 }.sum { it * 2 - 1 } as long]]
     }
 
     /** TIMESTAMP(3) is milliseconds in Paimon's files, TIMESTAMP(6) microseconds */

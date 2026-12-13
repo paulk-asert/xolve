@@ -65,7 +65,7 @@ class RowEvaluator {
                 def la = (LongArith) e
                 def ll = dayCount(eval(la.left, row)), lr = dayCount(eval(la.right, row))
                 if (ll == null || lr == null) return null
-                long lx = ((Number) ll).longValue(), ly = ((Number) lr).longValue()
+                long lx = whole(ll), ly = whole(lr)
                 return la.op == '+' ? Math.addExact(lx, ly) : la.op == '-' ? Math.subtractExact(lx, ly) : Math.multiplyExact(lx, ly)
             case FloorDiv:
                 def fd = dayCount(eval(((FloorDiv) e).operand, row))
@@ -187,6 +187,16 @@ class RowEvaluator {
     private static Object call(Call c, Row row) {
         List<Object> args = c.args.collect { eval(it, row) }
         if (args.any { it == null }) return null
+        if (c.type == 'long') {
+            long a = whole(dayCount(args[0])), b = whole(dayCount(args[1]))
+            switch (c.function) {
+                case 'mod': return HostMath.mod(a, b)
+                case 'quotient': return HostMath.quotient(a, b)
+                case 'round': return Rounding.round(a, b)
+                case 'trunc': return HostMath.trunc(a, b)
+            }
+            throw new UnsupportedOperationException("function ${c.function} of whole numbers")
+        }
         String type = c.type ?: (args.any { typeOf(it) == 'double' } ? 'double' : 'float')
         double[] x = args.collect { ((Number) convert(it, type)).doubleValue() } as double[]
         double v
@@ -217,6 +227,14 @@ class RowEvaluator {
             default: throw new UnsupportedOperationException("function ${c.function}")
         }
         type == 'double' ? (Object) v : (Object) (float) v
+    }
+
+    /** a whole number's value: a SUM of integers comes in double, and past 2^53 that needn't be the sum */
+    private static long whole(Object v) {
+        if ((v instanceof Double || v instanceof Float) && !(Math.abs(((Number) v).doubleValue()) < 9007199254740992d)) {
+            throw new ArithmeticException("$v, past what a sum in double holds exactly")
+        }
+        ((Number) v).longValue()
     }
 
     /** Long (COUNT results, only ever on the host side) computes as double, not float */

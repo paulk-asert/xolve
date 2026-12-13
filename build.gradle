@@ -181,7 +181,7 @@ tasks.register('testGpu', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(arrowOpens + jvmExtra)
-    finalizedBy 'testFusionGpu', 'testJoinGpu', 'testVectorGpu', 'testDatesGpu', 'testTimesGpu', 'testRoundGpu'
+    finalizedBy 'testFusionGpu', 'testJoinGpu', 'testVectorGpu', 'testDatesGpu', 'testTimesGpu', 'testRoundGpu', 'testBigintGpu'
 }
 
 tasks.register('testFusionGpu', JavaExec) {
@@ -224,6 +224,15 @@ tasks.register('testRoundGpu', JavaExec) {
     group = 'verification'
     description = "Checks that kernels with a ROUND give decimal arithmetic's answers beside a device ($tornadoDriver), which leaves them to the CPU"
     mainClass = 'xolve.RoundTest'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = java21
+    jvmArgs(arrowOpens + jvmExtra + ['-Dxolve.minGpuCost=0'])
+}
+
+tasks.register('testBigintGpu', JavaExec) {
+    group = 'verification'
+    description = "Checks BIGINT columns in kernels on TornadoVM ($tornadoDriver) against Java's 64-bit arithmetic"
+    mainClass = 'xolve.BigintTest'
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(arrowOpens + jvmExtra + ['-Dxolve.minGpuCost=0'])

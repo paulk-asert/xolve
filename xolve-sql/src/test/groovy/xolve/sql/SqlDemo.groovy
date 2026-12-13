@@ -56,8 +56,8 @@ class SqlDemo {
         'strings in a predicate: tested on the host once per distinct string, combined in the kernel': '''
             SELECT region, COUNT(*) AS n, SUM(price * qty) AS revenue FROM sales
             WHERE category IN ('books', 'toys') AND review IS NULL AND price > 20 GROUP BY region''',
-        'refused: integer arithmetic': '''
-            SELECT id * 2 AS twice FROM sales WHERE region = 3''',
+        'refused: DECIMAL arithmetic': '''
+            SELECT id * 1.5 AS more FROM sales WHERE region = 3''',
     ]
 
     static void main(String[] argv) {

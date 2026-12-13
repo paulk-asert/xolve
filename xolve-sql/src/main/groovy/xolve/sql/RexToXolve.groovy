@@ -157,8 +157,7 @@ class RexToXolve {
             case 'timestamp': return new Typed(micros(l.getValueAs(org.apache.calcite.util.TimestampString).toString(), l), 'timestamp')
             case 'bigint':
                 long v = l.getValueAs(Long)
-                if (v < Integer.MIN_VALUE || v > Integer.MAX_VALUE) throw new Refused("BIGINT literal $v")
-                return new Typed(new Lit((int) v, 'int'), 'int')
+                return v < Integer.MIN_VALUE || v > Integer.MAX_VALUE ? new Typed(new Lit(v, 'long'), 'bigint') : new Typed(new Lit((int) v, 'int'), 'int')
             case 'float': return new Typed(new Lit(l.getValueAs(Float), 'float'), 'float')
             case 'double': return new Typed(new Lit(l.getValueAs(Double), 'double'), 'double')
             // the exact value is kept until the context says which type it is used in
@@ -204,6 +203,7 @@ class RexToXolve {
             case SqlKind.TIMES: return arith('*', c, type)
             case SqlKind.DIVIDE: return arith('/ieee', c, type)
             case SqlKind.MINUS_PREFIX:
+                if (type in ['int', 'bigint']) return new Typed(new LongArith('-', WholeNumbers.whole(0), whole(translate(c.operands[0]), c)), type)
                 approximate(type, c)
                 return new Typed(new Arith('-', new Lit(0, type), as(translate(c.operands[0]), type, c)), type)
             case SqlKind.PLUS_PREFIX: return translate(c.operands[0])
@@ -239,10 +239,15 @@ class RexToXolve {
         // aggregates are DOUBLE, it is computed as they are (the cents of a large total don't fit a float)
         String computed = type == 'float' ? null : type
         String name = c.operator.name.toUpperCase()
-        // whole numbers are computed in double, which holds an INTEGER, and a BIGINT to 2^53, exactly
-        if (type in ['int', 'bigint'] && name in WHOLE) {
-            if (name in ['FLOOR', 'CEIL', 'CEILING'] && c.operands.size() == 1) return translate(c.operands[0])
-            type = computed = 'double'
+        // whole numbers are computed in 64 bits, exactly
+        if (type in ['int', 'bigint']) {
+            def x = c.operands ? c.operands[0] : null
+            switch (name) {
+                case 'FLOOR': case 'CEIL': case 'CEILING': return translate(x)
+                case 'ABS': return new Typed(WholeNumbers.abs(whole(translate(x), c)), type)
+                case 'SIGN': return new Typed(WholeNumbers.sign(whole(translate(x), c)), type)
+                case 'MOD': return new Typed(WholeNumbers.mod(whole(translate(x), c), divisor(c)), type)
+            }
         }
         switch (name) {
             case 'ROUND': return places('round', c, type, computed)
@@ -260,14 +265,28 @@ class RexToXolve {
         throw new Refused("${c.operator.name} ($kind) has no Xolve kernel equivalent")
     }
 
-    /** functions of whole numbers whose value is one */
-    private static final Set<String> WHOLE = ['ABS', 'SIGN', 'FLOOR', 'CEIL', 'CEILING', 'MOD', 'ROUND', 'TRUNC', 'TRUNCATE'] as Set
+    /** a whole number as the 64-bit arithmetic takes it */
+    private static Expr whole(Typed t, RexCall where) {
+        if (t.expr instanceof Lit && ((Lit) t.expr).value == null) return new Lit(null, 'long')
+        if (!(t.type in ['int', 'bigint'])) throw new Refused("a ${t.type} in whole-number arithmetic: $where")
+        t.expr instanceof Lit ? (Expr) WholeNumbers.whole(((Lit) t.expr).value.longValue()) : t.type == 'bigint' && t.expr instanceof Col ? t.expr : new Cast(t.expr, 'long')
+    }
+
+    /** what a whole number is divided by: NULL comes of a 0 among the rows, but a constant one is a mistake */
+    private Expr divisor(RexCall c) {
+        def by = whole(translate(c.operands[1]), c)
+        if (by instanceof Lit && ((Lit) by).value != null && ((Lit) by).value.longValue() == 0L) throw new Refused("a division by 0: $c")
+        by
+    }
 
     /** ROUND and TRUNC, (x) and (x, d), d a constant; an integer with no decimals to lose is itself */
     private Typed places(String function, RexCall c, String type, String computed) {
         Double places = c.operands.size() > 1 ? constant(c.operands[1]) : (Double) 0d
         if (places == null || places != Math.rint(places) || Math.abs(places) > 300) throw new Refused("${c.operator.name}'s number of places has to be a constant whole number: $c")
-        if (kernelType(c.type) in ['int', 'bigint'] && places >= 0) return translate(c.operands[0])
+        if (type in ['int', 'bigint']) {
+            def x = translate(c.operands[0])
+            return places >= 0 ? x : new Typed(new Call(function, [whole(x, c), (Expr) WholeNumbers.whole(places.longValue())], 'long'), type)
+        }
         if (type == 'decimal' && c.operands[0] instanceof RexLiteral) type = computed = 'double'
         approximate(type, c)
         new Typed(new Call(function, [as(translate(c.operands[0]), type, c), new Lit(places, type)], computed), type)
@@ -364,6 +383,11 @@ class RexToXolve {
     }
 
     private Typed arith(String op, RexCall c, String type) {
+        if (type in ['int', 'bigint']) {
+            def l = whole(translate(c.operands[0]), c)
+            // SQL's division of integers is one too
+            return new Typed(op == '/ieee' ? WholeNumbers.quotient(l, divisor(c)) : new LongArith(op, l, whole(translate(c.operands[1]), c)), type)
+        }
         approximate(type, c)
         new Typed(new Arith(op, as(translate(c.operands[0]), type, c), as(translate(c.operands[1]), type, c)), type)
     }
@@ -381,6 +405,8 @@ class RexToXolve {
             if (l.type != r.type) throw new Refused("a ${l.type == 'timestamp' ? r.type : l.type} compared with a TIMESTAMP: $c")
             return new Typed(new Cmp(op, l.expr, r.expr), 'bool')
         }
+        // whole numbers as they are: a BIGINT in 64 bits
+        if ('bigint' in [l.type, r.type] && l.type in ['int', 'bigint'] && r.type in ['int', 'bigint']) return new Typed(new Cmp(op, l.expr, r.expr), 'bool')
         String type = l.type == 'int' && r.type == 'int' ? 'int'
                 : [l.type, r.type].any { it in ['double', 'decimal', 'bigint'] } ? 'double' : 'float'
         new Typed(new Cmp(op, as(l, type, c), as(r, type, c)), 'bool')
@@ -445,8 +471,12 @@ class RexToXolve {
     private Typed caseWhen(RexCall c, String type) {
         List<Expr> conditions = [], values = []
         int n = c.operands.size()
-        // a kernel's computed INTEGERs are floats, exact to 2^24: one that can be larger is computed in double
-        if (type == 'int' && (0..<n).any { int i -> (i % 2 == 1 || i == n - 1) && !smallInteger(c.operands[i]) }) type = 'double'
+        // a kernel's computed INTEGERs are floats, exact to 2^24: one that can be larger is computed in 64 bits
+        if (type == 'bigint' || (type == 'int' && (0..<n).any { int i -> (i % 2 == 1 || i == n - 1) && !smallInteger(c.operands[i]) })) {
+            List<Expr> conds = (0..<(n - 1)).findAll { int i -> i % 2 == 0 }.collect { int i -> predicate(c.operands[i]) }
+            List<Expr> vals = (0..<n).findAll { int i -> i % 2 == 1 }.collect { int i -> whole(translate(c.operands[i]), c) }
+            return new Typed(new Case(conds, vals, n % 2 == 1 ? whole(translate(c.operands[n - 1]), c) : null), type)
+        }
         for (int i = 0; i + 1 < n; i += 2) {
             conditions << predicate(c.operands[i])
             values << value(translate(c.operands[i + 1]), type, c)
@@ -464,7 +494,7 @@ class RexToXolve {
     }
 
     private static void approximate(String type, RexCall c) {
-        if (type in ['int', 'bigint']) throw new Refused("integer arithmetic (${c.type}): Xolve's kernels compute in floating point: $c")
+        if (type in ['int', 'bigint']) throw new Refused("a ${c.type} function Xolve has no whole-number form of: $c")
         if (type == 'decimal') throw new Refused("DECIMAL arithmetic: $c")
         if (!numeric(type)) throw new Refused("$type arithmetic: $c")
     }

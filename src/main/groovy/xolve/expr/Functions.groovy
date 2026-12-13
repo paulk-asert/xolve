@@ -35,6 +35,7 @@ class Functions {
             round   : [2, 'xolve.expr.Rounding.round($0, $1)'],
             trunc   : [2, 'xolve.expr.HostMath.trunc($0, $1)'],
             mod     : [2, 'xolve.expr.HostMath.mod($0, $1)'],
+            quotient: [2, 'xolve.expr.HostMath.quotient($0, $1)'],     // of whole numbers only
             log10   : [1, 'xolve.expr.HostMath.log10($0)'],
             logbase : [2, 'xolve.expr.HostMath.log($0, $1)'],
             atan2   : [2, 'xolve.expr.HostMath.atan2($0, $1)'],

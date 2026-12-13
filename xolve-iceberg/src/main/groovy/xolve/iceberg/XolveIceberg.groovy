@@ -305,6 +305,9 @@ class XolveIceberg {
                 value = lit.value.floatValue(); break
             case Type.TypeID.DOUBLE:
                 value = lit.inDouble(); break
+            case Type.TypeID.LONG:
+                if (!(lit.type in ['int', 'long'])) return Expressions.alwaysTrue()
+                value = lit.value.longValue(); break
             case Type.TypeID.DATE:
                 if (lit.type != 'int') return Expressions.alwaysTrue()
                 value = lit.value.intValue(); break

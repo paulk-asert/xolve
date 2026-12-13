@@ -66,14 +66,14 @@ final class ColumnChunkDecoder {
     /** this chunk's dictionary id -> the scan-wide code (StringCodes), made on first use */
     private int[] remap
 
-    /** a TIMESTAMP column's unit in this file; null for the other types */
+    /** a TIMESTAMP column's unit in this file; null for the other types, BIGINT too */
     private final TimeUnits unit
 
-    /** flat column, encodings this decoder handles, and a type it can write (of 64-bit integers, only TIMESTAMPs) */
-    static boolean canDecode(ColumnDescriptor d, ColumnChunkMetaData meta) {
+    /** flat column, encodings this decoder handles, and a type it can write (64-bit integers into device memory only: TIMESTAMPs, and BIGINTs that kernels read) */
+    static boolean canDecode(ColumnDescriptor d, ColumnChunkMetaData meta, boolean bigint = false) {
         d.maxRepetitionLevel == 0 && d.maxDefinitionLevel <= 1 &&
                 d.primitiveType.primitiveTypeName in [PrimitiveTypeName.FLOAT, PrimitiveTypeName.DOUBLE,
-                                                      PrimitiveTypeName.INT32, PrimitiveTypeName.BINARY] + (TimeUnits.of(d.primitiveType) != null ? [PrimitiveTypeName.INT64] : []) &&
+                                                      PrimitiveTypeName.INT32, PrimitiveTypeName.BINARY] + (bigint || TimeUnits.of(d.primitiveType) != null ? [PrimitiveTypeName.INT64] : []) &&
                 SUPPORTED.containsAll(meta.encodings)
     }
 
@@ -93,11 +93,13 @@ final class ColumnChunkDecoder {
         switch (type) {
             case PrimitiveTypeName.FLOAT: dictFloats = new float[n]; for (int i = 0; i < n; i++) dictFloats[i] = d.decodeToFloat(i); break
             case PrimitiveTypeName.DOUBLE: dictDoubles = new double[n]; for (int i = 0; i < n; i++) dictDoubles[i] = d.decodeToDouble(i); break
-            case PrimitiveTypeName.INT64: dictLongs = new long[n]; for (int i = 0; i < n; i++) dictLongs[i] = unit.micros(d.decodeToLong(i)); break
+            case PrimitiveTypeName.INT64: dictLongs = new long[n]; for (int i = 0; i < n; i++) dictLongs[i] = micros(d.decodeToLong(i)); break
             case PrimitiveTypeName.INT32: dictInts = new int[n]; for (int i = 0; i < n; i++) dictInts[i] = d.decodeToInt(i); break
             default: dictBinary = new byte[n][]; for (int i = 0; i < n; i++) dictBinary[i] = d.decodeToBinary(i).bytes
         }
     }
+
+    private long micros(long v) { unit == null ? v : unit.micros(v) }
 
     private void nextPage() {
         DataPage page = pages.readPage()
@@ -272,7 +274,7 @@ final class ColumnChunkDecoder {
             setBit(validity, row)
             if (fa != null) fa.set(row, ids != null ? dictFloats[idBuf[k++]] : data.getFloat(dataPos))
             else if (da != null) da.set(row, ids != null ? dictDoubles[idBuf[k++]] : data.getDouble(dataPos))
-            else if (la != null) la.set(row, ids != null ? dictLongs[idBuf[k++]] : unit.micros(data.getLong(dataPos)))
+            else if (la != null) la.set(row, ids != null ? dictLongs[idBuf[k++]] : micros(data.getLong(dataPos)))
             else ia.set(row, ids != null ? dictInts[idBuf[k++]] : data.getInt(dataPos))
             if (ids == null) dataPos += width
         }

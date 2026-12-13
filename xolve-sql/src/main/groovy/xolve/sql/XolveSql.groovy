@@ -62,7 +62,7 @@ import java.util.function.Consumer
  * </ul>
  * A model's judgment comes in through {@code AI_FILTER} and {@code AI_CLASSIFY} ({@link AiFunctions}):
  * Xolve's semantic steps, after the cheap filters, with the models registered by {@link #model}.
- * Anything else (other joins, strings in expressions, integer arithmetic...) is refused
+ * Anything else (other joins, most functions of strings, DECIMAL arithmetic...) is refused
  * with the reason; there is no other engine underneath to fall back to.
  * <pre>
  *   def sql = new XolveSql().table('sales', Path.of('build/sales'))
@@ -1023,7 +1023,12 @@ class XolveSql {
         List<String> profile = null
         List<Map<String, Object>> collected = plan.host ? [] : null
         new RootAllocator().withCloseable { BufferAllocator allocator ->
-            Operator root = plan.query.build(backend, allocator)
+            Operator root
+            try {
+                root = plan.query.build(backend, allocator)
+            } catch (xolve.expr.WholeNumbers.TooLarge e) {
+                throw new RexToXolve.Refused("whole-number arithmetic that might not fit: ${e.message}")
+            }
             try {
                 DeviceBatch b
                 while ((b = root.next()) != null) {
@@ -1049,7 +1054,11 @@ class XolveSql {
         }
         if (collected != null) {
             List<Map<String, Object>> rows = collected
-            plan.host.each { HostStep s -> rows = s.apply(rows) }
+            try {
+                plan.host.each { HostStep s -> rows = s.apply(rows) }
+            } catch (ArithmeticException e) {
+                throw new RexToXolve.Refused("whole-number arithmetic that doesn't fit: ${e.message}")
+            }
             List<String> fields = plan.outputFields
             rows.each { Map<String, Object> r ->
                 Object[] row = new Object[fields.size()]
@@ -1077,7 +1086,7 @@ class XolveSql {
             case SqlTypeName.BOOLEAN: return v instanceof Number ? ((Number) v).intValue() != 0 : v
             case SqlTypeName.INTEGER: return integer((Number) v, Integer.MAX_VALUE, type).intValue()
             case SqlTypeName.TIMESTAMP: return v instanceof Number ? (Object) TimeFn.dateTime(((Number) v).longValue()) : v
-            case SqlTypeName.BIGINT: return integer((Number) v, 1L << 53, type).longValue()
+            case SqlTypeName.BIGINT: return integer((Number) v, (1L << 53) - 1, type).longValue()
             case SqlTypeName.DATE: return v instanceof Number ? (Object) java.time.LocalDate.ofEpochDay(((Number) v).longValue()) : v    // a day count, computed
             case SqlTypeName.DOUBLE:
             case SqlTypeName.FLOAT: return ((Number) v).doubleValue()
@@ -1085,10 +1094,11 @@ class XolveSql {
         }
     }
 
-    /** a value computed in floating point, if an integer type can hold it exactly */
+    /** a whole number, if its type can hold it, and a double was able to hold it exactly */
     private static Number integer(Number v, long most, SqlTypeName type) {
-        if (v instanceof Double && Double.isNaN((double) v)) throw new RexToXolve.Refused("not a number, as $type: a MOD by 0")
-        if ((v instanceof Double && !(Math.abs((double) v) <= most)) || (v instanceof Long && type == SqlTypeName.INTEGER && Math.abs((long) v) > most)) throw new RexToXolve.Refused("$v as $type: past what Xolve computes exactly")
+        boolean fits = v instanceof Double || v instanceof Float ? Math.abs(v.doubleValue()) <= most || (type == SqlTypeName.INTEGER && v.doubleValue() == (double) Integer.MIN_VALUE)
+                : type != SqlTypeName.INTEGER || (v.longValue() >= Integer.MIN_VALUE && v.longValue() <= Integer.MAX_VALUE)
+        if (!fits) throw new RexToXolve.Refused("$v as $type: past what ${type == SqlTypeName.INTEGER ? 'an INTEGER holds (CAST a column to BIGINT for more)' : 'Xolve computes exactly'}")
         v
     }
 }

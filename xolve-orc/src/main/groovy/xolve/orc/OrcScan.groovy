@@ -36,7 +36,7 @@ import java.nio.file.Path
  * FileSystem; OpenDAL paths would need a Hadoop FileSystem adapter).
  */
 @CompileStatic
-class OrcScan implements Scan, xolve.ops.FilterableScan {
+class OrcScan implements Scan, xolve.ops.FilterableScan, xolve.ops.WholeNumberScan {
     static final Configuration CONF = new Configuration()
     /** -Dxolve.orc.sarg=false: no search arguments (to compare) */
     static volatile boolean pushdown = !'false'.equals(System.getProperty('xolve.orc.sarg'))
@@ -106,7 +106,7 @@ class OrcScan implements Scan, xolve.ops.FilterableScan {
     private static Field arrowField(String name, TypeDescription t) {
         switch (t.category) {
             case TypeDescription.Category.INT: return DeviceColumn.int32(name, true)
-            case TypeDescription.Category.LONG:   // BIGINT: on the host (kernels don't compute in int64 yet)
+            case TypeDescription.Category.LONG:   // BIGINT: on the host, unless kernels compute with it (computeWith)
                 return new Field(name, new FieldType(true, new ArrowType.Int(64, true), null), null)
             case TypeDescription.Category.DATE: return DeviceColumn.date32(name)
             case TypeDescription.Category.TIMESTAMP: return DeviceColumn.timestamp(name)   // not TIMESTAMP_INSTANT, which has a time zone
@@ -160,6 +160,31 @@ class OrcScan implements Scan, xolve.ops.FilterableScan {
         lo > hi ? null : [(int) lo, (int) hi] as int[]
     }
 
+    void computeWith(Set<String> bigints) {
+        bigints.each { String c -> if (xolve.expr.WholeNumbers.isBigint(fields[c])) fields[c] = DeviceColumn.int64(c) }
+    }
+
+    Double largest(String column) {
+        int k = columns.indexOf(column)
+        if (k < 0) return null
+        int id = schema.children[fieldIndex[k]].id
+        double most = 0d
+        for (Path f : files) {
+            def r = open(f)
+            try {
+                for (def stripe : r.stripeStatistics) {
+                    def st = stripe.columnStatistics[id]
+                    if (st.numberOfValues == 0) continue
+                    if (!(st instanceof IntegerColumnStatistics)) return null
+                    most = Math.max(most, Math.max(Math.abs((double) ((IntegerColumnStatistics) st).minimum), Math.abs((double) ((IntegerColumnStatistics) st).maximum)))
+                }
+            } finally {
+                r.close()
+            }
+        }
+        most
+    }
+
     /** the next RecordReader: the next run of consecutive selected stripes, of this file or the next */
     private boolean advance() {
         while (true) {
@@ -198,7 +223,7 @@ class OrcScan implements Scan, xolve.ops.FilterableScan {
             if (batch == null) {
                 batch = new DeviceBatch(batchSize)
                 fields.each { String name, Field f ->
-                    if (DeviceColumn.supports(f.type)) batch.addDevice(new DeviceColumn(allocator, f, batchSize))
+                    if (DeviceColumn.supports(f.type) || DeviceColumn.isInt64(f)) batch.addDevice(new DeviceColumn(allocator, f, batchSize))
                     else if (f.type instanceof ArrowType.Utf8) {
                         def v = (VarCharVector) f.createVector(allocator)
                         v.allocateNew(batchSize * 16L, batchSize)
@@ -271,6 +296,12 @@ class OrcScan implements Scan, xolve.ops.FilterableScan {
             for (int i = 0; i < n; i++) {
                 int r = repeating ? 0 : i
                 if (nulls && cv.isNull[r]) dc.setNull(i) else dc.setLong(i, micros(name, t.time[r], t.nanos[r]))
+            }
+        } else if (dc.kernelType == 'long') {        // BIGINT
+            long[] l = ((LongColumnVector) cv).vector
+            for (int i = 0; i < n; i++) {
+                int r = repeating ? 0 : i
+                if (nulls && cv.isNull[r]) dc.setNull(i) else dc.setLong(i, l[r])
             }
         } else {                                     // INT, and DATE's day count
             long[] l = ((LongColumnVector) cv).vector

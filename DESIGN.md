@@ -608,8 +608,8 @@ projections, merged projections). Then:
   for an INTEGER. `SpreadTest` compares them with exact decimal arithmetic, to 12 digits. By region over 4M rows: 34 ms, against 19 ms for a fused SUM;
 * joins become `Query.join` (§5u; below, "Joins");
 * refused, with the reason: joins other than equi-joins on integer and string keys, correlated subqueries
-  Calcite can't decorrelate, strings in expressions (string columns can pass through and be grouped on), `IS NULL` on a string column, integer or DECIMAL arithmetic (Xolve's
-  kernels compute in floating point), and casts from floating point to integers.
+  Calcite can't decorrelate, strings in expressions (string columns can pass through and be grouped on), `IS NULL` on a string column, DECIMAL arithmetic (Xolve's
+  kernels compute in floating point and whole numbers), and casts from floating point to integers.
 
 **Spatial.** Calcite's `ST_` functions are on: a point of columns against a constant geometry
 runs as a kernel (§5y).
@@ -3133,11 +3133,22 @@ that product's error too, with a fused multiply-add. The answer is the one decim
 good part of them on a half or next to one). It needs doubles, so a kernel with a ROUND in it runs on the CPU. After a GROUP BY functions are computed in double,
 as the aggregates are: `ROUND(SUM(x), 2)` keeps the cents of a large total.
 
+**Whole-number arithmetic** (`id - 100`, `qty * 12`, `EXTRACT(YEAR FROM d) * 100 + EXTRACT(MONTH FROM d)`) is exact, in 64-bit integers, in the kernels and after a GROUP BY.
+* **Overflow.** 64 bits wrap round without a word, so a query is shown to fit before it runs (`WholeNumbers`): by its columns' types, which is
+  enough for any two INTEGERs, or by the largest values in the files' statistics. One that still might not fit is refused. A result
+  too large for the INTEGER it is typed as is an error, as elsewhere; `CAST(v AS BIGINT) * 2` has room.
+* **Division** of integers is an integer, as in the SQL standard and PostgreSQL. By a 0 among the rows it gives NULL, as `MOD` does: the standard has an error, but
+  a kernel works out every row before the filter is applied, so `WHERE z <> 0 AND 10 / z > 3` would stop for rows it leaves out. A constant 0 is refused.
+* **BIGINT columns** can be read by kernels: filters on them, refused before, run on the CPU or the GPU, and skip row groups and files. `MIN` and `MAX` of one are exact; until
+  13 December 2026 they went through a double, and one past 2^53 could be off by one. In the DSL a BIGINT is compared with whole numbers only, and computing with one is refused, since its arithmetic is in FLOAT.
+
+`BigintTest` and `XolveSqlTest` check this against Java's `BigDecimal`, `long` and Calcite, and `testBigintGpu` on the device.
+
 **More functions of numbers.** `TRUNC(x, d)` cuts towards zero, but goes by the number as it is written, not as stored: 0.29 is stored as a little
 less, and cut to 0.28 it would lose a cent, and another each time. `MOD` takes any numbers, and has the sign of the first. `GREATEST` and `LEAST`
 are NULL if an argument is, as SQL:2023 has them (PostgreSQL and DuckDB leave NULLs out), and take dates, timestamps and, in a filter, strings too. `XOLVE_LOG(base, x)` gives a whole
 power's logarithm exactly; it has its own name since engines disagree on which argument is the base. `LOG10`, `ATAN2`, `RADIANS`, `DEGREES` and `PI` are the
-standard's. `ABS`, `SIGN`, `FLOOR`, `MOD` and the like take whole numbers, computed in double, which holds them exactly. `TRUNC`, `MOD`, `LOG10`, `XOLVE_LOG` and `ATAN2`
+standard's. `ABS`, `SIGN`, `FLOOR`, `MOD` and the like take whole numbers too, and are exact. `TRUNC`, `MOD`, `LOG10`, `XOLVE_LOG` and `ATAN2`
 run on the CPU, as ROUND does (`HostMath`).
 
 **Tested:**
@@ -3213,7 +3224,7 @@ stdio client, and checks:
 * the table listing, including a DATE column;
 * that a string-filtered GROUP BY gives the rows Xolve gives directly, with dates as ISO strings;
 * the limits and the note that rows were held back;
-* that refusals, unknown columns and integer arithmetic are tool errors with the reason, and that
+* that refusals, unknown columns and DECIMAL arithmetic are tool errors with the reason, and that
   the server keeps serving after them.
 
 **What an agent sees** (`./gradlew :xolve-mcp:mcpDemo`, over the 4M-row sales files):
@@ -4324,7 +4335,7 @@ runs of one small model on questions that use the example model's synonyms: they
 
 **Not done.**
 * The rest of the expression language that Ossie requires: more string functions (`RIGHT`, `REPLACE`, `SPLIT_PART`, `POSITION`),
-  adding and multiplying whole numbers row by row, `TIME` values, window functions.
+  `TIME` values, window functions.
 * Layer 2, ontologies, and metrics over a source that has measures of its own.
 * Tests of NULL on a string field of a joined dataset, which Xolve's kernels refuse.
 * Sources are matched by name to tables given in code. Ossie has no way to name a Parquet file yet (its issue 104).
@@ -4389,8 +4400,7 @@ builds on.
    * more functions of strings (`REPLACE`, `POSITION`, `RIGHT`), and string-to-string comparisons;
    * TIMESTAMP is built in Xolve's own queries (§5zm). Next for it: TIMESTAMP WITH TIME ZONE, which is what Spark writes by
      default, and TIMESTAMP and the parts of dates under the Spark rule;
-   * BIGINT arithmetic in Xolve's own queries (the Spark rule has its comparisons, and TIMESTAMP the int64
-     kernels), and aggregates of DOUBLE fused into the kernel (§5d; filters and projections in double run on GPUs with fp64).
+   * whole-number arithmetic and BIGINT columns are built in Xolve's own queries (§5zm). Next: the Spark rule's, and aggregates of DOUBLE fused into the kernel (§5d; filters and projections in double run on GPUs with fp64).
 6. **Drift-aware placement** is built (§4): drift-sensitive functions stay off the GPU unless drift
    is allowed, except in a model's expressions. Still to do: a way to mark a model that arrives as
    SQL (a hint or a registered function, so the Beam demo needn't allow all drift), and `EXPLAIN`

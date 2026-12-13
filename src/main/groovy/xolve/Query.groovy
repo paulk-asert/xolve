@@ -423,6 +423,23 @@ class Query {
      * FilterProject + HashAggregate. Returns
      * [operator, index of the next step], or null to plan it unfused.
      */
+    /** refuses a step whose whole-number arithmetic might overflow: by its columns' types, or if that isn't enough by their statistics */
+    private static void fits(Map<String, Object> step, Map<String, org.apache.arrow.vector.types.pojo.Field> fields, Set<String> scanned, Operator scan) {
+        stepExprs(step).each { Expr e ->
+            def most = xolve.expr.WholeNumbers.byType(fields)
+            try {
+                xolve.expr.WholeNumbers.check(e, fields, most)
+            } catch (xolve.expr.WholeNumbers.TooLarge t) {
+                if (!(scan instanceof xolve.ops.WholeNumberScan)) throw t
+                e.columns.findAll { String c -> c in scanned && fields[c]?.type instanceof org.apache.arrow.vector.types.pojo.ArrowType.Int }.each { String c ->
+                    Double largest = ((xolve.ops.WholeNumberScan) scan).largest(c)
+                    if (largest != null) most[c] = Math.min(most[c], largest)
+                }
+                xolve.expr.WholeNumbers.check(e, fields, most)
+            }
+        }
+    }
+
     private List tryFuse(List<Map<String, Object>> steps, Scan scan, Backend backend, BufferAllocator allocator) {
         int i = 0
         Expr filter = null
@@ -453,7 +470,7 @@ class Query {
     private static Double magnitude(Expr e, Scan scan) {
         if (e instanceof JoinValue) return ((JoinValue) e).table.column(((JoinValue) e).column).type == 'int' ? Double.POSITIVE_INFINITY : null
         // a part of a date or time is at most so much (a month 12, a minute 59); a year, a day count or a difference isn't small
-        if (e instanceof xolve.expr.DateFn || e instanceof xolve.expr.LongArith || xolve.expr.TimeFn.isWhole(e)) return xolve.expr.TimeFn.most(e) ?: Double.POSITIVE_INFINITY
+        if (e instanceof xolve.expr.DateFn || e instanceof xolve.expr.LongArith || xolve.expr.TimeFn.isWhole(e) || (e instanceof xolve.expr.Call && ((xolve.expr.Call) e).type == 'long')) return xolve.expr.TimeFn.most(e) ?: Double.POSITIVE_INFINITY
         if (e instanceof xolve.expr.Lit) {
             def v = ((xolve.expr.Lit) e).value
             return v instanceof Integer || (v instanceof Number && ((xolve.expr.Lit) e).type == 'int') ? Math.abs(((Number) v).doubleValue()) : null
@@ -909,7 +926,7 @@ class Query {
         // (the parts of it that probe a join's build side are left out)
         if (scan instanceof xolve.ops.FilterableScan && steps && steps[0].kind == 'filter') {
             def scanPart = Rewrites.and(Rewrites.conjuncts((Expr) steps[0].expr).findAll { !Rewrites.hasJoin(it) })
-            if (scanPart != null) ((xolve.ops.FilterableScan) scan).pushFilter(xolve.expr.Ranges.pruning(scanPart))
+            if (scanPart != null) ((xolve.ops.FilterableScan) scan).pushFilter(xolve.expr.Ranges.pruning(xolve.expr.WholeNumbers.resolve(scanPart, scan.outputFields)))
         }
         // string columns a string predicate tests: the scan gives their codes, so each distinct string is tested once
         if (scan instanceof xolve.ops.ParquetScan) {
@@ -919,13 +936,32 @@ class Query {
                 if (s.kind == 'string') coded.addAll(((List<String>) s.inputs).findAll { String c -> scan.outputFields[c]?.type instanceof org.apache.arrow.vector.types.pojo.ArrowType.Utf8 })
             }
         }
+        if (scan instanceof xolve.ops.WholeNumberScan) {
+            Set<String> bigints = []
+            steps.each { Map<String, Object> s ->
+                if (s.kind == 'filter') bigints.addAll(((Expr) s.expr).columns)
+                // a column that only passes through isn't computed with
+                if (s.kind in ['project', 'extend']) ((Map<String, Expr>) s.exprs).each { String name, Expr e -> if (!(e instanceof Col && ((Col) e).name == name)) bigints.addAll(e.columns) }
+            }
+            bigints.retainAll { String c -> scan.outputFields[c] != null && xolve.expr.WholeNumbers.isBigint(scan.outputFields[c]) }
+            if (bigints) ((xolve.ops.WholeNumberScan) scan).computeWith(bigints)
+        }
+        Set<String> scanned = new HashSet<>(scan.outputFields.keySet())           // still the scan's own columns, whose statistics say how large they are
         Operator op = scan
         int i = 0
+        // the fused aggregate takes a filter and a projection of the scan's columns
+        for (int k = 0; k < Math.min(2, steps.size()) && steps[k].kind in ['filter', 'project', 'extend'] && (k == 0 || steps[0].kind == 'filter'); k++) fits(steps[k], scan.outputFields, scanned, scan)
         def fused = fuse && scan instanceof Scan ? tryFuse(steps, (Scan) scan, backend, newAllocator('aggregate')) : null
         if (fused != null) { op = attach(fused[0] as Operator); i = fused[1] as int }
         for (; i < steps.size(); i++) {
             def step = steps[i]
             newAllocator((String) step.kind)
+            fits(step, op.outputFields, scanned, scan)
+            if (step.kind == 'filter' && i + 1 < steps.size()) fits(steps[i + 1], op.outputFields, scanned, scan)       // they may fuse
+            if (step.kind == 'project') scanned.retainAll(((Map<String, Expr>) step.exprs).findAll { String k, Expr e -> e instanceof Col && ((Col) e).name == k }.keySet())
+            else if (step.kind == 'extend') scanned.removeAll(((Map<String, Expr>) step.exprs).keySet())
+            else if (step.kind == 'aggregate') scanned.retainAll((List<String>) step.keys)
+            else if (step.kind != 'filter') { scanned.remove(step.output); if (step.columns instanceof Collection) scanned.removeAll((Collection) step.columns) }
             switch (step.kind) {
                 case 'filter':
                     def next = i + 1 < steps.size() ? steps[i + 1] : null

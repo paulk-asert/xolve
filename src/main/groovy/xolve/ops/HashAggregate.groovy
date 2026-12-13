@@ -136,6 +136,10 @@ class HashAggregate implements Operator {
                 outFields[a.alias] = DeviceColumn.timestamp(a.alias)
                 return
             }
+            if (a.fn in [Fn.MIN, Fn.MAX] && child.outputFields[a.column] != null && xolve.expr.WholeNumbers.isBigint(child.outputFields[a.column])) {
+                outFields[a.alias] = new Field(a.alias, new FieldType(true, new ArrowType.Int(64, true), null), null)
+                return
+            }
             def type = a.fn in [Fn.COUNT, Fn.COUNT_STAR, Fn.APPROX_COUNT_DISTINCT] ? new ArrowType.Int(64, true)
                     : a.fn in [Fn.HLL_SKETCH, Fn.CPC_SKETCH, Fn.KLL_SKETCH] ? (ArrowType) ArrowType.Binary.INSTANCE
                     : new ArrowType.FloatingPoint(FloatingPointPrecision.DOUBLE)
@@ -163,7 +167,7 @@ class HashAggregate implements Operator {
     /** and its group's first value, which the others are measured from */
     private double[][] firsts
     private long[][] counts
-    /** a TIMESTAMP's smallest or largest per slot: 64 bits, which a double can't hold (null for the other aggregates) */
+    /** a TIMESTAMP's or BIGINT's smallest or largest per slot: 64 bits, which a double can't hold (null for the other aggregates) */
     private long[][] longs
     /**
      * per sketch aggregate, its sketch per group slot (null for the others): typed arrays, since a
@@ -185,7 +189,7 @@ class HashAggregate implements Operator {
         klls = new KllDoublesSketch[aggs.size()][]
         cpcs = new CpcSketch[aggs.size()][]
         for (int a = 0; a < aggs.size(); a++) {
-            if (aggs[a].fn in [Fn.MIN, Fn.MAX] && DeviceColumn.isTimestamp(outFields[aggs[a].alias].type)) longs[a] = new long[1024]
+            if (aggs[a].fn in [Fn.MIN, Fn.MAX] && !(outFields[aggs[a].alias].type instanceof ArrowType.FloatingPoint)) longs[a] = new long[1024]
             if (aggs[a].fn in SPREADS) { squares[a] = new double[1024]; firsts[a] = new double[1024] }
             if (aggs[a].fn in [Fn.APPROX_QUANTILE, Fn.KLL_SKETCH]) klls[a] = new KllDoublesSketch[1024]
             else if (aggs[a].fn == Fn.CPC_SKETCH) cpcs[a] = new CpcSketch[1024]
@@ -549,7 +553,7 @@ class HashAggregate implements Operator {
         int capacity = Math.max(8, (n + 7) & ~7)
         def out = new DeviceBatch(capacity)
         fields.values().each { Field f ->
-            if (DeviceColumn.supports(f.type)) {
+            if (DeviceColumn.supports(f.type) || DeviceColumn.isInt64(f)) {
                 out.addDevice(new DeviceColumn(allocator, f, capacity))
             } else {
                 def v = f.createVector(allocator)
@@ -600,7 +604,7 @@ class HashAggregate implements Operator {
                     if (sample && count == 1) v.setNull(row)          // one value says nothing about the spread of the rest
                     else ((Float8Vector) v).setSafe(row, fn in [Fn.STDDEV_SAMP, Fn.STDDEV_POP] ? Math.sqrt(variance) : variance)
                 }
-                else if (longs[a] != null) ((TimeStampMicroVector) v).setSafe(row, longs[a][row])
+                else if (longs[a] != null) { if (v instanceof BigIntVector) v.setSafe(row, longs[a][row]) else ((TimeStampMicroVector) v).setSafe(row, longs[a][row]) }
                 else ((Float8Vector) v).setSafe(row, fn == Fn.AVG ? values[a][row] / count : values[a][row])
             }
         }

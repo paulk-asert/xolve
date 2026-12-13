@@ -117,6 +117,14 @@ class XolveSqlTest {
         // ROUND of what binary holds exactly, where Calcite's, which goes by the decimal text, agrees
         'SELECT id, ROUND(amount / 8, 1) AS a, ROUND(amount / 8, 0) AS b, ROUND(0 - amount / 8, 1) AS c, ROUND(amount * 10, -2) AS d, ROUND(CAST(amount AS DOUBLE) / 16, 3) AS e, ROUND(id, 2) AS i FROM orders',
         'SELECT sold_on, ROUND(SUM(amount) / 8, 2) AS s, ROUND(AVG(CAST(amount AS DOUBLE)), 1) AS a, ROUND(COUNT(*), 1) AS n FROM orders GROUP BY sold_on HAVING ROUND(SUM(amount) / 8, 0) > 20',
+        // whole-number arithmetic, in kernels, over a GROUP BY, as a key, in a CASE, and with a BIGINT column
+        'SELECT id, id * 2 AS a, 7 - id AS b, -id AS c, id / 7 AS d, (id - 1000) / 7 AS e, MOD(id - 1000, 7) AS f, ABS(id - 1000) * 3 AS g, id * id + region AS h FROM sales WHERE id < 3000',
+        'SELECT region * 10 + MOD(id, 3) AS k, COUNT(*) AS n, SUM(id - region) AS s, MAX(id * 2) AS hi FROM sales WHERE id - 100 > region * 5 GROUP BY region * 10 + MOD(id, 3)',
+        'SELECT region, COUNT(*) * 2 - 1 AS a, SUM(id) / COUNT(*) AS b, MOD(SUM(id), 1000) AS c, CASE WHEN COUNT(*) > 10 THEN COUNT(*) ELSE 0 END AS d FROM sales GROUP BY region HAVING SUM(id) - COUNT(*) > 5',
+        'SELECT id, flag, id + 1 AS a, id * flag AS b, -id / 2 AS c, CASE WHEN flag = 1 THEN id ELSE -1 END AS d FROM ids64 WHERE id > 100 AND id * 2 < 50000 AND id <> 700',
+        'SELECT flag, SUM(id * 2) AS s, MIN(id - 5) AS lo, COUNT(*) AS n FROM ids64 WHERE id BETWEEN 1000 AND 40000 GROUP BY flag',
+        'SELECT s.id, s.id - i.flag AS d FROM sales s JOIN ids64 i ON s.id = i.id WHERE i.id > 500 AND s.id + 1 < 4000',
+        'SELECT EXTRACT(YEAR FROM sold_on) * 100 + EXTRACT(MONTH FROM sold_on) AS ym, COUNT(*) AS n FROM orders GROUP BY EXTRACT(YEAR FROM sold_on) * 100 + EXTRACT(MONTH FROM sold_on)',
         // functions of numbers, whole ones too
         'SELECT id, MOD(id, 7) AS a, MOD(SIGN(id), 2) AS b, ABS(MOD(id, 5)) AS c, SIGN(MOD(id, 3)) AS d, FLOOR(id) AS e, CEIL(id) AS f, TRUNCATE(id, -2) AS g, ROUND(id, -1) AS h FROM orders',
         'SELECT MOD(id, 4) AS k, COUNT(*) AS n, SUM(MOD(id, 10)) AS s FROM orders WHERE MOD(id, 3) = 1 GROUP BY MOD(id, 4)',
@@ -438,6 +446,35 @@ class XolveSqlTest {
         try { sql.execute('SELECT STDDEV(DISTINCT v) FROM far', new CpuBackend()); assert false } catch (RexToXolve.Refused e) { assert e.message.contains('DISTINCT') }
     }
 
+    /** in 64 bits, exactly, and refused where 64 bits might not hold it: by the types, or by what the file says is in the columns */
+    @Test
+    void wholeNumbersAreExactOrRefused() {
+        long big = 9_007_199_254_740_993L                  // 2^53 + 1: no double holds it
+        def rows = [[id: 1, v: 2_000_000_000, b: big, z: 0, s: 3L], [id: 2, v: -2_147_483_648, b: -big, z: 3, s: -4L], [id: 3, v: null, b: null, z: -2, s: 5L], [id: 4, v: 7, b: 5L, z: 2, s: null]]
+        write(dir.resolve('whole.parquet'), 'message f { required int32 id; optional int32 v; optional int64 b; required int32 z; optional int64 s; }', rows)
+        def sql = new XolveSql().table('whole', dir.resolve('whole.parquet'))
+        def one = { String q -> sql.execute(q.toString(), new CpuBackend()).rows*.get(0) }
+        assert one('SELECT b + 1 FROM whole') == [big + 1, 1 - big, null, 6L] && one('SELECT b FROM whole WHERE b = 9007199254740993') == [big]
+        assert one('SELECT id FROM whole WHERE b > 9007199254740992') == [1] && one('SELECT id FROM whole WHERE b - 9007199254740993 = 0') == [1]
+        assert one('SELECT MOD(b, 10) FROM whole') == [3L, -3L, null, 5L] && one('SELECT b / 2 FROM whole') == [big.intdiv(2), -big.intdiv(2), null, 2L]
+        assert one('SELECT ROUND(b, -3) FROM whole') == [9_007_199_254_741_000L, -9_007_199_254_741_000L, null, 0L] && one('SELECT TRUNC(b, -3) FROM whole')[0] == 9_007_199_254_740_000L
+        assert one('SELECT ABS(b) FROM whole') == [big, big, null, 5L] && one('SELECT SIGN(b) FROM whole') == [1L, -1L, null, 1L]
+        assert one('SELECT v FROM whole') == rows*.v && one('SELECT -(v + 1) FROM whole') == [-2_000_000_001, 2_147_483_647, null, -8]
+        // a 0 among the rows gives NULL, so WHERE z <> 0 is safe; a constant one is refused
+        assert one('SELECT 10 / z FROM whole') == [null, 3, -5, 5] && one('SELECT MOD(10, z) FROM whole') == [null, 1, 0, 0] && one('SELECT id FROM whole WHERE z <> 0 AND 10 / z > 3') == [4]
+        // the INTEGER it is typed as can't hold it: an error, as in other engines
+        def refused = { String q -> try { one(q); assert false, q } catch (RexToXolve.Refused e) { e.message } }
+        assert refused('SELECT v * 2 FROM whole').contains('CAST a column to BIGINT') && one('SELECT CAST(v AS BIGINT) * 2 FROM whole') == [4_000_000_000L, -4_294_967_296L, null, 14L]
+        // what might pass 64 bits isn't run: b * b would, b * 1000 doesn't by the file's statistics, s * s * s neither
+        assert refused('SELECT b * b FROM whole').contains('could overflow 64 bits') && refused('SELECT COUNT(*) FROM whole WHERE b * 2000 > 0').contains('could overflow')
+        assert one('SELECT b * 1000 FROM whole')[0] == big * 1000 && one('SELECT s * s * s FROM whole') == [27L, -64L, 125L, null] && one('SELECT id * id * id * z FROM whole') == [0, 24, -54, 128]
+        assert one('SELECT MAX(b) FROM whole') == [big] && one('SELECT MIN(b) * 3 FROM whole') == [-big * 3]
+        assert refused('SELECT SUM(ABS(b)) * 3 FROM whole').contains('past what a sum in double') && refused('SELECT SUM(ABS(b)) FROM whole').contains('past what Xolve computes exactly')
+        assert refused('SELECT id / 0 FROM whole').contains('division by 0')
+        // an answer is refused, not a plan: whether it fits is in the files
+        assert sql.explain('SELECT b * b FROM whole').contains('(b * b)')
+    }
+
     @Test
     void mathsCalcitesStandardHasNot() {
         write(dir.resolve('maths.parquet'), 'message f { required int32 id; optional float x; required double d; optional int32 sold (DATE); required int64 ts (TIMESTAMP(MICROS,false)); }',
@@ -456,7 +493,7 @@ class XolveSqlTest {
         assert one('XOLVE_LOG(10, d)').take(1) == [3d] && one('XOLVE_LOG(2, d)')[1] == 3d
         assert sql.execute('SELECT SUM(d) / GREATEST(COUNT(*), 1) AS v FROM maths WHERE id > 100', new CpuBackend()).rows == [[null]]
         assert sql.execute('SELECT GREATEST(COUNT(*), 5) AS v, TRUNC(SUM(d), 1) AS t FROM maths', new CpuBackend()).rows == [[5L, 1008.2d]]
-        try { one('MOD(5, id)'); assert false } catch (RexToXolve.Refused e) { assert e.message.contains('MOD by 0') }
+        assert one('MOD(5, id)') == [0, 5, null]
     }
 
     @Test
@@ -513,11 +550,12 @@ class XolveSqlTest {
          'SELECT TRUNC(price, region) FROM sales': 'constant whole number',
          "SELECT CONCAT(category, 'x') FROM sales GROUP BY category HAVING CONCAT(category, 'x') = 'a'": 'group by it instead',
          'SELECT CAST(category AS CHAR(3)) FROM sales': 'padded with spaces',
+         'SELECT id / 0 FROM sales': 'division by 0',
          'SELECT SUBSTRING(category FROM region) FROM sales': 'constant whole numbers',
          'SELECT SUBSTRING(category FROM 1 FOR -1) FROM sales': 'a length of -1',
          "SELECT TRIM(BOTH 'ab' FROM category) FROM sales": "one character, not 'ab'",
          'SELECT TRIM(BOTH review FROM category) FROM sales': 'has to be a constant',
-         'SELECT id * 2 FROM sales': 'integer arithmetic',
+         'SELECT id * 1.5 FROM sales': 'DECIMAL arithmetic',
          'SELECT a.id FROM sales a FULL JOIN regions b ON a.region = b.region': 'FULL join',
          'SELECT a.id FROM sales a JOIN regions b ON a.price = b.weight': 'integer and string keys',
          'SELECT a.id FROM sales a JOIN regions b ON a.price > b.weight': 'without an equality',

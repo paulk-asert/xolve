@@ -49,7 +49,7 @@ import java.util.concurrent.Future
  * would plug in as other {@code InputFile}s (or Apache OpenDAL).
  */
 @CompileStatic
-class ParquetScan implements Scan, FilterableScan {
+class ParquetScan implements Scan, FilterableScan, WholeNumberScan {
     final List<Path> files
     /** the row groups to read, per file (by index); a file it doesn't name is read whole. Null: all */
     final Map<Path, List<Integer>> rowGroups
@@ -226,6 +226,35 @@ class ParquetScan implements Scan, FilterableScan {
         lo > hi ? null : [lo, hi] as int[]   // nothing to read: no range
     }
 
+    void computeWith(Set<String> bigints) {
+        bigints.each { String c -> if (xolve.expr.WholeNumbers.isBigint(fields[c])) fields[c] = DeviceColumn.int64(c, fields[c].nullable) }
+    }
+
+    Double largest(String column) {
+        double most = 0d
+        for (Path f : files) {
+            def footer = footer(f)
+            List<Integer> selected = selectedGroups(f)
+            def source = sources(f, footer)?.get(column)
+            if (source != null && source.constant) {
+                if (source.value != null && !(source.value instanceof Number)) return null
+                most = Math.max(most, Math.abs(((Number) (source.value ?: 0)).doubleValue()))
+                continue
+            }
+            for (int bi = 0; bi < footer.blocks.size(); bi++) {
+                if (selected != null && !selected.contains(bi)) continue
+                def stats = footer.blocks[bi].columns.find { it.path.toDotString() == (source == null ? column : source.fileColumn) }?.statistics
+                if (stats == null || stats.empty) return null
+                if (!stats.hasNonNullValue()) {
+                    if (stats.numNullsSet && stats.numNulls == footer.blocks[bi].rowCount) continue      // nothing but NULLs
+                    return null
+                }
+                most = Math.max(most, Math.max(Math.abs(((Number) stats.genericGetMin()).doubleValue()), Math.abs(((Number) stats.genericGetMax()).doubleValue())))
+            }
+        }
+        most
+    }
+
     /** where a file has each of the scan's columns, when the table finds them by field id; null: by name */
     private Map<String, FieldIdFormat.Source> sources(Path f, org.apache.parquet.hadoop.metadata.ParquetMetadata footer) {
         table == null ? null : table.sources(f, footer.fileMetaData.schema, columns)
@@ -309,7 +338,7 @@ class ParquetScan implements Scan, FilterableScan {
                 return DeviceColumn.int32(name, nullable)
             case PrimitiveType.PrimitiveTypeName.INT64:
                 if (xolve.io.TimeUnits.of(t) != null) return DeviceColumn.timestamp(name, nullable)
-                // BIGINT: read on the host (kernels don't compute in int64 yet)
+                // BIGINT: read on the host, unless kernels compute with it (computeWith)
                 return new Field(name, new FieldType(nullable, new ArrowType.Int(64, true), null), null)
             case PrimitiveType.PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY:
                 // a float32 vector (an embedding): dim little-endian floats, no logical type (Xolve's convention)
@@ -338,7 +367,7 @@ class ParquetScan implements Scan, FilterableScan {
                 capacity = capacity()
                 batch = new DeviceBatch(capacity)
                 fields.each { name, f ->
-                    if (DeviceColumn.supports(f.type) || DeviceColumn.isVector(f)) batch.addDevice(new DeviceColumn(allocator, f, capacity))
+                    if (DeviceColumn.supports(f.type) || DeviceColumn.isVector(f) || DeviceColumn.isInt64(f)) batch.addDevice(new DeviceColumn(allocator, f, capacity))
                     else if (f.type instanceof ArrowType.Utf8) {
                         def v = (VarCharVector) f.createVector(allocator)
                         v.allocateNew(capacity * 16L, capacity)
@@ -429,7 +458,7 @@ class ParquetScan implements Scan, FilterableScan {
         for (String c : layout.stored) {
             def d = layout.descriptors[c]
             def meta = g.block.columns.find { Arrays.equals(it.path.toArray(), d.path) }
-            if (fastDecoder && layout.sources[c].widenedTo == null && meta != null && ColumnChunkDecoder.canDecode(d, meta)) {
+            if (fastDecoder && layout.sources[c].widenedTo == null && meta != null && ColumnChunkDecoder.canDecode(d, meta, DeviceColumn.isInt64(fields[c]))) {
                 decoders[c] = new ColumnChunkDecoder(d, g.pages.getPageReader(d))
                 decodedBy[c] = 'pages'
             } else {
@@ -642,7 +671,7 @@ class ParquetScan implements Scan, FilterableScan {
         } else if (dc != null && dc.kernelType == 'long') {
             def unit = xolve.io.TimeUnits.of(layout.descriptors[c].primitiveType)
             for (int i = offset; i < offset + count; i++) {
-                if (r.currentDefinitionLevel == maxDef) dc.setLong(i, unit.micros(r.long)) else dc.setNull(i)
+                if (r.currentDefinitionLevel == maxDef) dc.setLong(i, widened ? (long) r.integer : unit == null ? r.long : unit.micros(r.long)) else dc.setNull(i)
                 r.consume()
             }
         } else if (dc != null) {

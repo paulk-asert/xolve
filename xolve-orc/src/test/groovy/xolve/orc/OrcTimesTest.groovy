@@ -163,6 +163,7 @@ class OrcTimesTest {
          'SELECT EXTRACT(YEAR FROM d) AS y, COUNT(*) AS n, MIN(ts) AS lo, MAX(ts) AS hi, COUNT(big) AS b FROM events GROUP BY EXTRACT(YEAR FROM d)',
          'SELECT COUNT(*) AS n, SUM(big) AS s, MIN(big) AS lo, MAX(big) AS hi, MIN(d) AS a, MAX(d) AS z FROM events',
          'SELECT id, ts, big FROM events ORDER BY ts DESC LIMIT 5',
+         'SELECT id, big + id AS s, MOD(big, 10) AS m FROM events WHERE big > 5000000300 AND big - id < 5000000900',
          'SELECT COUNT(*) AS n FROM events WHERE ts IS NULL OR d IS NULL'].each { String q ->
             def mine = new XolveSql().table('events', table).execute(q, new CpuBackend()).rows
             assert mine.size() > 0, q

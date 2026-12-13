@@ -57,6 +57,26 @@ class HostMath {
 
     static float mod(float x, float y) { (float) mod((double) x, (double) y) }
 
+    /** of whole numbers, exactly: 0 where y is, which the caller makes NULL (WholeNumbers.mod) */
+    static long mod(long x, long y) { y == 0L ? 0L : x % y }
+
+    /** towards zero, as SQL divides integers: 0 where y is, which the caller makes NULL (WholeNumbers.quotient) */
+    static long quotient(long x, long y) { y == 0L ? 0L : (long) x.intdiv(y) }
+
+    /** to tens, hundreds (d below 0), towards zero */
+    static long trunc(long x, long d) {
+        long g = unit(d)
+        g == 0L ? 0L : x - x % g
+    }
+
+    /** 10 to the power -d, or 0 if that is past 64 bits */
+    static long unit(long d) {
+        if (d < -18L) return 0L
+        long g = 1L
+        for (long i = d; i < 0L; i++) g *= 10L
+        g
+    }
+
     static double log10(double x) { Math.log10(x) }
 
     static float log10(float x) { (float) Math.log10(x) }

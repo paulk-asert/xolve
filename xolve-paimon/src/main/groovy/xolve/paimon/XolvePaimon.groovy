@@ -319,7 +319,7 @@ class XolvePaimon {
                 if (lit.type != 'int' && (lit.type == 'double' || d != Math.rint(d) || Math.abs(d) >= (1 << 24))) return null
                 value = (int) d; break
             case DataTypeRoot.BIGINT:
-                if (lit.type != 'int' && lit.type != 'bigint') return null
+                if (lit.type != 'int' && lit.type != 'long') return null
                 value = lit.value.longValue(); break
             case DataTypeRoot.FLOAT:
                 if (lit.type != null && lit.type != 'float' && lit.type != 'int') return null

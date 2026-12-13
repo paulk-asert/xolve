@@ -40,7 +40,7 @@ class KernelGenerator {
     }
 
     /** an expression over these columns, as it is compiled */
-    private static Expr ready(Expr e, Map<String, Field> schema) { e == null ? null : Simplifier.simplify(TimeFn.resolve(e, schema)) }
+    private static Expr ready(Expr e, Map<String, Field> schema) { e == null ? null : Simplifier.simplify(WholeNumbers.resolve(TimeFn.resolve(e, schema), schema)) }
 
     /** one aggregate of a fused group-by; value is null for COUNT_STAR */
     @CompileStatic

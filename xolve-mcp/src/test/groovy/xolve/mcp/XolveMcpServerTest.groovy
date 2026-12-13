@@ -120,8 +120,8 @@ class XolveMcpServerTest {
     void refusalsAndErrorsAreToolErrorsWithTheReason() {
         def refused = call('query', [sql: "SELECT COUNT(*) FROM sales WHERE INITCAP(category) = 'Books'"])
         assert refused.isError() && text(refused).startsWith("Xolve can't run this:") && text(refused).contains('INITCAP')
-        def explained = call('explain', [sql: 'SELECT id * 2 FROM sales'])
-        assert explained.isError() && text(explained).contains('integer arithmetic')
+        def explained = call('explain', [sql: 'SELECT id * 1.5 FROM sales'])
+        assert explained.isError() && text(explained).contains('DECIMAL arithmetic')
         def unknown = call('query', [sql: 'SELECT nope FROM sales'])
         assert unknown.isError() && text(unknown).contains('nope')
         // and the server is still there

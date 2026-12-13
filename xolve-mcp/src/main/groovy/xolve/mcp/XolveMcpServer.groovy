@@ -72,7 +72,7 @@ class XolveMcpServer {
         to quote them, string literals in single quotes, DATE '2026-01-31' for dates, CURRENT_DATE for today,
         TIMESTAMP '2026-01-31 10:30:00' for times (they have no time zone), and ts - INTERVAL '7' DAY.
         If Xolve can't run a query exactly, the tool returns an error that starts "Xolve can't run this:"
-        and says why (for example a substring, or integer arithmetic): rephrase the query
+        and says why (for example DECIMAL arithmetic, or a comparison of two strings): rephrase the query
         within what it accepts, or say so; never present a refused query's numbers.
         Use explain to see the plan Xolve would run. Results are limited (see the limit argument):
         aggregate in SQL rather than fetching rows.

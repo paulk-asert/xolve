@@ -44,5 +44,13 @@ class Rounding {
         x < 0d ? 0d - r : r                                        // never -0.0
     }
 
+    /** a whole number to tens, hundreds (d below 0), a half going away from zero */
+    static long round(long x, long d) {
+        long g = HostMath.unit(d)
+        if (g == 0L) return 0L
+        long left = x % g
+        x - left + (Math.abs(left) >= g - Math.abs(left) ? (x < 0L ? -g : g) : 0L)
+    }
+
     private static double exactly(double x, int places) { new BigDecimal(x).setScale(places, RoundingMode.HALF_UP).doubleValue() + 0d }
 }
