@@ -35,7 +35,7 @@ class FieldIdFormat implements ScanFormat {
     private static final long serialVersionUID = 1L
 
     /** the types a column can have here; a null type is one Xolve's scan can't decode */
-    static final Set<String> TYPES = ['int', 'bigint', 'float', 'double', 'date', 'timestamp', 'string', 'vector'] as Set
+    static final Set<String> TYPES = ['int', 'bigint', 'float', 'double', 'date', 'timestamp', 'decimal', 'string', 'vector'] as Set
 
     /** one column of the table */
     @CompileStatic
@@ -50,11 +50,14 @@ class FieldIdFormat implements ScanFormat {
         /** what rows of files written before the column existed hold (null: NULL) */
         final Object initial
         final int dimension
+        /** a DECIMAL's */
+        final int precision, scale
 
-        Column(int id, String name, String type, String declared, boolean nullable, Object initial = null, int dimension = 0) {
+        Column(int id, String name, String type, String declared, boolean nullable, Object initial = null, int dimension = 0, int precision = 0, int scale = 0) {
             if (type != null && !TYPES.contains(type)) throw new IllegalArgumentException("type $type")
             this.id = id; this.name = name; this.type = type; this.declared = declared
             this.nullable = nullable; this.initial = initial; this.dimension = dimension
+            this.precision = precision; this.scale = scale
         }
 
         Field arrowField() {
@@ -64,6 +67,7 @@ class FieldIdFormat implements ScanFormat {
                 case 'double': return DeviceColumn.float8(name, nullable)
                 case 'date': return DeviceColumn.date32(name, nullable)
                 case 'timestamp': return DeviceColumn.timestamp(name, nullable)
+                case 'decimal': return DecimalUnits.field(name, precision, scale, nullable)
                 case 'vector': return DeviceColumn.vector(name, dimension, nullable)
                 case 'bigint': return new Field(name, new FieldType(nullable, new ArrowType.Int(64, true), null), null)
                 case 'string': return new Field(name, new FieldType(nullable, ArrowType.Utf8.INSTANCE, null), null)
@@ -185,6 +189,7 @@ class FieldIdFormat implements ScanFormat {
             case 'float': return ((Number) v).floatValue()
             case 'double': return ((Number) v).doubleValue()
             case 'string': return v.toString()
+            case 'decimal': return ((BigDecimal) v).setScale(c.scale).unscaledValue().longValueExact()
             default: throw new UnsupportedOperationException("a default for column '${c.name}' of type ${c.declared}")
         }
     }
@@ -192,7 +197,9 @@ class FieldIdFormat implements ScanFormat {
     /** null when the file's column has the table's type, the wider type when it can be widened to it; else refused */
     private static String widening(Path file, Column c, Type t) {
         String has = typeOf(t)
-        if (has == c.type && (has != 'vector' || t.asPrimitiveType().typeLength == c.dimension * 4)) return null
+        // a DECIMAL since given more digits is the same number of units; one of other places isn't
+        if (has == 'decimal' && c.type == 'decimal' && DecimalUnits.of(t).scale == c.scale && DecimalUnits.of(t).precision <= c.precision) return null
+        if (has != 'decimal' && has == c.type && (has != 'vector' || t.asPrimitiveType().typeLength == c.dimension * 4)) return null
         if ((has == 'int' && c.type == 'bigint') || (has == 'float' && c.type == 'double')) return c.type
         throw new UnsupportedOperationException("column '${c.name}' (field id ${c.id}) is ${c.declared} in the table but '$t' in ${file.fileName}")
     }
@@ -202,6 +209,7 @@ class FieldIdFormat implements ScanFormat {
         if (!t.primitive || t.repetition == Type.Repetition.REPEATED) return null
         PrimitiveType p = t.asPrimitiveType()
         def logical = p.logicalTypeAnnotation
+        if (DecimalUnits.isDecimal(t)) return DecimalUnits.of(t) == null ? null : 'decimal'
         boolean number = logical == null ||
                 (logical instanceof LogicalTypeAnnotation.IntLogicalTypeAnnotation && ((LogicalTypeAnnotation.IntLogicalTypeAnnotation) logical).signed)
         switch (p.primitiveTypeName) {

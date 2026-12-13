@@ -40,6 +40,22 @@ class XolveWayangTest {
     }
 
     @Test
+    void aDecimalIsRefusedOnlyIfItIsRead(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+        def file = dir.resolve('d.parquet')
+        def type = org.apache.parquet.schema.MessageTypeParser.parseMessageType('message m { required int32 id; required int32 price (DECIMAL(7,2)); required float q; }')
+        def factory = new org.apache.parquet.example.data.simple.SimpleGroupFactory(type)
+        org.apache.parquet.hadoop.example.ExampleParquetWriter.builder(new org.apache.parquet.io.LocalOutputFile(file)).withConf(new org.apache.parquet.conf.PlainParquetConfiguration()).withType(type).build().withCloseable { w ->
+            (0..<20).each { int i -> w.write(factory.newGroup().append('id', i % 4).append('price', i * 100).append('q', (float) i)) }
+        }
+        def bridge = new SqlToWayang(new xolve.sql.XolveSql().table('t', file))
+        ['SELECT id, SUM(price) FROM t GROUP BY id', 'SELECT id FROM t WHERE price > 3', 'SELECT * FROM t'].each { String q ->
+            def e = org.junit.jupiter.api.Assertions.assertThrows(xolve.sql.RexToXolve.Refused, { bridge.translate(q, []) }, q)
+            assert e.message.contains('price is a DECIMAL')
+        }
+        assert SqlOnWayang.run(bridge, 'SELECT id, SUM(q) AS s FROM t WHERE q > 3 GROUP BY id', false, 1).rows.collect { it as List }.toSorted { it[0] } == [[0, 40.0d], [1, 44.0d], [2, 48.0d], [3, 52.0d]]
+    }
+
+    @Test
     void sqlBecomesAWayangPlanThatAgreesWithXolveSql() {
         def sql = new xolve.sql.XolveSql().table('sales', SqlOnWayang.file(300_000))
         def bridge = new SqlToWayang(sql)

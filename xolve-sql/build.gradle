@@ -50,9 +50,19 @@ tasks.register('sqlDemo', JavaExec) {
     args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
 }
 
+tasks.register('decimalColumnsBench', JavaExec) {
+    group = 'application'
+    description = 'The same queries over DECIMAL, DOUBLE and REAL amounts: -Pargs="rows=4000000"; -Pcpu leaves TornadoVM out'
+    mainClass = 'xolve.sql.DecimalColumnsBench'
+    classpath = sourceSets.test.runtimeClasspath + (providers.gradleProperty('cpu').present ? files() : configurations.tornadoRuntime)
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}
+
 tasks.register('testDecimalsGpu', JavaExec) {
     group = 'verification'
-    description = 'Checks whole numbers with decimal constants on TornadoVM against BigDecimal (quotients and output in DOUBLE run on the CPU without fp64)'
+    description = 'Checks DECIMAL columns, and whole numbers with decimal constants, on TornadoVM against BigDecimal (quotients and output in DOUBLE run on the CPU without fp64)'
     mainClass = 'xolve.sql.DecimalsTest'
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }

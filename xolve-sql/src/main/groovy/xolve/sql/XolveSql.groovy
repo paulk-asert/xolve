@@ -652,7 +652,7 @@ class XolveSql {
             def files = plan.table.filesFor(condition)
             // nothing can match: one file still gives the scan its schema, and the filter rejects its rows
             if (files.isEmpty()) files = plan.table.files.take(1)
-            plan.query = Query.files(plan.table.format, files as Object[]).sourceColumns(f.input.rowType.fieldNames)
+            plan.query = Query.files(plan.table.format, files as Object[]).sourceColumns(f.input.rowType.fieldNames).decimals(FileTable.scales(f.input.rowType))
             plan.describe[plan.describe.size() - 1] = "scan ${plan.table.path} (${plan.table.describePruning(condition)})".toString()
         }
         filter(condition, frame, plan)
@@ -674,7 +674,9 @@ class XolveSql {
                 def name = ((TableScan) rel).table.qualifiedName.last()
                 def table = tables[name] ?: tables.find { k, v -> k.equalsIgnoreCase(name) }?.value
                 if (table == null) throw new RexToXolve.Refused("table $name")
-                plan.query = Query.files(table.format, table.files as Object[]).sourceColumns(rel.rowType.fieldNames)
+                def scales = FileTable.scales(rel.rowType)
+                plan.query = Query.files(table.format, table.files as Object[]).sourceColumns(rel.rowType.fieldNames).decimals(scales)
+                plan.scales.putAll(scales)
                 plan.table = table
                 plan.describe << "scan ${table.path} (${table.files.size()} file(s))".toString()
                 return new Frame(fields: rel.rowType.fieldNames, host: false)
@@ -923,7 +925,7 @@ class XolveSql {
         def probe = translate(probeRel, plan)
         if (probe.host) throw new RexToXolve.Refused('a join after a GROUP BY, ORDER BY or LIMIT')
         def sub = new Plan(sql: plan.sql, buildSide: true)
-        def build = doubles(translate(buildRel, sub), buildRel.rowType, sub)
+        def build = translate(buildRel, sub)
         if (sub.host) throw new RexToXolve.Refused('ORDER BY or LIMIT on the side of a join that is built into a table')
         List<String> probeKeys = pks.collect { int i -> probe.fields[i] }, buildKeys = bks.collect { int i -> build.fields[i] }
 
@@ -939,6 +941,9 @@ class XolveSql {
                 String out = taken.contains(c) ? fresh('j') : c
                 taken << out
                 columns[out] = c
+                // a decimal is joined as the units it is in, unless a GROUP BY has made a DOUBLE of it
+                def scale = buildRel.rowType.fieldList[i].type.sqlTypeName == SqlTypeName.DECIMAL ? sub.scales[c] : null
+                if (scale == null) plan.scales.remove(out) else plan.scales[out] = scale
                 buildFields << out
             }
         }
@@ -990,8 +995,9 @@ class XolveSql {
         if (k < 1) return
         def fc = s.collation.fieldCollations[0]
         def type = s.input.rowType.fieldList[fc.fieldIndex].type
+        // a decimal's units are in the order of the decimals
         if (!(type.sqlTypeName in [SqlTypeName.REAL, SqlTypeName.FLOAT, SqlTypeName.DOUBLE, SqlTypeName.INTEGER, SqlTypeName.SMALLINT, SqlTypeName.TINYINT,
-                                     SqlTypeName.DATE, SqlTypeName.TIMESTAMP])) return
+                                     SqlTypeName.DATE, SqlTypeName.TIMESTAMP, SqlTypeName.DECIMAL])) return
         boolean descending = fc.direction.isDescending()
         def nulls = fc.nullDirection == RelFieldCollation.NullDirection.UNSPECIFIED ? fc.direction.defaultNullDirection() : fc.nullDirection
         String where = nulls == RelFieldCollation.NullDirection.FIRST ? 'first' : 'last'
@@ -1065,7 +1071,7 @@ class XolveSql {
             boolean nullsFirst = k.nullDirection == RelFieldCollation.NullDirection.FIRST
             return a == null ? (nullsFirst ? -1 : 1) : (nullsFirst ? 1 : -1)
         }
-        int c = a instanceof Number && b instanceof Number ? Double.compare(((Number) a).doubleValue(), ((Number) b).doubleValue())
+        int c = a instanceof Long && b instanceof Long ? Long.compare((Long) a, (Long) b) : a instanceof Number && b instanceof Number ? Double.compare(((Number) a).doubleValue(), ((Number) b).doubleValue())
                 : ((Comparable) a).compareTo(b)
         desc ? -c : c
     }

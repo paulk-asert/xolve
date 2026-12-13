@@ -54,6 +54,9 @@ class ParquetTable extends FileTable {
             if (sql == SqlTypeName.ARRAY) {
                 // an embedding: REAL ARRAY to SQL, read by the similarity functions (VectorFunctions)
                 builder.add(f.name, types.createTypeWithNullability(types.createArrayType(types.createSqlType(SqlTypeName.REAL), -1), nullable))
+            } else if (sql == SqlTypeName.DECIMAL) {
+                def units = xolve.io.DecimalUnits.of(f)
+                builder.add(f.name, types.createTypeWithNullability(types.createSqlType(sql, units.precision, units.scale), nullable))
             } else if (sql != null) {
                 builder.add(f.name, types.createTypeWithNullability(types.createSqlType(sql), nullable))
             }
@@ -64,6 +67,7 @@ class ParquetTable extends FileTable {
     /** the Parquet types ParquetScan decodes; other columns are left out of the table (null) */
     private static SqlTypeName sqlType(Type f) {
         if (!f.primitive) return null
+        if (xolve.io.DecimalUnits.isDecimal(f)) return xolve.io.DecimalUnits.of(f) == null ? null : SqlTypeName.DECIMAL
         switch (f.asPrimitiveType().primitiveTypeName) {
             case PrimitiveType.PrimitiveTypeName.FLOAT: return SqlTypeName.REAL
             case PrimitiveType.PrimitiveTypeName.DOUBLE: return SqlTypeName.DOUBLE

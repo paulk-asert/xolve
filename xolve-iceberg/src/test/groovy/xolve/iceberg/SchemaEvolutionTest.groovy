@@ -90,6 +90,7 @@ class SchemaEvolutionTest {
             case 'DOUBLE': return random.nextDouble() * 1000
             case 'STRING': return "s${f.fieldId()}-${random.nextInt(6)}".toString()
             case 'DATE': return LocalDate.of(2026, 1, 1).plusDays(random.nextInt(300))
+            case 'DECIMAL': def d = (Types.DecimalType) f.type(); return BigDecimal.valueOf(random.nextInt(1_999_999) - 999_999L, d.scale())
             case 'TIMESTAMP':
                 def at = LocalDateTime.of(2026, 1, 1, 0, 0).plus((long) (random.nextDouble() * 1e13d), java.time.temporal.ChronoUnit.MICROS)
                 return ((Types.TimestampType) f.type()).shouldAdjustToUTC() ? at.atOffset(java.time.ZoneOffset.UTC) : at
@@ -309,6 +310,32 @@ class SchemaEvolutionTest {
         def rows = iceberg(t)
         assert sql.execute("SELECT COUNT(*), MAX(ts), MIN(later) FROM t WHERE ts > TIMESTAMP '2026-03-04 00:00:00'", new CpuBackend()).rows ==
                 [[rows.count { it.ts > LocalDateTime.of(2026, 3, 4, 0, 0) } as long, rows*.ts.max(), rows*.later.findAll { it != null }.min()]]
+    }
+
+    /** given more digits (kept in other bytes then), a default for older files, a partition's value, and files ruled out by statistics */
+    @Test
+    void decimals() {
+        def schema = new Schema(Types.NestedField.required(1, 'id', Types.IntegerType.get()), Types.NestedField.optional(2, 'p', Types.DecimalType.of(9, 2)),
+                Types.NestedField.optional(3, 'q', Types.DecimalType.of(15, 4)), Types.NestedField.optional(4, 'r', Types.DecimalType.of(4, 2)))
+        def t = create('decimals', 3, schema, PartitionSpec.builderFor(schema).identity('r').build())
+        append(t, 0, 500, t.schema(), [r: 0.05G])
+        append(t, 500, 500, t.schema().select('id', 'p', 'q'), [r: 0.10G])                 // r in the file's metadata alone
+        t.updateSchema().updateColumn('p', Types.DecimalType.of(18, 2)).updateColumn('q', Types.DecimalType.of(30, 4))
+                .addColumn('later', Types.DecimalType.of(6, 3), 'added', Literal.of(1.125G)).commit()
+        append(t, 1_000, 500, t.schema(), [r: 0.05G, p: 5_000_000.25G])
+        def rows = iceberg(t), table = XolveIceberg.load(t.location())
+        assert rows.size() == 1_500 && rows*.later.contains(1.125G) && rows*.r.unique().size() == 2
+        def sql = new XolveSql().table('t', table.sqlTable())
+        def one = { String q -> sql.execute(q, new CpuBackend()).rows }
+        assert one('SELECT id, p, q, r, later FROM t').toSorted { it[0] } == rows.collect { [it.id, it.p?.doubleValue(), it.q?.doubleValue(), it.r.doubleValue(), it.later?.doubleValue()] }
+        assert one('SELECT SUM(p * (1 - r)), SUM(q), MAX(later) FROM t') == [[rows.findAll { it.p != null }.sum { it.p * (1 - it.r) }.doubleValue(), rows*.q.findAll { it != null }.sum().doubleValue(), rows*.later.findAll { it != null }.max().doubleValue()]]
+        [['r = 0.1', 1, { it.r == 0.1G }], ['p > 4000000.005', 1, { it.p != null && it.p > 4_000_000.005G }], ['p < 4000000 AND r = 0.05', 1, { it.p != null && it.p < 4_000_000 && it.r == 0.05G }], ['later = 1.125', 3, { it.later == 1.125G }]].each { String where, int files, Closure keep ->
+            assert one("SELECT id FROM t WHERE $where".toString())*.get(0).toSorted() == rows.findAll(keep)*.id, where
+            if (files < 3) assert sql.explain("SELECT id FROM t WHERE $where".toString()).contains("$files of 3"), sql.explain("SELECT id FROM t WHERE $where".toString())
+        }
+        // in the DSL, whose numbers are floating point, only a query that reads one is refused
+        assert table.query('id < 10').aggregate([], count()).execute(new CpuBackend()).rows[0].count == 10
+        assert assertThrows(UnsupportedOperationException) { table.query().aggregate([], sum('p')).execute(new CpuBackend()) }.message.contains('DECIMAL(18,2)')
     }
 
     @Test

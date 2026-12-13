@@ -105,8 +105,15 @@ class DeviceColumn implements AutoCloseable {
      * A BIGINT column kernels compare in 64 bits. Marked, because a plain BIGINT column stays on the
      * host everywhere else: like a vector column, {@link #supports} is false for it.
      */
-    static Field int64(String name, boolean nullable = true) {
-        new Field(name, new FieldType(nullable, new ArrowType.Int(64, true), null, KERNEL_INT64), null)
+    static Field int64(String name, boolean nullable = true, Double largest = null) {
+        new Field(name, new FieldType(nullable, new ArrowType.Int(64, true), null,
+                largest == null ? KERNEL_INT64 : KERNEL_INT64 + ['xolve.largest': largest.toString()]), null)
+    }
+
+    /** how far from 0 the values of such a column can be, if that is known (a DECIMAL(9,2)'s units, say): infinite if not */
+    static double largest(Field field) {
+        def most = field.metadata?.get('xolve.largest')
+        most == null ? Double.POSITIVE_INFINITY : Double.parseDouble(most)
     }
 
     static boolean isInt64(Field field) { field.metadata?.get('xolve.kernel') == 'int64' }

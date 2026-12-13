@@ -311,6 +311,8 @@ roadmap item 11 has what Xolve would need.
 * *[§5zz](DESIGN.md#5zz-built-decimal-under-the-spark-rule): prove a batch can't overflow, rather than check each row.* A DECIMAL's type
   promises far less than its values deliver, and the largest value in a batch costs one pass to find. The
   same idea now serves whole-number arithmetic in Xolve SQL, by file statistics rather than by batch.
+* *[§5zm](DESIGN.md#5zm-built-string-predicates-and-date-columns): a column type nobody handles should fail, not fall through.* Parquet keeps a short DECIMAL
+  in an INT32, and a `switch` on the physical type alone took it for a whole number, so the DSL read 1.00 as 100. Ask for the logical type first.
 * *§5zz: Spark's partial DECIMAL sum has state beyond its value:* `isEmpty` tells "no values" from "passed 38
   digits", both of which are NULL at the end in their own way, and an overflow stays even if the sum returns.
 * *§5zz: a cost floor needs to know what the other engine is bad at.* `minCost` compares an expression with

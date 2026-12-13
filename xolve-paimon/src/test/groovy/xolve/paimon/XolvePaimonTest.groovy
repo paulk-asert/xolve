@@ -233,6 +233,33 @@ class XolvePaimonTest {
     }
 
     @Test
+    void decimals() {
+        def id = Identifier.create(PaimonSales.DATABASE, 'money')
+        def builder = org.apache.paimon.schema.Schema.newBuilder().column('id', DataTypes.INT().notNull()).column('a', DataTypes.DECIMAL(7, 2)).column('b', DataTypes.DECIMAL(16, 4)).column('c', DataTypes.DECIMAL(38, 3)).option('file.format', 'parquet')
+        catalog.createTable(id, builder.build(), false)
+        def t = catalog.getTable(id)
+        def of = { int n -> n % 7 == 0 ? [id: n, a: null, b: null, c: null] : [id: n, a: BigDecimal.valueOf(n * 13L - 5_000, 2), b: BigDecimal.valueOf(n * 1_234_567L, 4), c: BigDecimal.valueOf(-n * 987_654_321_987L, 3)] }
+        2.times { int f ->
+            def write = t.newBatchWriteBuilder(), w = write.newWrite()
+            (0..<1_000).each { int i ->
+                def row = of(f * 1_000 + i)
+                w.write(org.apache.paimon.data.GenericRow.of(row.id, *[[row.a, 7, 2], [row.b, 16, 4], [row.c, 38, 3]].collect { v, p, s -> v == null ? null : org.apache.paimon.data.Decimal.fromBigDecimal(v, p, s) }))
+            }
+            def messages = w.prepareCommit()
+            write.newCommit().withCloseable { it.commit(messages) }
+            w.close()
+        }
+        def table = new XolvePaimon(catalog.getTable(id)).sqlTable()
+        def sql = new XolveSql().table('t', table)
+        def rows = (0..<2_000).collect { of(it) }
+        assert sql.execute('SELECT id, a, b, c FROM t', new CpuBackend()).rows.toSorted { it[0] } == rows.collect { [it.id, it.a?.doubleValue(), it.b?.doubleValue(), it.c?.doubleValue()] }
+        [['a > 100.005', 1, { it.a != null && it.a > 100.005G }], ['b < 120000.5', 1, { it.b != null && it.b < 120000.5G }], ['c = -1975308643.974', 1, { it.c == -1975308643.974G }], ['a > 99999999.5', 0, { false }]].each { String where, int files, Closure keep ->
+            assert sql.execute("SELECT id FROM t WHERE $where".toString(), new CpuBackend()).rows*.get(0).toSorted() == rows.findAll(keep)*.id, where
+            if (files == 1) assert sql.explain("SELECT id FROM t WHERE $where".toString()) =~ /1 of 2/, sql.explain("SELECT id FROM t WHERE $where".toString())
+        }
+    }
+
+    @Test
     void aTypeChangeThatIsntAWideningIsRefused() {
         def t = PaimonSales.appendTable(catalog, 'retyped', 1_000, 1)
         t = alter(t, SchemaChange.updateColumnType('tax', DataTypes.STRING().notNull()))

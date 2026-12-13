@@ -169,6 +169,8 @@ class HashAggregate implements Operator {
     private long[][] counts
     /** a TIMESTAMP's or BIGINT's smallest or largest per slot: 64 bits, which a double can't hold (null for the other aggregates) */
     private long[][] longs
+    /** a BIGINT's SUM or AVG per slot, in 128 bits: a double would round it past 2^53 (null for the other aggregates) */
+    private long[][] lows, highs
     /**
      * per sketch aggregate, its sketch per group slot (null for the others): typed arrays, since a
      * cast per row would be an invokedynamic (DESIGN.md §4)
@@ -183,6 +185,8 @@ class HashAggregate implements Operator {
         values = new double[aggs.size()][1024]
         counts = new long[aggs.size()][1024]
         longs = new long[aggs.size()][]
+        lows = new long[aggs.size()][]
+        highs = new long[aggs.size()][]
         squares = new double[aggs.size()][]
         firsts = new double[aggs.size()][]
         hlls = new HllSketch[aggs.size()][]
@@ -190,6 +194,7 @@ class HashAggregate implements Operator {
         cpcs = new CpcSketch[aggs.size()][]
         for (int a = 0; a < aggs.size(); a++) {
             if (aggs[a].fn in [Fn.MIN, Fn.MAX] && !(outFields[aggs[a].alias].type instanceof ArrowType.FloatingPoint)) longs[a] = new long[1024]
+            if (aggs[a].fn in [Fn.SUM, Fn.AVG] && xolve.expr.WholeNumbers.isBigint(child.outputFields[aggs[a].column])) { lows[a] = new long[1024]; highs[a] = new long[1024] }
             if (aggs[a].fn in SPREADS) { squares[a] = new double[1024]; firsts[a] = new double[1024] }
             if (aggs[a].fn in [Fn.APPROX_QUANTILE, Fn.KLL_SKETCH]) klls[a] = new KllDoublesSketch[1024]
             else if (aggs[a].fn == Fn.CPC_SKETCH) cpcs[a] = new CpcSketch[1024]
@@ -219,7 +224,10 @@ class HashAggregate implements Operator {
     private void assignSlots(DeviceBatch batch, int[] slots) {
         int n = batch.rowCount
         def sel = batch.selection
-        if (keys.size() == 1 && batch.vector(keys[0]) instanceof IntVector) {
+        if (keys.isEmpty()) {
+            int all = objectSlot([])
+            for (int row = 0; row < n; row++) slots[row] = sel == null || sel.get(row) ? all : -1
+        } else if (keys.size() == 1 && batch.vector(keys[0]) instanceof IntVector) {
             def kv = (IntVector) batch.vector(keys[0])
             for (int row = 0; row < n; row++) {
                 if (sel != null && !sel.get(row)) { slots[row] = -1; continue }
@@ -264,6 +272,7 @@ class HashAggregate implements Operator {
                 values[a] = Arrays.copyOf(values[a], slot * 2)
                 counts[a] = Arrays.copyOf(counts[a], slot * 2)
                 if (longs[a] != null) longs[a] = Arrays.copyOf(longs[a], slot * 2)
+                if (lows[a] != null) { lows[a] = Arrays.copyOf(lows[a], slot * 2); highs[a] = Arrays.copyOf(highs[a], slot * 2) }
                 if (squares[a] != null) { squares[a] = Arrays.copyOf(squares[a], slot * 2); firsts[a] = Arrays.copyOf(firsts[a], slot * 2) }
                 if (hlls[a] != null) hlls[a] = Arrays.copyOf(hlls[a], slot * 2)
                 if (klls[a] != null) klls[a] = Arrays.copyOf(klls[a], slot * 2)
@@ -302,8 +311,29 @@ class HashAggregate implements Operator {
                 long x = data.getLong((long) row * 8)
                 if (cnt[s]++ == 0L || (least ? x < best[s] : x > best[s])) best[s] = x
             }
+        } else if (lows[a] != null) {
+            long[] low = lows[a], high = highs[a]
+            def data = v.dataBuffer
+            boolean nulls = v.nullCount > 0
+            for (int row = 0; row < n; row++) {
+                int s = slots[row]
+                if (s < 0 || (nulls && v.isNull(row))) continue
+                cnt[s]++
+                long x = data.getLong((long) row * 8), was = low[s], now = was + x
+                low[s] = now
+                // past one end of 64 bits: two of the same sign whose sum has the other
+                if (((was ^ now) & (x ^ now)) < 0L) high[s] += x < 0L ? -1L : 1L
+            }
         } else if (v instanceof Float4Vector) {
             def f = (Float4Vector) v
+            for (int row = 0; row < n; row++) {
+                int s = slots[row]
+                if (s < 0 || f.isNull(row)) continue
+                cnt[s]++
+                update(fn, vals, s, f.get(row))
+            }
+        } else if (v instanceof Float8Vector) {
+            def f = (Float8Vector) v
             for (int row = 0; row < n; row++) {
                 int s = slots[row]
                 if (s < 0 || f.isNull(row)) continue
@@ -541,6 +571,7 @@ class HashAggregate implements Operator {
         if (v instanceof IntVector) return ((IntVector) v).get(row)
         if (v instanceof Float8Vector) return ((Float8Vector) v).get(row)
         if (v instanceof TimeStampMicroVector) return ((TimeStampMicroVector) v).get(row)
+        if (v instanceof BigIntVector) return ((BigIntVector) v).get(row)
         ((Number) v.getObject(row)).doubleValue()
     }
 
@@ -605,11 +636,19 @@ class HashAggregate implements Operator {
                     else ((Float8Vector) v).setSafe(row, fn in [Fn.STDDEV_SAMP, Fn.STDDEV_POP] ? Math.sqrt(variance) : variance)
                 }
                 else if (longs[a] != null) { if (v instanceof BigIntVector) v.setSafe(row, longs[a][row]) else ((TimeStampMicroVector) v).setSafe(row, longs[a][row]) }
-                else ((Float8Vector) v).setSafe(row, fn == Fn.AVG ? values[a][row] / count : values[a][row])
+                else {
+                    double total = lows[a] == null ? values[a][row] : total(highs[a][row], lows[a][row])
+                    ((Float8Vector) v).setSafe(row, fn == Fn.AVG ? total / count : total)
+                }
             }
         }
         out.rowCount = n
         out
+    }
+
+    /** a 128-bit sum, as the nearest DOUBLE */
+    private static double total(long high, long low) {
+        high == 0L ? (double) low : BigInteger.valueOf(high).shiftLeft(64).add(BigInteger.valueOf(low)).doubleValue()
     }
 
     void close() {

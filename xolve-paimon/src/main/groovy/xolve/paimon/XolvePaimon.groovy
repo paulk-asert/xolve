@@ -18,6 +18,7 @@ import org.apache.paimon.table.source.Split
 import org.apache.paimon.types.DataField
 import org.apache.paimon.types.DataType
 import org.apache.paimon.types.DataTypeRoot
+import org.apache.paimon.types.DecimalType
 import org.apache.paimon.types.RowType
 import org.apache.paimon.types.TimestampType
 import org.apache.paimon.types.VarCharType
@@ -150,14 +151,20 @@ class XolvePaimon {
 
     /** the schema's columns, in the types Xolve's scan decodes (a column of another type is refused if a query reads it) */
     private static FieldIdFormat format(RowType schema, Collection<Path> files, Map<Path, BitSet> deleted) {
-        def columns = schema.fields.collect { DataField f -> new FieldIdFormat.Column(f.id(), f.name(), scanType(f.type()), f.type().toString(), f.type().nullable) }
+        def columns = schema.fields.collect { DataField f -> 
+            def d = f.type() instanceof DecimalType ? (DecimalType) f.type() : null
+            new FieldIdFormat.Column(f.id(), f.name(), scanType(f.type()), f.type().toString(), f.type().nullable, null, 0, d == null ? 0 : d.precision, d == null ? 0 : d.scale)
+        }
         // names are only for files without ids: see checkColumns
         new FieldIdFormat(columns, columns.collectEntries { [it.name, it.id] } as Map<String, Integer>,
                 files.collectEntries { [it, [:]] } as Map<Path, Map<Integer, Object>>, deleted)
     }
 
+    private static boolean isRead(DecimalType t) { xolve.io.DecimalUnits.supports(t.precision, t.scale) }
+
     private static String scanType(DataType t) {
         switch (t.typeRoot) {
+            case DataTypeRoot.DECIMAL: return isRead((DecimalType) t) ? 'decimal' : null
             case DataTypeRoot.INTEGER: return 'int'
             case DataTypeRoot.BIGINT: return 'bigint'
             case DataTypeRoot.FLOAT: return 'float'
@@ -245,6 +252,10 @@ class XolvePaimon {
             def builder = types.builder()
             planned.schema.fields.each { DataField f ->
                 def sql = sqlType(f.type())
+                if (f.type() instanceof DecimalType) {
+                    def d = (DecimalType) f.type()
+                    if (isRead(d)) builder.add(f.name(), types.createTypeWithNullability(types.createSqlType(SqlTypeName.DECIMAL, d.precision, d.scale), d.nullable))
+                }
                 if (sql != null) builder.add(f.name(), types.createTypeWithNullability(types.createSqlType(sql), f.type().nullable))
             }
             builder.build()
@@ -326,6 +337,13 @@ class XolvePaimon {
                 value = lit.value.floatValue(); break
             case DataTypeRoot.DOUBLE:
                 value = lit.inDouble(); break
+            case DataTypeRoot.DECIMAL:
+                // the units Xolve SQL compares, as the number they stand for
+                if (lit.type != 'long') return null
+                def t = (DecimalType) type.getTypeAt(i)
+                def v = BigDecimal.valueOf(lit.value.longValue(), t.scale)
+                if (v.precision() > t.precision) return null             // past what the type holds
+                value = org.apache.paimon.data.Decimal.fromBigDecimal(v, t.precision, t.scale); break
             case DataTypeRoot.DATE:
                 if (lit.type != 'int') return null
                 value = lit.value.intValue(); break

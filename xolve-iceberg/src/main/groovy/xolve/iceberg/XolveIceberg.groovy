@@ -137,9 +137,12 @@ class XolveIceberg {
         schema.columns().collect { Types.NestedField f ->
             String type = scanType(f.type())
             new FieldIdFormat.Column(f.fieldId(), f.name(), type, f.type().toString(), f.optional, type == null ? null : f.initialDefault(),
-                    type == 'vector' ? (int) ((Types.FixedType) f.type()).length().intdiv(4) : 0)
+                    type == 'vector' ? (int) ((Types.FixedType) f.type()).length().intdiv(4) : 0,
+                    type == 'decimal' ? ((Types.DecimalType) f.type()).precision() : 0, type == 'decimal' ? ((Types.DecimalType) f.type()).scale() : 0)
         }
     }
+
+    private static boolean isRead(Types.DecimalType t) { xolve.io.DecimalUnits.supports(t.precision(), t.scale()) }
 
     private static String scanType(Type t) {
         switch (t.typeId()) {
@@ -150,6 +153,7 @@ class XolveIceberg {
             case Type.TypeID.DATE: return 'date'
             case Type.TypeID.TIMESTAMP: return ((Types.TimestampType) t).shouldAdjustToUTC() ? null : 'timestamp'
             case Type.TypeID.STRING: return 'string'
+            case Type.TypeID.DECIMAL: return isRead((Types.DecimalType) t) ? 'decimal' : null
             case Type.TypeID.FIXED: return ((Types.FixedType) t).length() % 4 == 0 ? 'vector' : null     // an embedding, as Xolve writes one
             default: return null
         }
@@ -229,6 +233,10 @@ class XolveIceberg {
             def builder = types.builder()
             planned.schema.columns().each { Types.NestedField f ->
                 def sql = sqlType(f.type())
+                if (f.type() instanceof Types.DecimalType) {
+                    def d = (Types.DecimalType) f.type()
+                    if (isRead(d)) builder.add(f.name(), types.createTypeWithNullability(types.createSqlType(SqlTypeName.DECIMAL, d.precision(), d.scale()), f.optional))
+                }
                 if (sql != null) builder.add(f.name(), types.createTypeWithNullability(types.createSqlType(sql), f.optional))
             }
             builder.build()
@@ -308,6 +316,10 @@ class XolveIceberg {
             case Type.TypeID.LONG:
                 if (!(lit.type in ['int', 'long'])) return Expressions.alwaysTrue()
                 value = lit.value.longValue(); break
+            case Type.TypeID.DECIMAL:
+                // the units Xolve SQL compares, as the number they stand for
+                if (lit.type != 'long') return Expressions.alwaysTrue()
+                value = BigDecimal.valueOf(lit.value.longValue(), ((Types.DecimalType) field.type()).scale()); break
             case Type.TypeID.DATE:
                 if (lit.type != 'int') return Expressions.alwaysTrue()
                 value = lit.value.intValue(); break

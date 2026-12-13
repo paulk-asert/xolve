@@ -91,16 +91,25 @@ class SqlToWayang {
         if (!(table.format instanceof ParquetFormat)) throw new RexToXolve.Refused("Wayang's ParquetSource reads columns by name; $tableName needs them by field id")
         if (table.files.size() != 1) throw new RexToXolve.Refused("Wayang's ParquetSource reads one file; $tableName has ${table.files.size()}")
         List<String> columns = scan.rowType.fieldNames
+        // its rows hold a DECIMAL as it is, which the expressions here, in floating point or whole units, don't read
+        def decimals = xolve.sql.FileTable.scales(scan.rowType)
+        if (decimals) {
+            def read = org.apache.calcite.plan.RelOptUtil.InputFinder.bits(
+                    (project ? project.projects : (0..<columns.size()).collect { scan.cluster.rexBuilder.makeInputRef(scan, it) as RexNode }) as List<RexNode>, filter?.condition)
+            def one = read.asList().collect { int i -> columns[i] }.find { decimals.containsKey(it) }
+            if (one != null) throw new RexToXolve.Refused("$one is a DECIMAL (Wayang bridge)")
+        }
         RexBuilder rexBuilder = scan.cluster.rexBuilder
         def rex = new RexToXolve(columns, rexBuilder)
         def t = new Translated()
 
-        Operator tip = ParquetSource.create(table.files[0].toUri().toString(), columns as String[])
+        List<String> source = columns.findAll { !decimals.containsKey(it) }
+        Operator tip = ParquetSource.create(table.files[0].toUri().toString(), source as String[])
         t.describe << "ParquetSource ${table.files[0].fileName} $columns".toString()
 
         if (filter) {
             Expr condition = rex.predicate(filter.condition)
-            Map<String, Integer> index = indexOf(columns)
+            Map<String, Integer> index = indexOf(source)
             String text = render(filter.condition, columns, rexBuilder)
             def predicate = new PredicateDescriptor<Record>(
                     { Record r -> RowEvaluator.eval(condition, row(r, index)) == Boolean.TRUE } as FunctionDescriptor.SerializablePredicate<Record>,
@@ -115,7 +124,7 @@ class SqlToWayang {
 
         if (!agg) {
             if (project) {
-                tip = connect(tip, map(projected, projectedNames, columns, rex, rexBuilder))
+                tip = connect(tip, map(projected, projectedNames, columns, source, rex, rexBuilder))
                 t.describe << "Map ${select(projected, projectedNames, columns, rexBuilder)}".toString()
             }
             t.columns = projectedNames
@@ -152,7 +161,7 @@ class SqlToWayang {
                         throw new RexToXolve.Refused("aggregate ${call.aggregation.name} (Wayang bridge)")
                 }
             }
-            tip = connect(tip, map(inputs, names, columns, rex, rexBuilder))
+            tip = connect(tip, map(inputs, names, columns, source, rex, rexBuilder))
             t.describe << "Map ${select(inputs, names, columns, rexBuilder)}".toString()
 
             def keyFn = new TransformationDescriptor<Record, Object>(
@@ -186,11 +195,11 @@ class SqlToWayang {
         t
     }
 
-    /** a map evaluating expressions with the kernels' semantics, plus its select list as SQL */
-    private static MapOperator<Record, Record> map(List<RexNode> exprs, List<String> names, List<String> columns,
+    /** a map evaluating expressions over the table's columns with the kernels' semantics ({@code source}: those in its rows), plus its select list as SQL */
+    private static MapOperator<Record, Record> map(List<RexNode> exprs, List<String> names, List<String> columns, List<String> source,
                                                    RexToXolve rex, RexBuilder rexBuilder) {
         List<Expr> translated = exprs.collect { rex.output(it) }
-        Map<String, Integer> index = indexOf(columns)
+        Map<String, Integer> index = indexOf(source)
         def fn = new TransformationDescriptor<Record, Record>({ Record r ->
             def row = row(r, index)
             new Record(translated.collect { Expr e -> e instanceof Col ? row.get(((Col) e).name) : RowEvaluator.eval(e, row) })

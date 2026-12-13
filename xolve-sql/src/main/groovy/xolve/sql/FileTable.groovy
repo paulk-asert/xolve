@@ -6,6 +6,7 @@ import org.apache.arrow.memory.RootAllocator
 import org.apache.arrow.vector.util.Text
 import org.apache.calcite.DataContext
 import org.apache.calcite.jdbc.JavaTypeFactoryImpl
+import org.apache.calcite.rel.type.RelDataType
 import org.apache.calcite.linq4j.Enumerable
 import org.apache.calcite.linq4j.Linq4j
 import org.apache.calcite.schema.ScannableTable
@@ -46,6 +47,11 @@ abstract class FileTable extends AbstractTable implements ScannableTable {
      */
     List<Path> filesFor(xolve.expr.Expr filter) { files }
 
+    /** the DECIMAL columns of a table, and their scales: what Xolve reads them as units of */
+    static Map<String, Integer> scales(RelDataType row) {
+        row.fieldList.findAll { it.type.sqlTypeName == org.apache.calcite.sql.type.SqlTypeName.DECIMAL }.collectEntries { [it.name, it.type.scale] } as Map<String, Integer>
+    }
+
     /** what filesFor did, for EXPLAIN */
     String describePruning(xolve.expr.Expr filter) { "${files.size()} file(s)" }
 
@@ -59,6 +65,8 @@ abstract class FileTable extends AbstractTable implements ScannableTable {
         new RootAllocator().withCloseable { BufferAllocator allocator ->
             def scan = format.open(files, columns, allocator, 64 * 1024, null)
             try {
+                def scales = scales(getRowType(new JavaTypeFactoryImpl()))
+                if (scales) ((xolve.ops.DecimalScan) scan).readUnits(scales)
                 DeviceBatch b
                 while ((b = scan.next()) != null) {
                     def vectors = columns.collect { b.vector(it) }
@@ -67,7 +75,8 @@ abstract class FileTable extends AbstractTable implements ScannableTable {
                         for (int c = 0; c < row.length; c++) {
                             def o = vectors[c].getObject(r)
                             // Calcite's runtime holds a TIMESTAMP as milliseconds
-                            row[c] = o instanceof Text ? o.toString() : o instanceof java.time.LocalDateTime ?
+                            def scale = scales[columns[c]]
+                            row[c] = scale != null && o != null ? (Object) BigDecimal.valueOf((Long) o, scale) : o instanceof Text ? o.toString() : o instanceof java.time.LocalDateTime ?
                                     (Object) ((java.time.LocalDateTime) o).toInstant(java.time.ZoneOffset.UTC).toEpochMilli() : o
                         }
                         out << row

@@ -107,7 +107,7 @@ class WholeNumbers {
             if (DeviceColumn.isInt32(f.type)) most[name] = INT
             else if (DeviceColumn.isDate32(f.type)) most[name] = DATE
             else if (DeviceColumn.isTimestamp(f.type)) most[name] = TIMESTAMP
-            else if (isBigint(f)) most[name] = Double.POSITIVE_INFINITY
+            else if (isBigint(f)) most[name] = DeviceColumn.largest(f)
         }
         most
     }
@@ -169,8 +169,8 @@ class WholeNumbers {
                 c.values.each { v = Math.max(v, bound(it, most)) }
                 return v
             case JoinValue:
-                String type = ((JoinValue) e).table.column(((JoinValue) e).column).type
-                return type == 'int' ? INT : type == 'timestamp' ? TIMESTAMP : Double.POSITIVE_INFINITY
+                def column = ((JoinValue) e).table.column(((JoinValue) e).column)
+                return column.type == 'int' ? INT : column.type == 'timestamp' ? TIMESTAMP : column.type == 'bigint' ? column.largest : Double.POSITIVE_INFINITY
         }
         Double.POSITIVE_INFINITY
     }

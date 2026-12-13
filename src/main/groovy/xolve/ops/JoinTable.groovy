@@ -39,7 +39,7 @@ class JoinTable {
     @CompileStatic
     static class Column {
         final String name
-        /** 'int', 'float', 'double', 'timestamp' (kernels can read these) or 'string', 'long', 'other' (host only) */
+        /** 'int', 'float', 'double', 'timestamp', 'bigint' (kernels can read these) or 'string', 'long' (a BIGINT nothing computes with), 'other' (host only) */
         final String type
         final Object values      // IntArray, FloatArray, DoubleArray or LongArray for kernel types
         final ByteArray valid    // 1 per non-null row; null when the column has no nulls
@@ -74,7 +74,14 @@ class JoinTable {
             v
         }
 
-        boolean isKernelType() { type in ['int', 'float', 'double', 'timestamp'] }
+        /** how far from 0 a whole number in it is at most */
+        double getLargest() {
+            double most = 0d
+            for (long v : longValues) most = Math.max(most, Math.abs((double) v))
+            most
+        }
+
+        boolean isKernelType() { type in ['int', 'float', 'double', 'timestamp', 'bigint'] }
     }
 
     final String name
@@ -236,7 +243,7 @@ class JoinTable {
         for (Map.Entry<String, String> w : wanted.entrySet()) {
             Object[] from = data.get(w.value), values = new Object[n]
             for (int i = 0; i < n; i++) values[i] = from[source[i]]
-            columns.put(w.key, column(w.key, fields.get(w.value).type, values))
+            columns.put(w.key, column(w.key, fields.get(w.value), values))
         }
         def table = layout(name, key, distinct, firstRows, n, counts, columns)
         table.ids = ids
@@ -355,7 +362,8 @@ class JoinTable {
         h & mask
     }
 
-    private static Column column(String name, ArrowType type, Object[] values) {
+    private static Column column(String name, Field field, Object[] values) {
+        def type = field.type
         int n = values.length
         // rows give dates as dates: here they are what kernels compute with
         for (int r = 0; r < n; r++) {
@@ -370,7 +378,7 @@ class JoinTable {
             valid = new ByteArray(Math.max(1, n))
             for (int r = 0; r < n; r++) valid.set(r, (byte) (values[r] == null ? 0 : 1))
         }
-        if (DeviceColumn.supports(type)) {
+        if (DeviceColumn.supports(type) || DeviceColumn.isInt64(field)) {
             String kt = DeviceColumn.kernelType(type)
             Object array
             switch (kt) {
@@ -378,7 +386,7 @@ class JoinTable {
                     def a = new uk.ac.manchester.tornado.api.types.arrays.LongArray(Math.max(1, n))
                     for (int r = 0; r < n; r++) a.set(r, values[r] == null ? 0L : ((Number) values[r]).longValue())
                     array = a
-                    kt = 'timestamp'
+                    kt = DeviceColumn.isTimestamp(type) ? 'timestamp' : 'bigint'
                     break
                 case 'int':
                     def a = new IntArray(Math.max(1, n))
@@ -453,7 +461,7 @@ class JoinTable {
         if (counts != null) bytes += counts.length * 4L
         if (longIds != null) bytes += longIds.bytes()
         for (Column c : columns.values()) {
-            if (c.kernelType) bytes += rows * (c.type in ['double', 'timestamp'] ? 8L : 4L)
+            if (c.kernelType) bytes += rows * (c.type in ['double', 'timestamp', 'bigint'] ? 8L : 4L)
             if (c.valid != null) bytes += rows
             for (Object v : c.host) bytes += v instanceof CharSequence ? 40L + 2L * ((CharSequence) v).length() : 16L
             bytes += rows * 8L                                    // the list's references

@@ -53,6 +53,8 @@ class Query {
     private List<String> columns
     /** the source's columns, when the query reads them all: a SQL table leaves out those Xolve can't take. Null: every one */
     private List<String> sourceColumns
+    /** DECIMAL columns read as whole units of 10^-scale, and their scales: by a caller that keeps track of them */
+    private Map<String, Integer> decimals = [:]
     private int batchSize = 64 * 1024
     /** this query's memory budget in bytes; null: the default ({@link MemoryBudget#DEFAULT}) */
     private Long memoryLimit
@@ -96,6 +98,12 @@ class Query {
     /** what a query that names no columns reads; one that does still reads only those it needs */
     Query sourceColumns(List<String> names) { sourceColumns = names; this }
 
+    /**
+     * These DECIMAL columns are read as whole units of 10^-scale, BIGINTs: 12.34 as 1234 at scale 2. For a
+     * caller that keeps track of the scales, as Xolve SQL does; without it, reading one is refused.
+     */
+    Query decimals(Map<String, Integer> scales) { decimals = new LinkedHashMap<>(scales); this }
+
     /** true if the last step is a GROUP BY: a filter on the output can't be added as a step after it */
     boolean isAggregate() { steps && steps.last().kind == 'aggregate' }
 
@@ -125,6 +133,7 @@ class Query {
         q.rowGroups = slices.values().any { it != null } ? new LinkedHashMap<Path, List<Integer>>(slices) : null
         q.columns = columns
         q.sourceColumns = sourceColumns
+        q.decimals = decimals
         q.batchSize = batchSize
         q.memoryLimit = memoryLimit
         q.fuse = fuse
@@ -922,6 +931,10 @@ class Query {
         newAllocator('scan')
         List<String> needed = columns ?: neededColumns()
         Operator scan = source != null ? source : attach(format.open(files, needed == null ? sourceColumns : needed, allocator, batchSize, rowGroups))
+        if (source == null) {
+            if (scan instanceof DecimalScan) ((DecimalScan) scan).readUnits(decimals)
+            refuseDecimals(scan.outputFields)
+        }
         def steps = plan(scan.outputFields, backend)
         // join tables live outside Arrow's buffers: charged to the budget as estimates
         this.steps.findAll { it.kind == 'join' && it.table != null }.each { Map<String, Object> step ->
@@ -1046,10 +1059,21 @@ class Query {
         op
     }
 
+    /** a DECIMAL whose scale nobody keeps would be computed with as another number: 12.34 as 1234 */
+    static void refuseDecimals(Map<String, org.apache.arrow.vector.types.pojo.Field> fields) {
+        def d = fields.values().find { it.type instanceof org.apache.arrow.vector.types.pojo.ArrowType.Decimal }
+        if (d == null) return
+        def t = (org.apache.arrow.vector.types.pojo.ArrowType.Decimal) d.type
+        throw new UnsupportedOperationException("column '${d.name}' is a DECIMAL(${t.precision},${t.scale}): Xolve SQL computes with it exactly, " +
+                "but this query's numbers are floating point (a query that doesn't need it can name the columns it does)")
+    }
+
     /** the BIGINTs of an aggregate's result (a COUNT, a MAX) that the steps straight after it compute with, as kernels read them */
     private static void computeWith(Operator aggregate, List<Map<String, Object>> steps, int next) {
         for (int k = next; k < steps.size() && steps[k].kind in ['filter', 'project', 'extend']; k++) {
-            stepExprs(steps[k]).findAll { !(it instanceof Col) }.each { Expr e ->
+            // a column that keeps its name passes through; under another name, a kernel copies it
+            def exprs = steps[k].kind == 'filter' ? [(Expr) steps[k].expr] : ((Map<String, Expr>) steps[k].exprs).findAll { String name, Expr e -> !(e instanceof Col && ((Col) e).name == name) }.values()
+            exprs.each { Expr e ->
                 e.columns.each { String c ->
                     def f = aggregate.outputFields[c]
                     if (f != null && xolve.expr.WholeNumbers.isBigint(f)) aggregate.outputFields[c] = xolve.memory.DeviceColumn.int64(c, f.nullable)

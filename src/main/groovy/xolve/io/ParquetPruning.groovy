@@ -33,7 +33,7 @@ class ParquetPruning {
     /** a column's statistics in one row group, in the kernels' types */
     @CompileStatic
     private static class ColumnStats {
-        String type          // 'int', 'long' (a BIGINT, or a TIMESTAMP's microseconds), 'float', 'double', 'string'
+        String type          // 'int', 'long' (a BIGINT, a TIMESTAMP's microseconds, or a DECIMAL's units), 'float', 'double', 'string'
         Number min, max      // null if the chunk has no non-null value
         byte[] smin, smax    // a string column's, as UTF-8 bytes (null if no non-null value)
         long nulls = -1      // -1: unknown
@@ -66,6 +66,8 @@ class ParquetPruning {
     }
 
     private static ColumnStats columnStats(ColumnChunkMetaData c, long rows) {
+        def units = DecimalUnits.of(c.primitiveType)
+        if (DecimalUnits.isDecimal(c.primitiveType)) return units == null ? null : decimalStats(units, c.statistics, rows)
         String type
         switch (c.primitiveType.primitiveTypeName) {
             case PrimitiveTypeName.INT32: type = 'int'; break
@@ -112,6 +114,17 @@ class ParquetPruning {
             return null   // no min/max, but not all NULL either: nothing to go on
         }
         cs
+    }
+
+    /** a DECIMAL's, as the whole units filters compare */
+    private static ColumnStats decimalStats(DecimalUnits units, Statistics s, long rows) {
+        if (s == null || s.empty) return null
+        def cs = new ColumnStats(type: 'long', rows: rows)
+        if (s.numNullsSet) cs.nulls = s.numNulls
+        if (!s.hasNonNullValue()) return cs.nulls == rows ? cs : null
+        cs.min = units.bound(s, true)
+        cs.max = units.bound(s, false)
+        cs.min == null || cs.max == null ? null : cs
     }
 
     private static boolean isNaN(Number n) { n instanceof Float || n instanceof Double ? Double.isNaN(n.doubleValue()) : false }

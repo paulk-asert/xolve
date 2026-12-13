@@ -1215,10 +1215,10 @@ $hostPlan}
         if (values == null) {
             values = "${tbl}c${columnParams.size()}".toString()
             columnParams[id] = values
-            params << new GeneratedKernel.Param(values, arrayType(c.type == 'timestamp' ? 'long' : c.type), GeneratedKernel.Role.CONSTANT, null, c.values)
+            params << new GeneratedKernel.Param(values, arrayType(c.type in ['timestamp', 'bigint'] ? 'long' : c.type), GeneratedKernel.Role.CONSTANT, null, c.values)
             if (c.valid != null) params << new GeneratedKernel.Param(values + 'v', 'ByteArray', GeneratedKernel.Role.CONSTANT, null, c.valid)
         }
-        String t = fresh(), read = c.type == 'timestamp' ? 'long' : c.type
+        String t = fresh(), read = c.type in ['timestamp', 'bigint'] ? 'long' : c.type
         line "$read $t = ${values}.get(${p.safeRow})"
         String ok = p.matched
         if (c.valid != null) {

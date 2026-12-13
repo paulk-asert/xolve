@@ -68,9 +68,15 @@ final class ColumnChunkDecoder {
 
     /** a TIMESTAMP column's unit in this file; null for the other types, BIGINT too */
     private final TimeUnits unit
+    /** how the file keeps a DECIMAL column's units; null for the other types */
+    private final DecimalUnits decimal
 
     /** flat column, encodings this decoder handles, and a type it can write (64-bit integers into device memory only: TIMESTAMPs, and BIGINTs that kernels read) */
     static boolean canDecode(ColumnDescriptor d, ColumnChunkMetaData meta, boolean bigint = false) {
+        if (DecimalUnits.isDecimal(d.primitiveType)) {
+            def units = bigint ? DecimalUnits.of(d.primitiveType) : null
+            return units != null && units.width > 0 && d.maxRepetitionLevel == 0 && d.maxDefinitionLevel <= 1 && SUPPORTED.containsAll(meta.encodings)
+        }
         d.maxRepetitionLevel == 0 && d.maxDefinitionLevel <= 1 &&
                 d.primitiveType.primitiveTypeName in [PrimitiveTypeName.FLOAT, PrimitiveTypeName.DOUBLE,
                                                       PrimitiveTypeName.INT32, PrimitiveTypeName.BINARY] + (bigint || TimeUnits.of(d.primitiveType) != null ? [PrimitiveTypeName.INT64] : []) &&
@@ -82,7 +88,8 @@ final class ColumnChunkDecoder {
         this.pages = pages
         this.type = descriptor.primitiveType.primitiveTypeName
         this.maxDef = descriptor.maxDefinitionLevel
-        this.width = type == PrimitiveTypeName.DOUBLE || type == PrimitiveTypeName.INT64 ? 8 : 4
+        this.decimal = DecimalUnits.of(descriptor.primitiveType)
+        this.width = decimal != null ? decimal.width : type == PrimitiveTypeName.DOUBLE || type == PrimitiveTypeName.INT64 ? 8 : 4
         this.unit = TimeUnits.of(descriptor.primitiveType)
         DictionaryPage dp = pages.readDictionaryPage()
         if (dp != null) loadDictionary(dp.encoding.initDictionary(descriptor, dp))
@@ -90,6 +97,11 @@ final class ColumnChunkDecoder {
 
     private void loadDictionary(Dictionary d) {
         int n = d.maxId + 1
+        if (decimal != null && type != PrimitiveTypeName.INT64) {
+            dictLongs = new long[n]
+            for (int i = 0; i < n; i++) dictLongs[i] = type == PrimitiveTypeName.INT32 ? (long) d.decodeToInt(i) : decimal.of(d.decodeToBinary(i))
+            return
+        }
         switch (type) {
             case PrimitiveTypeName.FLOAT: dictFloats = new float[n]; for (int i = 0; i < n; i++) dictFloats[i] = d.decodeToFloat(i); break
             case PrimitiveTypeName.DOUBLE: dictDoubles = new double[n]; for (int i = 0; i < n; i++) dictDoubles[i] = d.decodeToDouble(i); break
@@ -219,6 +231,11 @@ final class ColumnChunkDecoder {
     }
 
     private void copyPlain(DeviceColumn dc, int offset, int take) {
+        if (decimal != null && type != PrimitiveTypeName.INT64) {
+            LongArray f = (LongArray) dc.values
+            for (int i = 0; i < take; i++) { f.set(offset + i, decimal.at(data, dataPos)); dataPos += width }
+            return
+        }
         long bytes = take * (long) width
         MemorySegment.copy(dataSegment, dataPos, segment(dc), offset * (long) width, bytes)
         if (unit != null && unit != TimeUnits.MICROS) {
@@ -232,7 +249,7 @@ final class ColumnChunkDecoder {
         ensureIds(take)
         ids.read(idBuf, 0, take)
         int[] id = idBuf
-        switch (type) {
+        switch (decimal != null ? PrimitiveTypeName.INT64 : type) {
             case PrimitiveTypeName.FLOAT:
                 FloatArray f = (FloatArray) dc.values; float[] d = dictFloats
                 for (int i = 0; i < take; i++) f.set(offset + i, d[id[i]])
@@ -274,7 +291,7 @@ final class ColumnChunkDecoder {
             setBit(validity, row)
             if (fa != null) fa.set(row, ids != null ? dictFloats[idBuf[k++]] : data.getFloat(dataPos))
             else if (da != null) da.set(row, ids != null ? dictDoubles[idBuf[k++]] : data.getDouble(dataPos))
-            else if (la != null) la.set(row, ids != null ? dictLongs[idBuf[k++]] : micros(data.getLong(dataPos)))
+            else if (la != null) la.set(row, ids != null ? dictLongs[idBuf[k++]] : decimal != null ? decimal.at(data, dataPos) : micros(data.getLong(dataPos)))
             else ia.set(row, ids != null ? dictInts[idBuf[k++]] : data.getInt(dataPos))
             if (ids == null) dataPos += width
         }

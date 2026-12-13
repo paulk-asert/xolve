@@ -64,7 +64,7 @@ Query.parquet('build/sales')
 
 | Velox component | Xolve today | Status |
 |---|---|---|
-| Type | Arrow types. Kernels compute INT and FLOAT, DATE and TIMESTAMP (as whole numbers, §5zm), and DOUBLE (on a GPU with fp64, else on the CPU); strings by code on the host (§5zm); BIGINT and DECIMAL under the Spark rule (§5zy, §5zz) | partial |
+| Type | Arrow types. Kernels compute INT and FLOAT, DATE and TIMESTAMP (as whole numbers, §5zm), and DOUBLE (on a GPU with fp64, else on the CPU); strings by code on the host (§5zm); BIGINT and DECIMAL in 64 bits, in SQL (§5zm) and under the Spark rule (§5zy, §5zz) | partial |
 | Vector | Arrow vectors whose buffers are also TornadoVM arrays (`DeviceColumn`, `DeviceBatch`) | done |
 | SelectivityVector | selection bitmap written by the kernel, honoured downstream; rows aren't moved after a filter | done |
 | Expression eval | IR + Groovy DSL + Groovy-syntax parser → simplifier → generated `@GpuKernel` Groovy class | done |
@@ -609,7 +609,7 @@ projections, merged projections). Then:
 * joins become `Query.join` (§5u; below, "Joins");
 * refused, with the reason: joins other than equi-joins on integer and string keys, correlated subqueries
   Calcite can't decorrelate, strings in expressions (string columns can pass through and be grouped on), `IS NULL` on a string column, arithmetic
-  that might not fit 64 bits, DECIMAL columns (the scan leaves them out; decimal constants are fine, §5zm), and casts of strings to numbers.
+  that might not fit 64 bits, and casts of strings to numbers. (DECIMAL columns and constants are computed exactly: §5zm.)
 
 **Spatial.** Calcite's `ST_` functions are on: a point of columns against a constant geometry
 runs as a kernel (§5y).
@@ -1022,7 +1022,7 @@ about 10 long.
 Reading the deletion vectors is part of loading the table, for Xolve, and isn't in its times.
 
 **Not done:** equality deletes, columns of
-types the scan doesn't decode (DECIMAL, timestamps with a time zone, nested ones: left out of SQL tables, refused when
+types the scan doesn't decode (timestamps with a time zone, nested ones: left out of SQL tables, refused when
 a query reads one), and Iceberg's REST or other catalogs.
 
 ## 5n. Built: Apache DataFusion Java as a peer engine (`xolve-datafusion/`)
@@ -3185,6 +3185,40 @@ read with two places, and costs nothing until it is written out.
 filters and whole-number results there, and what needs a DOUBLE on the CPU if the device has no fp64. On the way, a `COUNT` or a BIGINT's `MAX` in a
 grouped subquery can now be computed with when that subquery is the side of a join built into a table; before, the query failed.
 
+**DECIMAL columns** of Parquet files, and of Iceberg and Paimon tables, join in: `SUM(price * (1 - discount))` is exact. The scan reads
+a column as its whole units in 64 bits (`DecimalUnits`), and SQL keeps the scale beside it, as it does for a constant's.
+* **However the file keeps them:** in an INT32 or INT64, or as big-endian bytes, as pandas writes them. Files of one table may differ
+  in that, but not in the decimal places: 12.5 is 1250 at one scale and 12500 at the next, so such a table is refused, as is a later file with more digits than the first.
+* **More than 18 digits.** A `DECIMAL(38, 2)` column is read too, as its values nearly always fit 64 bits. One that doesn't stops the query and is
+  named in the error. More than 18 decimal places aren't read: the table leaves the column out.
+* **Overflow** is ruled out as for whole numbers, from the digits of the types and, if those allow too much, from the files' statistics. Bytes of varying length
+  have no statistics that can be trusted (a writer may cut them short), so arithmetic on a long one of those may be refused.
+* **Sums** are kept in 128 bits, BIGINTs' too, where they were added in a double and lost digits past 2^53. The total is then the nearest DOUBLE, or the one
+  next to it when it has more than 2^53 units.
+* **Joins** carry the units, so a price from the side built into a table is multiplied exactly; that table's own values say how large they get. After a
+  GROUP BY an aggregate is a DOUBLE. DECIMAL join keys are refused.
+* **Filters** skip row groups by the units' minimum and maximum, and Iceberg's and Paimon's files by theirs. `ORDER BY price DESC LIMIT 10` keeps ten rows as it reads.
+
+The Groovy DSL computes in floating point and has nowhere to keep a scale, so it refuses a DECIMAL column, and so does the Wayang bridge. Until 14 December 2026
+the DSL read a short one as its units, without a word: 1.00 was 100.
+
+`DecimalColumnsSqlTest` checks 28 expressions and 15 filters over 30,000 rows and eight columns, in each way Parquet stores them, against `BigDecimal`, on the CPU and (with
+`testDecimalsGpu`) on the device, along with totals past 64 bits, joins and each refusal.
+
+`./gradlew :xolve-sql:decimalColumnsBench` (4M rows, CPU backend, Apple M4 Pro, best of 7 in one run, ms; `disc` is a DECIMAL(4,2)):
+
+| | DECIMAL(12,2) | DOUBLE | REAL |
+|---|---|---|---|
+| `SUM(price * (1 - disc))` | 73 | 58 | 16 |
+| two sums, 8 groups | 65 | 77 | 29 |
+| a sum, 500,000 groups | 878 | 578 | 577 |
+| a sum of 3% of the rows | 26 | 32 | 17 |
+| `ORDER BY price DESC LIMIT 10` | 33 | 34 | 31 |
+
+The first total is 189,975,165,499.5038. DECIMAL gives that, DOUBLE is out by 0.007 and REAL by 6,956. REAL is quicker because its sums fuse into
+the kernel (§5d). The measurement also showed two slow paths in the hash aggregate, for a SUM of DOUBLEs and for a total with no GROUP BY: the DOUBLE column's
+first two rows were 308 and 413 ms before they were mended.
+
 **Casts** (`CastsTest`, against `BigDecimal` and `java.time`):
 * **To INTEGER, BIGINT, SMALLINT and TINYINT**, the nearest whole number, with a half going away from zero. The standard leaves rounding or cutting to
   the engine: PostgreSQL, MySQL and Snowflake round, while Spark and SQL Server cut. `TRUNC` first cuts whichever it is. A value the type doesn't hold, NaN
@@ -4219,7 +4253,7 @@ most (q9), under 160,000 in every other query but q18 and q13, which at about 10
 is some 8 ms on four cores. Counting refusals overstated it; counting rows didn't.
 
 **Not yet:**
-* division and `ROUND`; DECIMAL columns in Xolve's own queries and scan (decimal constants are done, §5zm).
+* division and `ROUND`. (Xolve's own queries and scan have DECIMAL columns now: §5zm.)
 
 ## 5zza. Built (a spike): Apache Ignite 2, with Xolve and jitNN on its nodes (xolve-ignite)
 
@@ -4446,8 +4480,8 @@ builds on.
 4. **A Vector API CPU backend** for the generated kernels (jitNN's CPU backend is the model).
 5. **Types:** string predicates and DATE columns are built (§5zm), and under the Spark rule BIGINT, DATE,
    NULL tests of any type and Spark's string dictionaries (§5zy, with what TPC-H still asks for). Next:
-   * DECIMAL is built under the Spark rule (§5zz). Next for it: division and `ROUND`, and DECIMAL columns in
-     Xolve's own queries, which have decimal constants (§5zm);
+   * DECIMAL is built under the Spark rule (§5zz) and in Xolve SQL (§5zm). Next for it: division and `ROUND` under the
+     Spark rule; a DECIMAL result column, where SQL gives the nearest DOUBLE; ORC's and Fluss's; and a fused aggregate (§5d) over 64-bit units;
    * string-filtered GROUP BYs fused with the aggregate (§5d), with the codes' answers on the device;
    * functions of two string columns, and string-to-string comparisons;
    * casts of strings to numbers, and of floating point and timestamps to strings (the others are built, §5zm);

@@ -44,12 +44,12 @@ import java.util.concurrent.Future
  *   ({@code -Dxolve.scan.prefetch=false} turns it off)</li>
  *   <li>the columns of a batch are decoded in parallel ({@code -Dxolve.scan.parallel=false})</li>
  * </ul>
- * Supports FLOAT, DOUBLE, INT32, TIMESTAMP, INT64 (on the host), BINARY (UTF8) and float32 vector
+ * Supports FLOAT, DOUBLE, INT32, TIMESTAMP, DECIMAL (as whole units, {@link #readUnits}), INT64 (on the host), BINARY (UTF8) and float32 vector
  * (FIXED_LEN_BYTE_ARRAY of dim * 4 bytes, no logical type: an embedding per row) columns, which is enough for the initial version; S3/HDFS/GCS
  * would plug in as other {@code InputFile}s (or Apache OpenDAL).
  */
 @CompileStatic
-class ParquetScan implements Scan, FilterableScan, WholeNumberScan {
+class ParquetScan implements Scan, FilterableScan, WholeNumberScan, DecimalScan {
     final List<Path> files
     /** the row groups to read, per file (by index); a file it doesn't name is read whole. Null: all */
     final Map<Path, List<Integer>> rowGroups
@@ -61,6 +61,8 @@ class ParquetScan implements Scan, FilterableScan, WholeNumberScan {
     private final FieldIdFormat table
     /** how every file holds the columns, when they are found by name */
     private final Layout byName
+    /** the scales of the DECIMAL columns read as units ({@link #readUnits}) */
+    private final Map<String, ArrowType.Decimal> decimals = [:]
     /** how the file of the current row group holds the columns */
     private Layout layout
     private final Stats stats
@@ -227,13 +229,44 @@ class ParquetScan implements Scan, FilterableScan, WholeNumberScan {
     }
 
     void computeWith(Set<String> bigints) {
-        bigints.each { String c -> if (xolve.expr.WholeNumbers.isBigint(fields[c])) fields[c] = DeviceColumn.int64(c, fields[c].nullable) }
+        bigints.each { String c -> if (xolve.expr.WholeNumbers.isBigint(fields[c]) && !DeviceColumn.isInt64(fields[c])) fields[c] = DeviceColumn.int64(c, fields[c].nullable) }
+    }
+
+    void readUnits(Map<String, Integer> scales) {
+        fields.keySet().toList().each { String c ->
+            def type = fields[c].type
+            if (!(type instanceof ArrowType.Decimal) || !scales.containsKey(c)) return
+            def d = (ArrowType.Decimal) type
+            if (d.scale != scales[c]) throw new UnsupportedOperationException("column '$c' is a DECIMAL(${d.precision},${d.scale}), not of scale ${scales[c]}")
+            decimals[c] = d
+            fields[c] = DeviceColumn.int64(c, fields[c].nullable, xolve.io.DecimalUnits.largest(d.precision))
+        }
+    }
+
+    /** the files of a table read by name are taken to be alike, but units of another scale would be other numbers */
+    private void checkDecimals(Path f, MessageType schema) {
+        if (table != null) return            // it compares each file's types with the table's
+        decimals.each { String c, ArrowType.Decimal d ->
+            def units = schema.containsField(c) ? xolve.io.DecimalUnits.of(schema.getType(c)) : null
+            // nor can it have more digits: how large the values get is taken from the type
+            if (units == null || units.scale != d.scale || units.precision > d.precision) {
+                throw new UnsupportedOperationException("column '$c' is a DECIMAL(${d.precision},${d.scale}) in ${files[0].fileName}, but is '${schema.containsField(c) ? schema.getType(c) : 'missing'}' in ${f.fileName}")
+            }
+        }
+    }
+
+    /** where a file has the scan's columns: as the first does, though one may keep a DECIMAL in other bytes */
+    private Layout layoutOf(Path f, MessageType schema) {
+        if (table == null && decimals.isEmpty()) return byName
+        checkDecimals(f, schema)
+        new Layout(schema, table == null ? byName.sources : table.sources(f, schema, columns))
     }
 
     Double largest(String column) {
         double most = 0d
         for (Path f : files) {
             def footer = footer(f)
+            checkDecimals(f, footer.fileMetaData.schema)
             List<Integer> selected = selectedGroups(f)
             def source = sources(f, footer)?.get(column)
             if (source != null && source.constant) {
@@ -243,11 +276,19 @@ class ParquetScan implements Scan, FilterableScan, WholeNumberScan {
             }
             for (int bi = 0; bi < footer.blocks.size(); bi++) {
                 if (selected != null && !selected.contains(bi)) continue
-                def stats = footer.blocks[bi].columns.find { it.path.toDotString() == (source == null ? column : source.fileColumn) }?.statistics
+                def chunk = footer.blocks[bi].columns.find { it.path.toDotString() == (source == null ? column : source.fileColumn) }
+                def stats = chunk?.statistics
                 if (stats == null || stats.empty) return null
                 if (!stats.hasNonNullValue()) {
                     if (stats.numNullsSet && stats.numNulls == footer.blocks[bi].rowCount) continue      // nothing but NULLs
                     return null
+                }
+                def units = xolve.io.DecimalUnits.of(chunk.primitiveType)
+                if (units != null) {
+                    Long least = units.bound(stats, true), greatest = units.bound(stats, false)
+                    if (least == null || greatest == null) return null
+                    most = Math.max(most, Math.max(Math.abs((double) least), Math.abs((double) greatest)))
+                    continue
                 }
                 most = Math.max(most, Math.max(Math.abs(((Number) stats.genericGetMin()).doubleValue()), Math.abs(((Number) stats.genericGetMax()).doubleValue())))
             }
@@ -277,6 +318,7 @@ class ParquetScan implements Scan, FilterableScan, WholeNumberScan {
         for (Path f : files) {
             def footer = footer(f)
             def blocks = footer.blocks
+            checkDecimals(f, footer.fileMetaData.schema)
             def sources = sources(f, footer)
             List<Integer> asked = rowGroups == null ? null : rowGroups[f]
             List<Integer> groups = []
@@ -329,6 +371,11 @@ class ParquetScan implements Scan, FilterableScan, WholeNumberScan {
     private static Field arrowField(String name, Type t) {
         boolean nullable = t.repetition == Type.Repetition.OPTIONAL
         if (!t.primitive) throw new UnsupportedOperationException("Nested column '$name' not supported yet")
+        if (xolve.io.DecimalUnits.isDecimal(t)) {
+            def units = xolve.io.DecimalUnits.of(t)
+            if (units == null) throw new UnsupportedOperationException("Column '$name' of type $t not supported yet")
+            return xolve.io.DecimalUnits.field(name, units.precision, units.scale, nullable)
+        }
         switch (t.asPrimitiveType().primitiveTypeName) {
             case PrimitiveType.PrimitiveTypeName.FLOAT: return DeviceColumn.float4(name, nullable)
             case PrimitiveType.PrimitiveTypeName.DOUBLE: return DeviceColumn.float8(name, nullable)
@@ -364,6 +411,7 @@ class ParquetScan implements Scan, FilterableScan, WholeNumberScan {
         long start = System.nanoTime()
         try {
             if (batch == null) {
+                xolve.Query.refuseDecimals(fields)
                 capacity = capacity()
                 batch = new DeviceBatch(capacity)
                 fields.each { name, f ->
@@ -429,7 +477,7 @@ class ParquetScan implements Scan, FilterableScan, WholeNumberScan {
                 io = Executors.newSingleThreadExecutor { Runnable r -> def t = new Thread(r, 'xolve-scan-io'); t.daemon = true; t }
                 pending = io.submit({ -> fetch() } as Callable<RowGroup>)
             }
-            g = pending.get()
+            g = (RowGroup) result(pending)
             if (g != null) pending = io.submit({ -> fetch() } as Callable<RowGroup>)
         } else {
             g = fetch()
@@ -514,7 +562,7 @@ class ParquetScan implements Scan, FilterableScan, WholeNumberScan {
             if (wanted != null && wanted.isEmpty()) continue   // every row group pruned: don't open it
             currentKey = cache != null ? xolve.io.TableCache.fileKey(files[fileIndex]) : null
             def footer = footer(files[fileIndex])
-            fileLayout = byName ?: new Layout(footer.fileMetaData.schema, sources(files[fileIndex], footer))
+            fileLayout = layoutOf(files[fileIndex], footer.fileMetaData.schema)
             def blocks = footer.blocks
             groupCount = blocks.size()
             groupRowCounts = blocks.collect { it.rowCount } as long[]
@@ -594,11 +642,20 @@ class ParquetScan implements Scan, FilterableScan, WholeNumberScan {
         eachColumn(count) { String c -> decodeColumn(c, offset, count, pos) }
     }
 
+    /** what another thread made; what went wrong there (a value or a file Xolve can't read) as it was thrown */
+    private static Object result(Future<?> f) {
+        try {
+            f.get()
+        } catch (java.util.concurrent.ExecutionException e) {
+            throw e.cause
+        }
+    }
+
     /** work on this many rows of each column, in parallel when there are enough */
     private void eachColumn(int count, java.util.function.Consumer<String> work) {
         if (parallel && columns.size() > 1 && count >= 4096) {
             List<Callable<Object>> tasks = columns.collect { String c -> { -> work.accept(c); null } as Callable<Object> }
-            ForkJoinPool.commonPool().invokeAll(tasks).each { it.get() }
+            ForkJoinPool.commonPool().invokeAll(tasks).each { result(it) }
         } else {
             for (String c : columns) work.accept(c)
         }
@@ -670,8 +727,9 @@ class ParquetScan implements Scan, FilterableScan, WholeNumberScan {
             }
         } else if (dc != null && dc.kernelType == 'long') {
             def unit = xolve.io.TimeUnits.of(layout.descriptors[c].primitiveType)
+            def units = xolve.io.DecimalUnits.of(layout.descriptors[c].primitiveType)
             for (int i = offset; i < offset + count; i++) {
-                if (r.currentDefinitionLevel == maxDef) dc.setLong(i, widened ? (long) r.integer : unit == null ? r.long : unit.micros(r.long)) else dc.setNull(i)
+                if (r.currentDefinitionLevel == maxDef) dc.setLong(i, units != null ? units.read(r) : widened ? (long) r.integer : unit == null ? r.long : unit.micros(r.long)) else dc.setNull(i)
                 r.consume()
             }
         } else if (dc != null) {

@@ -122,6 +122,14 @@ class DecimalsTest {
         assert carried.toSorted { it[0] }.collect { it[0..1] } == [[0, rows[0].q / 10d], [1, rows[1].q / 10d], [2, null]]
     }
 
+    /** a BIGINT that kernels read for the filter isn't aggregated by them, in float */
+    @Test
+    void bigintsFilteredAndAdded() {
+        def kept = rows.findAll { it.cents > 5 }
+        assert one('SELECT SUM(cents), MAX(cents), MIN(cents) FROM t WHERE cents > 5') == [[kept.sum { it.cents as BigInteger } as long, kept*.cents.max(), kept*.cents.min()]]
+        assert one('SELECT z, MAX(cents) FROM t WHERE cents > 5 GROUP BY z').toSorted { it[0] } == kept.groupBy { it.z }.sort().collect { z, g -> [z, g*.cents.max()] }
+    }
+
     /** a COUNT and a BIGINT's MAX, computed with on a join's build side, in kernels then */
     @Test
     void countsComputedWithInABuildSide() {
@@ -156,5 +164,6 @@ class DecimalsTest {
         def rows = data()
         check(open(Files.createTempDirectory('xolve-decimals').resolve('t.parquet'), rows), rows, b)
         println "${b.name}: ${VALUES.size()} expressions and ${FILTERS.size()} filters with decimal constants over ${rows.size()} rows, exactly"
+        DecimalColumnsSqlTest.onDevice(b)
     }
 }

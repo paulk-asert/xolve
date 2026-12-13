@@ -63,7 +63,7 @@ class JoinExpandOperator implements Operator {
         buildColumns.each { String c ->
             def v = buildVector(c, table.column(c))
             buildVecs[c] = v
-            outFields[c] = new Field(c, new FieldType(true, v.field.type, null), null)
+            outFields[c] = table.column(c).type == 'bigint' ? DeviceColumn.int64(c, true, table.column(c).largest) : new Field(c, new FieldType(true, v.field.type, null), null)
         }
         stats = new Stats("JoinExpand[${left ? 'left ' : ''}$probeKey -> $table]")
     }
@@ -78,7 +78,7 @@ class JoinExpandOperator implements Operator {
             case 'int': v = new IntVector(name, allocator); break
             case 'float': v = new Float4Vector(name, FieldType.nullable(new ArrowType.FloatingPoint(FloatingPointPrecision.SINGLE)), allocator); break
             case 'double': v = new Float8Vector(name, allocator); break
-            case 'long': v = new BigIntVector(name, allocator); break
+            case 'long': case 'bigint': v = new BigIntVector(name, allocator); break
             case 'timestamp': v = new org.apache.arrow.vector.TimeStampMicroVector(name, allocator); break
             case 'string': v = new VarCharVector(name, allocator); break
             default: throw new UnsupportedOperationException("join: build column $name has a type Xolve can't carry")
@@ -170,7 +170,7 @@ class JoinExpandOperator implements Operator {
         probeIdx = new int[cap]
         buildIdx = new int[cap]
         outFields.each { String name, Field f ->
-            if (DeviceColumn.supports(f.type)) {
+            if (DeviceColumn.supports(f.type) || DeviceColumn.isInt64(f)) {
                 def dc = out.addDevice(new DeviceColumn(allocator, f, cap))
                 outVecs[name] = dc.vector
             } else {
