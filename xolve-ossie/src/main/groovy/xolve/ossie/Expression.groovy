@@ -268,7 +268,8 @@ class Expression {
             switch (fn) {
                 case 'COUNT': return "COUNT(CASE WHEN ($keep AND $x IS NOT NULL) THEN 1 END)"       // x can be a string
                 case 'SUM': case 'MIN': case 'MAX': return "$fn(CASE WHEN $keep THEN $x END)"
-                case 'AVG': return "AVG(CASE WHEN $keep THEN CAST($x AS DOUBLE) END)"
+                case 'AVG': case 'STDDEV': case 'STDDEV_SAMP': case 'STDDEV_POP': case 'VARIANCE': case 'VAR_SAMP': case 'VAR_POP':
+                    return "$fn(CASE WHEN $keep THEN CAST($x AS DOUBLE) END)"
                 default: throw unknown(c)
             }
         }
@@ -288,6 +289,7 @@ class Expression {
             List<String> a = given.collect { sql(it) }
             switch ("$fn/${a.size()}".toString()) {
                 case 'SUM/1': case 'COUNT/1': case 'MIN/1': case 'MAX/1':
+                case 'STDDEV/1': case 'STDDEV_SAMP/1': case 'STDDEV_POP/1': case 'VARIANCE/1': case 'VAR_SAMP/1': case 'VAR_POP/1':
                 case 'LOWER/1': case 'UPPER/1': case 'ABS/1': case 'FLOOR/1': case 'CEIL/1': case 'SQRT/1': case 'NULLIF/2':
                     return "$fn(${a.join(', ')})"
                 case 'AVG/1': return "AVG(CAST(${a[0]} AS DOUBLE))"           // SQL's average of integers is an integer

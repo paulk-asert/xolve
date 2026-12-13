@@ -40,10 +40,16 @@ import org.apache.datasketches.quantilescommon.QuantileSearchCriteria
  */
 @CompileStatic
 class HashAggregate implements Operator {
-    enum Fn { SUM, COUNT, COUNT_STAR, AVG, MIN, MAX, APPROX_COUNT_DISTINCT, APPROX_QUANTILE, HLL_SKETCH, CPC_SKETCH, KLL_SKETCH }
+    enum Fn { SUM, COUNT, COUNT_STAR, AVG, MIN, MAX, VAR_SAMP, VAR_POP, STDDEV_SAMP, STDDEV_POP, APPROX_COUNT_DISTINCT, APPROX_QUANTILE, HLL_SKETCH, CPC_SKETCH, KLL_SKETCH }
 
     /** the aggregates that keep a sketch per group (host only, never fused) */
     static final Set<Fn> SKETCHES = EnumSet.of(Fn.APPROX_COUNT_DISTINCT, Fn.APPROX_QUANTILE, Fn.HLL_SKETCH, Fn.CPC_SKETCH, Fn.KLL_SKETCH)
+
+    /** variances and standard deviations: Welford's running mean and sum of squared differences, per group */
+    static final Set<Fn> SPREADS = EnumSet.of(Fn.VAR_SAMP, Fn.VAR_POP, Fn.STDDEV_SAMP, Fn.STDDEV_POP)
+
+    /** whether a total over parts of the rows can be had from the aggregate of each part (an AVG's from a SUM and a COUNT) */
+    static boolean mergeable(Fn fn) { !(fn in SPREADS) && !(fn in SKETCHES) }
 
     @CompileStatic
     @TupleConstructor
@@ -59,6 +65,16 @@ class HashAggregate implements Operator {
     static Agg avg(String c, String as = null) { new Agg(Fn.AVG, c, as ?: "avg_$c".toString()) }
     static Agg min(String c, String as = null) { new Agg(Fn.MIN, c, as ?: "min_$c".toString()) }
     static Agg max(String c, String as = null) { new Agg(Fn.MAX, c, as ?: "max_$c".toString()) }
+
+    /** the sample variance of the non-null values (divided by n - 1; NULL for fewer than two), as DOUBLE */
+    static Agg variance(String c, String as = null) { new Agg(Fn.VAR_SAMP, c, as ?: "variance_$c".toString()) }
+    /** the variance of a whole population (divided by n) */
+    static Agg variancePop(String c, String as = null) { new Agg(Fn.VAR_POP, c, as ?: "variance_pop_$c".toString()) }
+    /** the sample standard deviation: the square root of {@link #variance} */
+    static Agg stddev(String c, String as = null) { new Agg(Fn.STDDEV_SAMP, c, as ?: "stddev_$c".toString()) }
+    /** the standard deviation of a whole population */
+    static Agg stddevPop(String c, String as = null) { new Agg(Fn.STDDEV_POP, c, as ?: "stddev_pop_$c".toString()) }
+
     static Agg count(String c = null, String as = null) {
         c == null ? new Agg(Fn.COUNT_STAR, null, as ?: 'count') : new Agg(Fn.COUNT, c, as ?: "count_$c".toString())
     }
@@ -112,6 +128,9 @@ class HashAggregate implements Operator {
                 throw new IllegalArgumentException("approxQuantile of ${a.column}: a numeric column, not ${child.outputFields[a.column]?.type}")
             }
             boolean time = a.column != null && DeviceColumn.isTimestamp(child.outputFields[a.column]?.type)
+            if (a.fn in SPREADS && (time || !(child.outputFields[a.column]?.type instanceof ArrowType.FloatingPoint || child.outputFields[a.column]?.type instanceof ArrowType.Int))) {
+                throw new IllegalArgumentException("${a.fn} of ${a.column}: a numeric column, not ${child.outputFields[a.column]?.type}")
+            }
             if (time && a.fn in [Fn.SUM, Fn.AVG]) throw new IllegalArgumentException("${a.fn} of ${a.column}: a TIMESTAMP has no sum; MIN, MAX and COUNT take one")
             if (time && a.fn in [Fn.MIN, Fn.MAX]) {
                 outFields[a.alias] = DeviceColumn.timestamp(a.alias)
@@ -139,6 +158,10 @@ class HashAggregate implements Operator {
     private final LongSlotMap longSlots = new LongSlotMap()
     private final Map<Object, Integer> objSlots = new HashMap<>()
     private double[][] values
+    /** a variance's sum of squared differences from the mean, which is in values (null for the other aggregates) */
+    private double[][] squares
+    /** and its group's first value, which the others are measured from */
+    private double[][] firsts
     private long[][] counts
     /** a TIMESTAMP's smallest or largest per slot: 64 bits, which a double can't hold (null for the other aggregates) */
     private long[][] longs
@@ -156,11 +179,14 @@ class HashAggregate implements Operator {
         values = new double[aggs.size()][1024]
         counts = new long[aggs.size()][1024]
         longs = new long[aggs.size()][]
+        squares = new double[aggs.size()][]
+        firsts = new double[aggs.size()][]
         hlls = new HllSketch[aggs.size()][]
         klls = new KllDoublesSketch[aggs.size()][]
         cpcs = new CpcSketch[aggs.size()][]
         for (int a = 0; a < aggs.size(); a++) {
             if (aggs[a].fn in [Fn.MIN, Fn.MAX] && DeviceColumn.isTimestamp(outFields[aggs[a].alias].type)) longs[a] = new long[1024]
+            if (aggs[a].fn in SPREADS) { squares[a] = new double[1024]; firsts[a] = new double[1024] }
             if (aggs[a].fn in [Fn.APPROX_QUANTILE, Fn.KLL_SKETCH]) klls[a] = new KllDoublesSketch[1024]
             else if (aggs[a].fn == Fn.CPC_SKETCH) cpcs[a] = new CpcSketch[1024]
             else if (aggs[a].fn in SKETCHES) hlls[a] = new HllSketch[1024]
@@ -234,6 +260,7 @@ class HashAggregate implements Operator {
                 values[a] = Arrays.copyOf(values[a], slot * 2)
                 counts[a] = Arrays.copyOf(counts[a], slot * 2)
                 if (longs[a] != null) longs[a] = Arrays.copyOf(longs[a], slot * 2)
+                if (squares[a] != null) { squares[a] = Arrays.copyOf(squares[a], slot * 2); firsts[a] = Arrays.copyOf(firsts[a], slot * 2) }
                 if (hlls[a] != null) hlls[a] = Arrays.copyOf(hlls[a], slot * 2)
                 if (klls[a] != null) klls[a] = Arrays.copyOf(klls[a], slot * 2)
                 if (cpcs[a] != null) cpcs[a] = Arrays.copyOf(cpcs[a], slot * 2)
@@ -260,6 +287,7 @@ class HashAggregate implements Operator {
         }
         def v = batch.vector(aggs[a].column)
         if (fn in SKETCHES) { sketch(a, v, slots, n); return }
+        if (fn in SPREADS) { spread(a, v, slots, n); return }
         if (longs[a] != null) {
             long[] best = longs[a]
             boolean least = fn == Fn.MIN
@@ -284,6 +312,40 @@ class HashAggregate implements Operator {
                 if (s < 0 || v.isNull(row)) continue
                 cnt[s]++
                 if (fn != Fn.COUNT) update(fn, vals, s, numberAt(v, row))
+            }
+        }
+    }
+
+    /**
+     * Welford's method: the mean so far, and the sum of squared differences from it. The sum of squares less
+     * the square of the sum would be quicker, and all rounding error for values far from 0 and close together.
+     * Values are taken from the group's first, which keeps the mean small too.
+     */
+    private void spread(int a, FieldVector v, int[] slots, int n) {
+        double[] mean = values[a], sq = squares[a], first = firsts[a]
+        long[] cnt = counts[a]
+        if (v instanceof Float4Vector) {
+            Float4Vector f = v
+            for (int row = 0; row < n; row++) {
+                int s = slots[row]
+                if (s < 0 || f.isNull(row)) continue
+                long c = ++cnt[s]
+                double x = f.get(row)
+                if (c == 1L) { first[s] = x; x = x - x } else x -= first[s]      // x - x: 0, or NaN for an infinity
+                double d = x - mean[s]
+                mean[s] += d / c
+                sq[s] += d * (x - mean[s])
+            }
+        } else {
+            for (int row = 0; row < n; row++) {
+                int s = slots[row]
+                if (s < 0 || v.isNull(row)) continue
+                long c = ++cnt[s]
+                double x = numberAt(v, row)
+                if (c == 1L) { first[s] = x; x = x - x } else x -= first[s]
+                double d = x - mean[s]
+                mean[s] += d / c
+                sq[s] += d * (x - mean[s])
             }
         }
     }
@@ -532,6 +594,12 @@ class HashAggregate implements Operator {
                 }
                 else if (fn in [Fn.COUNT, Fn.COUNT_STAR]) ((BigIntVector) v).setSafe(row, count)
                 else if (count == 0) v.setNull(row)
+                else if (squares[a] != null) {
+                    boolean sample = fn in [Fn.VAR_SAMP, Fn.STDDEV_SAMP]
+                    double variance = squares[a][row] / (sample ? count - 1 : count)
+                    if (sample && count == 1) v.setNull(row)          // one value says nothing about the spread of the rest
+                    else ((Float8Vector) v).setSafe(row, fn in [Fn.STDDEV_SAMP, Fn.STDDEV_POP] ? Math.sqrt(variance) : variance)
+                }
                 else if (longs[a] != null) ((TimeStampMicroVector) v).setSafe(row, longs[a][row])
                 else ((Float8Vector) v).setSafe(row, fn == Fn.AVG ? values[a][row] / count : values[a][row])
             }

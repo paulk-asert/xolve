@@ -602,6 +602,10 @@ projections, merged projections). Then:
   which fuses them (the fused GPU/CPU aggregate when the key and types allow). What follows the
   GROUP BY (HAVING, expressions over aggregates, ORDER BY, LIMIT) runs on the host over the few
   result rows, through `RowEvaluator`;
+* `STDDEV` and `VARIANCE`, with their `_SAMP` and `_POP` forms (`stddev('price')` and so on in the `Query` API), are computed on the
+  host in double, by Welford's method on each value less its group's first. A sum of squares would be quicker and could fuse, but for
+  values far from zero and close together it keeps no correct digits. They are DOUBLE whatever they are of, where Calcite's own give a whole number
+  for an INTEGER. `SpreadTest` compares them with exact decimal arithmetic, to 12 digits. By region over 4M rows: 34 ms, against 19 ms for a fused SUM;
 * joins become `Query.join` (§5u; below, "Joins");
 * refused, with the reason: joins other than equi-joins on integer and string keys, correlated subqueries
   Calcite can't decorrelate, strings in expressions (string columns can pass through and be grouped on), `IS NULL` on a string column, integer or DECIMAL arithmetic (Xolve's
@@ -1132,6 +1136,9 @@ What it buys: `price > 90 AND qty BETWEEN 5 AND 8` hands DataFusion 399,177 rows
 buffers are lent, not copied); the floor is Xolve's scan, and pushdown adds a filter kernel to it.
 Pushdown pays where what DataFusion does next with each row is expensive (joins, strings, sorts),
 and it is what lets a Xolve table carry DataFusion's filters into a fused GPU query.
+
+A GROUP BY with a variance, a standard deviation or a sketch is computed in one partition, since their parts can't be
+added up. (Until 13 December 2026 a sketch's were: four partitions gave four times the distinct count.)
 
 **Not done:** real partitions once DataFusion Java supports them, partitions finer than a row
 group (page ranges), choosing GPU batch sizes automatically (per-backend batch sizes are roadmap item 2), and the
@@ -4249,7 +4256,7 @@ GROUP BY, with Calcite giving its type.
 **FILTER, DISTINCT and percentiles.** Xolve SQL refuses them, and Ossie requires them. `FILTER (WHERE p)` becomes the CASE
 that the specification gives as its equal. `COUNT(DISTINCT x)` is a query of its own, grouped by `x` as well, with the
 values counted here, 0.0 and -0.0 as one. MEDIAN, `PERCENTILE_CONT` and `PERCENTILE_DISC` are the same query with a count
-of each value, read off in order. So they are all exact, and hold every distinct value in memory.
+of each value, read off in order. So they are all exact, and hold every distinct value in memory. `STDDEV` and `VARIANCE` are Xolve SQL's (§5h).
 
 **Dates and case.** `DATE_TRUNC`, `DATEADD`, `DATEDIFF` (boundaries crossed, not whole months elapsed), `EXTRACT`,
 `LOWER`, `UPPER`, `LENGTH`, `TRIM`, `LTRIM`, `RTRIM`, `LEFT` and `SUBSTRING` (from a constant position of 1 or more) are Xolve's own (§5zm), with Ossie's meaning: its weeks start on a Monday, day 1. Its grammar reads the
@@ -4295,7 +4302,7 @@ reported none; the tool's description now says that a missing value is NULL, and
 runs of one small model on questions that use the example model's synonyms: they show what can happen, not how often.
 
 **Not done.**
-* The rest of the expression language that Ossie requires: STDDEV and VARIANCE, `||` and the other string
+* The rest of the expression language that Ossie requires: `||` and the other string
   functions, `ROUND`, times and timestamps, window functions.
 * Layer 2, ontologies, and metrics over a source that has measures of its own.
 * Tests of NULL on a string field of a joined dataset, which Xolve's kernels refuse.
@@ -4472,8 +4479,8 @@ builds on.
      marked as generated in the plan.
 23. **Superset:** a chart over a time column, now that the grains are there (§5s, §5zm), and joins.
 24. **Apache Ossie (incubating)** (§5zzb passes Ossie's wide table suite and offers the metrics to agents through MCP, a
-    spike): enough to follow the specification until it settles. Left of the required language: STDDEV and
-    VARIANCE, the other string functions, `ROUND`, times and timestamps (the kernels have them now,
+    spike): enough to follow the specification until it settles. Left of the required language: the
+    other string functions, `ROUND`, times and timestamps (the kernels have them now,
     §5zm), and window functions. The fraud
     demo's outputs (expected frauds, amount at risk) would make a model to show it with. Superset
     needs a design of its own: in Ossie a model isn't a SQL table. Ossie has no release yet, so each

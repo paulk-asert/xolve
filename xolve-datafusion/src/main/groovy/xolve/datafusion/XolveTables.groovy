@@ -69,13 +69,14 @@ class XolveTables {
      * row groups ({@code name__xolve_p0}, ...) under a {@code UNION ALL} view called {@code name}:
      * DataFusion runs a union's inputs as separate partitions, side by side, and pushes projections
      * and filters through it into each. If the query ends in a GROUP BY, each partition computes
-     * partial aggregates and the view merges them (an AVG travels as a SUM and a COUNT).
+     * partial aggregates and the view merges them (an AVG travels as a SUM and a COUNT); a GROUP BY with a variance or a sketch is one partition.
      */
     static void register(SessionContext ctx, String name, Supplier<Query> query, Backend backend = Query.backend('auto'),
                          int partitions = DEFAULT_PARTITIONS) {
         def sample = query.get()
         List<Map<Path, List<Integer>>> groups = split(sample.files, partitions, sample.format)
-        if (groups.size() <= 1) {
+        // the parts of a variance or a sketch can't be added up: one partition computes them
+        if (groups.size() <= 1 || (sample.aggregate && !sample.aggregates.every { HashAggregate.mergeable(it.fn) })) {
             ctx.registerTable(name, new Provider(query, backend))
             return
         }

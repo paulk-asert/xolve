@@ -35,6 +35,7 @@ datasets:
       - {name: secret, expression: {sql: tax}, extended_metadata: {hidden: true}}
     metrics:
       - {name: n, expression: {sql: COUNT(*)}}
+      - {name: pairs, expression: {sql: 'COUNT(DISTINCT region, secret)'}}
   - name: regions
     source: geo.regions
     fields:
@@ -91,12 +92,14 @@ metrics:
         def metrics = (s.metrics as List<Map>).collectEntries { [it.name, it] }
         assert metrics.keySet() == ['sales.gross_revenue', 'sales.net_revenue', 'sales.sale_count', 'sales.average_basket', 'sales.median_price', 'sales.price_spread'] as Set
         assert metrics['sales.net_revenue'].ai_context.synonyms.contains('turnover') && metrics['sales.net_revenue'].desired_direction == 'higher_is_better'
-        assert !metrics['sales.net_revenue'].unavailable && !metrics['sales.median_price'].unavailable && metrics['sales.price_spread'].unavailable.contains('STDDEV')
+        assert !metrics['sales.net_revenue'].unavailable && !metrics['sales.median_price'].unavailable && !metrics['sales.price_spread'].unavailable
         assert !(s.dimensions as List<Map>)*.name.contains('sales.id')                     // hidden
-        assert t.contains('instructions: Revenue is always net_revenue') && t.contains('also called revenue, sales, turnover') && t.contains('NOT AVAILABLE HERE')
+        assert t.contains('instructions: Revenue is always net_revenue') && t.contains('also called revenue, sales, turnover') && !t.contains('NOT AVAILABLE HERE')
 
-        def two = ((Map) call('list_metrics', [model: 'regions_model']).structuredContent()).metrics as List<Map>
-        assert two.collectEntries { [it.name, it.reaches] } == ['sales.n': ['sales', 'regions'], 'regions.region_count': ['regions'], sales_per_region: ['regions']]
+        def other = call('list_metrics', [model: 'regions_model'])
+        def two = ((Map) other.structuredContent()).metrics as List<Map>
+        assert two.find { it.name == 'sales.pairs' }.unavailable.contains('COUNT(DISTINCT') && text(other).contains('NOT AVAILABLE HERE')
+        assert two.findAll { !it.unavailable }.collectEntries { [it.name, it.reaches] } == ['sales.n': ['sales', 'regions'], 'regions.region_count': ['regions'], sales_per_region: ['regions']]
     }
 
     @Test
@@ -125,8 +128,8 @@ metrics:
         assert e.isError() && text(e).startsWith('E_NO_PATH:')
         e = call('query_metrics', [model: 'sales_model', metrics: ['sales.profit']])
         assert e.isError() && text(e).startsWith('E_NAME_NOT_FOUND:')
-        e = call('query_metrics', [model: 'sales_model', metrics: ['sales.price_spread']])
-        assert e.isError() && text(e).startsWith("Xolve can't run this:") && text(e).contains('STDDEV')
+        e = call('query_metrics', [model: 'regions_model', metrics: ['sales.pairs']])
+        assert e.isError() && text(e).startsWith("Xolve can't run this:") && text(e).contains('COUNT(DISTINCT')
         e = call('list_metrics', [model: 'nothing'])
         assert e.isError()
         // hidden isn't secret: it can still be named

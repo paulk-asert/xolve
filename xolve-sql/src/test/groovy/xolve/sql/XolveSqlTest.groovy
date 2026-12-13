@@ -105,6 +105,9 @@ class XolveSqlTest {
         "SELECT UPPER(r.name) AS u, COUNT(*) AS n FROM sales s JOIN regions r ON s.region = r.region WHERE LOWER(r.name) <> 'region 3' GROUP BY UPPER(r.name)",
         "SELECT id, LOWER(word) AS l, UPPER(word) AS u FROM words",
         "SELECT id FROM words WHERE LOWER(word) = 'straße' OR UPPER(word) = 'ÇA'",
+        // spreads (as DOUBLE, whatever they are of: Calcite's have the argument's type)
+        'SELECT region, STDDEV(CAST(price AS DOUBLE)) AS a, STDDEV_POP(CAST(qty AS DOUBLE)) AS b, VAR_SAMP(CAST(price * qty AS DOUBLE)) AS c, VAR_POP(CAST(id AS DOUBLE)) AS d, COUNT(*) AS n FROM sales WHERE price > 20 GROUP BY region',
+        'SELECT category, VARIANCE(CAST(price AS DOUBLE)) / AVG(CAST(price AS DOUBLE)) AS r FROM sales GROUP BY category HAVING STDDEV_SAMP(CAST(price AS DOUBLE)) > 1',
         // parts of strings, and their lengths
         'SELECT id, SUBSTRING(word FROM 2 FOR 3) AS a, SUBSTRING(word FROM 4) AS b, SUBSTRING(word FROM 1 FOR 0) AS c, SUBSTRING(word FROM 100) AS d FROM words',
         'SELECT id, SUBSTRING(word FROM 0 FOR 3) AS a, SUBSTRING(word FROM -2 FOR 4) AS b, SUBSTRING(word FROM -5 FOR 2) AS c, SUBSTRING(word, 2, 2147483647) AS d FROM words',
@@ -391,6 +394,30 @@ class XolveSqlTest {
         assert one('LEFT(s, 2)') == ['a😀', '😀😀', '日本', null, '\tx'] && one('LEFT(s, -1)') == ['', '', '', null, '']
         def said = sql.explain("SELECT SUBSTRING(s FROM 2) AS a, COUNT(*) AS n FROM faces WHERE LENGTH(s) > 2 GROUP BY SUBSTRING(s FROM 2)")
         assert said.contains('SUBSTRING(s FROM 2) AS') && said.contains('CHAR_LENGTH(s) AS')
+    }
+
+    @Test
+    void spreadsAreDoublesAndExactFarFromZero() {
+        // whole numbers near two billion, where a sum of squares keeps none of the digits that matter
+        def values = (0..<5_000).collect { int i -> 2_000_000_000 + (i * 7919) % 11 }
+        write(dir.resolve('far.parquet'), 'message f { required int32 k; optional int32 v; optional double x; }',
+                values.withIndex().collect { int v, int i -> [k: i == 4_999 ? 99 : i % 3, v: i % 10 == 4 ? null : (Object) v, x: i % 10 == 4 ? null : (Object) (v + 0.25d)] })
+        def sql = new XolveSql().table('far', dir.resolve('far.parquet'))
+        def r = sql.execute('SELECT k, VAR_POP(v) AS a, VARIANCE(v) AS b, STDDEV(v) AS c, STDDEV_POP(x) AS d, COUNT(v) AS n, STDDEV(v) * 2 AS e FROM far GROUP BY k ORDER BY k', new CpuBackend())
+        assert r.rows.size() == 4
+        r.rows.each { List row ->
+            def of = values.withIndex().findAll { v, i -> (i == 4_999 ? 99 : i % 3) == row[0] && i % 10 != 4 }.collect { v, i -> v as BigDecimal }
+            assert row[5] == of.size()
+            def n = of.size(), total = of.sum() as BigDecimal
+            double exact = of.sum { (it * n - total) ** 2 }.divide((n as BigDecimal) ** 3, java.math.MathContext.DECIMAL64).doubleValue()
+            def close = { double a, double b -> Math.abs(a - b) <= 1e-9 * Math.max(b, 1e-30d) }
+            assert close(row[1], exact) && close(row[4], Math.sqrt(exact)), "$row, $exact"
+            if (n == 1) { assert row[0] == 99 && row[2] == null && row[3] == null && row[6] == null && row[1] == 0d; return }
+            assert close(row[2], exact * n / (n - 1)) && close(row[3], Math.sqrt(exact * n / (n - 1))) && close(row[6], 2 * Math.sqrt(exact * n / (n - 1)))
+        }
+        assert sql.execute('SELECT STDDEV(v) AS a, VAR_POP(v) AS b FROM far WHERE k = 7', new CpuBackend()).rows == [[null, null]]
+        assert sql.plan('SELECT stddev(v) AS a FROM far').types*.name() == ['DOUBLE']
+        try { sql.execute('SELECT STDDEV(DISTINCT v) FROM far', new CpuBackend()); assert false } catch (RexToXolve.Refused e) { assert e.message.contains('DISTINCT') }
     }
 
     /** constants in any script: Calcite's own default is ISO-8859-1, so plain Groovy says what's right */

@@ -402,7 +402,7 @@ class XolveSql {
                         .withCaseSensitive(false))
                 // the standard functions, and TANH (a library function in Calcite; Xolve has a kernel for it)
                 .operatorTable(org.apache.calcite.sql.util.SqlOperatorTables.chain(
-                        org.apache.calcite.sql.fun.SqlStdOperatorTable.instance(),
+                        SpreadFunctions.STANDARD, SpreadFunctions.TABLE,
                         org.apache.calcite.sql.util.SqlOperatorTables.of(org.apache.calcite.sql.fun.SqlLibraryOperators.TANH),
                         StringFunctions.TABLE,
                         // the ST_ functions (OGC names, as Sedona's): Xolve runs a point against a constant geometry
@@ -840,6 +840,10 @@ class XolveSql {
             case SqlKind.MIN: return HashAggregate.min(column, alias)
             case SqlKind.MAX: return HashAggregate.max(column, alias)
             case SqlKind.COUNT: return HashAggregate.count(column, alias)
+            case SqlKind.STDDEV_SAMP: return HashAggregate.stddev(column, alias)
+            case SqlKind.STDDEV_POP: return HashAggregate.stddevPop(column, alias)
+            case SqlKind.VAR_SAMP: return HashAggregate.variance(column, alias)
+            case SqlKind.VAR_POP: return HashAggregate.variancePop(column, alias)
         }
         throw new RexToXolve.Refused("aggregate ${call.aggregation.name}")
     }

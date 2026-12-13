@@ -63,6 +63,9 @@ datasets:
       - {name: this_year, expression: {sql: COUNT(*) FILTER (WHERE YEAR(day) = YEAR(CURRENT_DATE))}}
       - {name: freshness, expression: {sql: 'DATEDIFF(day, MAX(day), CURRENT_DATE)'}}
       - {name: spread, expression: {sql: STDDEV(price)}}
+      - {name: cents_pop, expression: {sql: VAR_POP(cents)}}
+      - {name: dear_spread, expression: {sql: STDDEV_POP(cents) FILTER (WHERE price > 90)}}
+      - {name: relative_spread, expression: {sql: STDDEV_SAMP(price) / AVG(price)}}
       - {name: weekend, expression: {sql: COUNT(*) FILTER (WHERE EXTRACT(DAYOFWEEK FROM day) > 5)}}
       - {name: pairs, expression: {sql: 'COUNT(DISTINCT shop, line)'}}
       - {name: foreign, expression: {nonportable_dialects: [{dialect: SNOWFLAKE, sql: SUM(x)}]}}
@@ -263,6 +266,19 @@ metrics:
     }
 
     @Test
+    void standardDeviationsAndVariances() {
+        def variance = { List v, int less -> def x = v.findAll { it != null }.collect { (double) it }; if (x.size() <= less) return null; double m = x.sum() / x.size(); x.sum { (it - m) * (it - m) } / (x.size() - less) }
+        def root = { Double v -> v == null ? null : Math.sqrt(v) }
+        def spread = { root(variance(it*.s_price, 1)) }, pop = { variance(it*.s_cents, 0) }, dear = { root(variance(it.findAll { r -> r.s_price != null && r.s_price > 90f }*.s_cents, 0)) }
+        def relative = { def p = it*.s_price.findAll { x -> x != null }; def s = spread(it); s == null ? null : s / (sum(p) / p.size()) }
+        check([dimensions: ['shops.name'], metrics: ['sales.spread', 'sales.cents_pop', 'sales.dear_spread', 'sales.relative_spread']], { [it.h?.h_name] }, [spread, pop, dear, relative])
+        // with a DISTINCT beside it the metrics come from two queries
+        check([metrics: ['sales.spread', 'sales.shops']], { [] }, [spread, { it*.s_shop.findAll { x -> x != null }.unique().size() }])
+        def none = shop().query(metrics: ['sales.spread', 'sales.cents_pop'], filters: ['sales.id = 5']).rows
+        assert none[0][0] == null && none[0][1] == 0d             // one sale: no spread to estimate, and none in it
+    }
+
+    @Test
     void partsOfStrings() {
         ['LEFT(sales.kind, 2)': { it.take(2) }, 'SUBSTRING(sales.kind, 2, 2)': { it.length() < 2 ? '' : it.substring(1, Math.min(3, it.length())) }, 'SUBSTRING(sales.kind, 3)': { it.length() < 3 ? '' : it.substring(2) },
          'TRIM(sales.kind)': { it.trim() }, 'LTRIM(sales.kind)': { it.stripLeading() }, 'RTRIM(sales.kind)': { it.stripTrailing() }].each { String e, Closure f ->
@@ -345,7 +361,7 @@ metrics:
 
     @Test
     void declinesWithTheReason() {
-        [pairs: 'COUNT(DISTINCT shop, line)', spread: 'STDDEV', middle_day: 'other than numbers', foreign: 'no portable expression'].each { String m, String why ->
+        [pairs: 'COUNT(DISTINCT shop, line)', middle_day: 'other than numbers', foreign: 'no portable expression'].each { String m, String why ->
             def e = assertThrows(OssieException) { shop().query(metrics: ["sales.$m"]) }
             assert e.code == OssieException.DECLINED && e.message.contains(why)
         }

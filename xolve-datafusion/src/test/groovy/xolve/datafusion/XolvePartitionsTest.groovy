@@ -12,6 +12,7 @@ import org.apache.datafusion.ScanArgs
 import org.apache.datafusion.SessionContext
 import org.apache.datafusion.TableProvider
 import xolve.Query
+import xolve.ops.HashAggregate
 import xolve.exec.CpuBackend
 import xolve.io.SalesData
 import org.junit.jupiter.api.BeforeAll
@@ -133,6 +134,21 @@ class XolvePartitionsTest {
                     assert many.tableSchema('agg').fields*.name == one.tableSchema('agg').fields*.name
                 }
             }
+        }
+    }
+
+    /** an estimate of distinct values isn't the sum of the partitions' estimates */
+    @Test
+    void whatCannotBeMergedIsComputedInOnePartition() {
+        def b = new CpuBackend()
+        Supplier<Query> q = { -> Query.parquet(sales).aggregate(['region'], HashAggregate.approxCountDistinct('category', 'kinds'), HashAggregate.approxQuantile('price', 0.5d, 'middle'), HashAggregate.stddev('price', 'spread'), count()) }
+        new SessionContext().withCloseable { ctx ->
+            XolveTables.register(ctx, 'q', q, b, 4)
+            def expected = q.get().execute(b).rows.collect { r -> [r.region, r.kinds, r.middle, r.spread, r.count] }.sort { it[0] }
+            def got = run(ctx, 'SELECT * FROM q ORDER BY region')
+            assert got.collect { it[0, 1, 3, 4] } == expected.collect { it[0, 1, 3, 4] }
+            // a KLL sketch picks what it keeps at random: near, not the same
+            [got, expected].transpose().each { g, e -> assert Math.abs(g[2] - e[2]) < 8 }
         }
     }
 
