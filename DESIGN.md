@@ -958,8 +958,24 @@ the CPU.
   * row-group pruning (§5w), the fused aggregate's key range (§5d) and the table cache (§5zq) go by the
     file's own column too;
   * an older snapshot is read in its own schema.
-* **Refused, with the reason, rather than read wrongly:** data files with row-level deletes
-  (format v2 position or equality deletes), and files that aren't Parquet.
+* **Rows deleted by position are left out by the scan:** deletion vectors (format v3) and position
+  delete files (v2). Iceberg's own loader reads them, when the table is planned, into a bitmap of row
+  positions for each data file (`FieldIdFormat.deletedRows`).
+* **Refused, with the reason, rather than read wrongly:** data files with equality deletes (which name
+  values, not positions), and files that aren't Parquet.
+
+**Deleted rows leave in the scan, not in a mask.** The plan was a bitmap that kernels read, like the
+selection a filter writes. But a selection on the scan's batches is a rule every reader of them must
+follow. The fused aggregate (§5d), for one, has its filter in its own kernel and takes no selection,
+and an operator that forgot would count deleted rows with nothing to show for it. So `ParquetScan`
+decodes a run of rows, then closes the gaps in place (`Compaction.keep`): each run of live rows moves
+down to follow the one before. The batches that leave it have no deleted rows, so everything after
+it is right as it stands, on either backend. Also:
+* row groups without deletes cost nothing extra, and one whose rows are all deleted isn't read;
+* the table cache (§5zq) holds row groups whole, so snapshots with different deletes share them;
+* row-group pruning still holds: statistics that cover deleted rows too can only keep more;
+* a SQL table has the deletes of when it was loaded. A WHERE makes Iceberg plan the files again, and if
+  one of them has had more rows deleted since, the query stops and asks for the table to be loaded again.
 
 At first Xolve matched by name, and refused a file that lacked one of the schema's names. That check
 wasn't enough: with a column dropped and added again, or two names swapped, every name was there and
@@ -968,8 +984,11 @@ the answer was wrong (1,789 rows with a `qty`, where Iceberg's reader gives none
 
 `XolveIcebergTest` checks Xolve against Iceberg's own generic reader on a v2 table partitioned by
 region, with two snapshots written by Iceberg's own Parquet writer (`SalesTable`). It covers
-partition pruning (2 of 16 files for `region = 3`), SQL with `IN`, time travel to the first
-snapshot, and the refusal of a position delete file. `SchemaEvolutionTest` changes a table's schema
+partition pruning (2 of 16 files for `region = 3`), SQL with `IN`, and time travel to the first
+snapshot. `RowDeletesTest` compares every cell after position deletes, deletion vectors replacing one
+another, a v2 table upgraded to v3, and schema changes between deletes, at older snapshots too.
+`DeletedRowsTest` (core) covers every column type and the operators that read a scan's batches, with few
+deletes and many, scattered and in runs. `SchemaEvolutionTest` changes a table's schema
 seven times, appending after each change, and compares every cell with Iceberg's reader each time,
 without the table cache, filling it and from it. It also covers initial defaults, partition columns
 left out of the files, files without ids, older snapshots, and filters and GROUP BYs over columns only
@@ -985,7 +1004,20 @@ reader given the same pruning expression, then Groovy for the arithmetic):
 
 Same groups and exact counts; sums agree within 1e-6.
 
-**Not done:** row-level deletes (applying position and equality deletes during the scan), columns of
+The same with rows deleted at random by deletion vectors (`deletes=0.1`; best of 10, so the first line
+is lower than the table above). Scattered deletes are the hard case: at 10%, a run of live rows is
+about 10 long.
+
+| rows deleted | all partitions | Iceberg's reader | two partitions | Iceberg's reader |
+|---|---|---|---|---|
+| none | 49 ms | 961 ms | 14 ms | 284 ms |
+| 1% | 58 ms | 1,070 ms | 15 ms | 339 ms |
+| 10% | 70 ms | 960 ms | 19 ms | 309 ms |
+| 50% | 78 ms | 828 ms | 20 ms | 256 ms |
+
+Reading the deletion vectors is part of loading the table, for Xolve, and isn't in its times.
+
+**Not done:** equality deletes, columns of
 types the scan doesn't decode (DECIMAL, timestamps, nested ones: left out of SQL tables, refused when
 a query reads one), and Iceberg's REST or other catalogs.
 
@@ -2280,12 +2312,15 @@ splits and runs the query on them, fused, on the GPU or the CPU.
   names.
 * **Refused, with the reason, rather than read wrongly:** a split that needs a merge on read (a
   bucket with more than one sorted run: the message suggests a full compaction, or the table's
-  read-optimized view `t$ro`), a split with deletion vectors, and files that aren't Parquet or are read
+  read-optimized view `t$ro`), and files that aren't Parquet or are read
   in part.
 * **Columns are found by field id**, as for Iceberg (§5m): renames, reordering, columns dropped and
   added, INT widened to BIGINT and FLOAT to DOUBLE. Paimon allows other type changes too (FLOAT to
   STRING, or to a shorter VARCHAR, which cuts old values short); files written before one of those are
   refused. Paimon's writer gives its columns ids; a file without them is read by name if it was written with the current schema, else refused.
+* **Deletion vectors** are applied as for Iceberg (§5m): Paimon's library reads each file's (32- or 64-bit),
+  and the scan leaves those rows out. A primary-key table with `deletion-vectors.enabled` can then be
+  read without a full compaction, as Paimon reads it.
 * **The read-optimized view** (`t$ro`) reads only the compacted files, so a primary-key table that
   has had updates since its last full compaction can still be read, as of that compaction.
 * **Time travel**: `plan(null, snapshotId)` reads an older snapshot.
@@ -2294,7 +2329,7 @@ splits and runs the query on them, fused, on the GPU or the CPU.
 into a filesystem catalog (`PaimonSales`): partition pruning (2 of 16 files for `region == 3 &&
 price > 20`), SQL with `IN` (4 of 16), time travel, a primary-key table refused before its full
 compaction and read after it (one file per bucket, with the updates applied), the read-optimized
-view after later updates, the refusal of deletion vectors, and every cell after a series of schema
+view after later updates, every cell of a table with deletion vectors (both kinds, and at each snapshot), and every cell after a series of schema
 changes.
 
 `./gradlew :xolve-paimon:paimonDemo -Pargs="rows=2000000"` (an append table partitioned by region,
@@ -2307,8 +2342,7 @@ changes.
 
 Same groups and exact counts; sums agree within 1e-6.
 
-**Not done:** splits that need a merge on read, deletion vectors (with Iceberg's, roadmap item 11's
-second step), ORC files, and the device (roadmap items 9 and 12).
+**Not done:** splits that need a merge on read, ORC files, and the device (roadmap items 9 and 12).
 
 ## 5zd. Built: start-up, with a Leyden AOT cache and an on-disk kernel cache
 
@@ -4305,9 +4339,9 @@ builds on.
    Hadoop client that Xolve's reads avoid (§5p).
 11. **Iceberg, toward v4 column updates** (§5m), in this order:
     1. ~~reading columns by field id (schema evolution, and needed for column files)~~: built (§5m);
-    2. v3 deletion vectors, applied as a kernel mask: a bitmap of positions, like the mask Xolve's
-       filters already write. This also lifts the refusal of most deleted rows, since a v4 column
-       update folds earlier deletes, equality deletes included, into the file's deletion vector;
+    2. ~~v3 deletion vectors~~: built, with v2 position deletes (§5m). The scan drops the rows, rather
+       than kernels reading a mask. Equality deletes are still refused, but a v4 column update folds earlier
+       deletes, those included, into the file's deletion vector;
     3. reading v4 column files. A column file holds every row of its base file, in order, so
        stitching is substituting the column's buffer, with no copy where row groups line up and
        batches cut at both files' boundaries where they don't. Row-group pruning (§5w) must use
@@ -4317,9 +4351,8 @@ builds on.
        `_last_updated_sequence_number` for row lineage), once Iceberg's writer API for them lands.
     Format v4 isn't adopted yet; until each step lands, Xolve refuses such tables with the reason.
 12. **Apache Paimon tables** (§5zc reads append tables, merge-free primary-key splits and the
-    read-optimized view): splits that need a merge on read, deletion vectors (item 11's second
-    step serves both formats), then the device: cuDF reading and compacting,
-    as item 9 has.
+    read-optimized view): splits that need a merge on read (deletion vectors are built), then the
+    device: cuDF reading and compacting, as item 9 has.
 13. **Spark:** the partial aggregate is done inside Xolve's node, on the host in double (§5zg).
     Still to do:
     * the partial aggregate on the device where it has fp64 (an Intel GPU, then NVIDIA). On the

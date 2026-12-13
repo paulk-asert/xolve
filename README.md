@@ -186,8 +186,8 @@ are in its header comment).
 | `xolve-orc/` | Apache ORC files through ORC's Java library, under the same queries as Parquet (fused kernels, partitions by stripe) and as Xolve SQL tables (`OrcTable`), see DESIGN.md §5q |
 | `xolve-opendal/` | Apache OpenDAL as java.nio file systems: Parquet on S3, GCS, Azure (and OpenDAL's memory and fs services) wherever Xolve takes a Path, see DESIGN.md §5p |
 | `xolve-datafusion/` | Apache DataFusion Java as a peer engine: DataFusion's SQL over Xolve tables (scans or whole Xolve queries), with filter pushdown and parallel partitions (by row group), see DESIGN.md §5n |
-| `xolve-iceberg/` | Apache Iceberg 1.12 tables: Iceberg plans and prunes the files, Xolve scans them; SQL over Iceberg tables, see DESIGN.md §5m |
-| `xolve-paimon/` | Apache Paimon 2.1 tables: Paimon plans and prunes the splits, Xolve scans those that need no merge; SQL over Paimon tables, see DESIGN.md §5zc |
+| `xolve-iceberg/` | Apache Iceberg 1.12 tables: Iceberg plans and prunes the files, Xolve scans them, less the rows deleted by position; SQL over Iceberg tables, see DESIGN.md §5m |
+| `xolve-paimon/` | Apache Paimon 2.1 tables: Paimon plans and prunes the splits, Xolve scans those that need no merge, deletion vectors applied; SQL over Paimon tables, see DESIGN.md §5zc |
 | `xolve-kyuubi/` | Xolve as an Apache Kyuubi JDBC engine (a dialect over its Arrow Flight SQL service), demonstrated beside Apache Doris behind one Kyuubi server, see DESIGN.md §5zh |
 | `xolve-fluss/` | Apache Fluss 1.0 log tables, read as Fluss's own Arrow batches (a bounded snapshot), tested on Fluss's in-process cluster, see DESIGN.md §5zi |
 | `xolve-ignite/` | Apache Ignite 2 caches (a spike): GROUP BYs run by Xolve on the nodes that hold the partitions, and merged; with `xolve-jitnn`, k-means the same way, see DESIGN.md §5zza |

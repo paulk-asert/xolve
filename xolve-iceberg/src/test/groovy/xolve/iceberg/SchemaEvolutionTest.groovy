@@ -97,10 +97,11 @@ class SchemaEvolutionTest {
                 : v instanceof LocalDate ? (int) v.toEpochDay() : v
     }
 
+    /** the rows as Iceberg reads them (from files with deletes, it adds a _pos column) */
     static List<Map<String, Object>> iceberg(Table t, Long snapshot = null) {
         def read = IcebergGenerics.read(t)
         if (snapshot != null) read = read.useSnapshot(snapshot)
-        read.build().withCloseable { rows -> rows.collect { r -> r.struct().fields().collectEntries { f -> [f.name(), plain(r.getField(f.name()))] } } }.sort { it.id }
+        read.build().withCloseable { rows -> rows.collect { r -> r.struct().fields().findAll { it.name() != '_pos' }.collectEntries { f -> [f.name(), plain(r.getField(f.name()))] } } }.sort { it.id }
     }
 
     static List<Map<String, Object>> xolve(Query q) {

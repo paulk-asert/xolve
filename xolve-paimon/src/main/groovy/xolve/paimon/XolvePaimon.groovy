@@ -6,6 +6,7 @@ import org.apache.calcite.rel.type.RelDataTypeFactory
 import org.apache.calcite.sql.type.SqlTypeName
 import org.apache.paimon.catalog.Catalog
 import org.apache.paimon.catalog.Identifier
+import org.apache.paimon.deletionvectors.DeletionVector
 import org.apache.paimon.predicate.Predicate
 import org.apache.paimon.predicate.PredicateBuilder
 import org.apache.paimon.table.FileStoreTable
@@ -45,9 +46,9 @@ import java.nio.file.Path
  * </pre>
  * A split is read only when Paimon says its files can be read as they are
  * ({@link DataSplit#convertToRawFiles}): an append table's, or a primary-key table's bucket after a
- * full compaction. Refused, with the reason, rather than read wrongly: splits that need a merge on
- * read (a primary-key bucket with more than one sorted run), splits with deletion vectors, and files
- * that aren't Parquet or are read in part.
+ * full compaction or with deletion vectors, whose rows the scan leaves out. Refused, with the reason,
+ * rather than read wrongly: splits that need a merge on read (a primary-key bucket with more than one
+ * sorted run), and files that aren't Parquet or are read in part.
  * <p>
  * Columns are found by field id, as Paimon finds them ({@link FieldIdFormat}): renamed, reordered,
  * dropped and added columns (NULL in older files), INT widened to BIGINT and FLOAT to DOUBLE. Paimon
@@ -81,36 +82,53 @@ class XolvePaimon {
         RowType schema
         /** how the files are read: by field id, in that schema */
         FieldIdFormat format
-        String toString() { "${files.size()} of $total data file(s)${pruning != null ? ", pruned by $pruning" : ''}${snapshotId != null ? " at snapshot $snapshotId" : ''}" }
+        /** the files with deleted rows: the deletion vector of each */
+        Map<Path, DeletionFile> deletes
+        String toString() { "${files.size()} of $total data file(s)${deletes ? ", ${deletes.size()} with deleted rows" : ''}${pruning != null ? ", pruned by $pruning" : ''}${snapshotId != null ? " at snapshot $snapshotId" : ''}" }
     }
 
     /** the data files of the latest (or a given) snapshot a scan with this filter needs */
-    Planned plan(Expr filter = null, Long snapshotId = null) {
+    Planned plan(Expr filter = null, Long snapshotId = null) { plan(filter, snapshotId, true) }
+
+    /** {@code toRead} false: only which files and which deletion vectors, without opening any of them (and so without a format) */
+    private Planned plan(Expr filter, Long snapshotId, boolean toRead) {
         Table t = snapshotId == null ? table : table.copy(['scan.snapshot-id': snapshotId.toString()])
         Predicate pruning = filter == null ? null : toPaimon(filter, t.rowType())
         int total = (int) splits(t, null).sum { Split s -> ((DataSplit) s).dataFiles().size() } ?: 0
         Map<Path, Long> files = [:]        // and the id of the schema each was written with
+        Map<Path, DeletionFile> deletes = [:]
         for (Split s : splits(t, pruning)) {
             def split = (DataSplit) s
             String where = "bucket ${split.bucket()}${t.partitionKeys() ? " of partition ${partitionOf(t, split)}" : ''}"
             List<DeletionFile> deletions = split.deletionFiles().orElse([])
-            if (deletions.any { it != null }) {
-                throw new RexToXolve.Refused("$where has deletion vectors: they aren't supported yet")
-            }
             List<RawFile> raw = split.convertToRawFiles().orElse(null)
             if (raw == null) {
                 throw new RexToXolve.Refused("$where needs a merge on read (${split.dataFiles().size()} files in more than " +
                         "one sorted run): fully compact the table, or read its read-optimized view (${table.name()}\$ro)")
             }
-            raw.each { RawFile f ->
+            if (deletions && deletions.size() != raw.size()) throw new RexToXolve.Refused("$where has ${raw.size()} files but ${deletions.size()} deletion vectors")
+            raw.eachWithIndex { RawFile f, int i ->
                 if (f.format() != 'parquet') throw new RexToXolve.Refused("${f.path()} is ${f.format()}, not Parquet")
                 if (f.offset() != 0 || f.length() != f.fileSize()) throw new RexToXolve.Refused("${f.path()} is read in part (bytes ${f.offset()}+${f.length()})")
-                files[Path.of(URI.create(f.path().startsWith('/') ? 'file:' + f.path() : f.path()))] = f.schemaId()
+                def path = Path.of(URI.create(f.path().startsWith('/') ? 'file:' + f.path() : f.path()))
+                files[path] = f.schemaId()
+                if (deletions && deletions[i] != null) deletes[path] = deletions[i]
             }
         }
-        def format = format(t.rowType(), files.keySet())
-        checkColumns(t.rowType(), snapshotId == null ? base : base?.copy(['scan.snapshot-id': snapshotId.toString()]), files, format)
-        new Planned(files: files.keySet().toList(), total: total, pruning: pruning, snapshotId: snapshotId, schema: t.rowType(), format: format)
+        FieldIdFormat format = null
+        if (toRead) {
+            if (deletes && base == null) throw new RexToXolve.Refused("${deletes.keySet()[0].fileName} has a deletion vector, and a view can't read it: use XolvePaimon.load")
+            format = XolvePaimon.format(t.rowType(), files.keySet(), deletes.collectEntries { Path f, DeletionFile d -> [f, deletedRows(f, d)] } as Map<Path, BitSet>)
+            checkColumns(t.rowType(), snapshotId == null ? base : base?.copy(['scan.snapshot-id': snapshotId.toString()]), files, format)
+        }
+        new Planned(files: files.keySet().toList(), total: total, pruning: pruning, snapshotId: snapshotId, schema: t.rowType(), format: format, deletes: deletes)
+    }
+
+    /** a data file's deleted rows, by position, from its deletion vector */
+    private BitSet deletedRows(Path file, DeletionFile vector) {
+        def rows = new FieldIdFormat.Positions(file.fileName.toString())
+        DeletionVector.read(base.fileIO(), vector).forEachDeletedPosition(rows)
+        rows.rows
     }
 
     private static List<Split> splits(Table t, Predicate pruning) {
@@ -129,11 +147,11 @@ class XolvePaimon {
     }
 
     /** the schema's columns, in the types Xolve's scan decodes (a column of another type is refused if a query reads it) */
-    private static FieldIdFormat format(RowType schema, Collection<Path> files) {
+    private static FieldIdFormat format(RowType schema, Collection<Path> files, Map<Path, BitSet> deleted) {
         def columns = schema.fields.collect { DataField f -> new FieldIdFormat.Column(f.id(), f.name(), scanType(f.type()), f.type().toString(), f.type().nullable) }
         // names are only for files without ids: see checkColumns
         new FieldIdFormat(columns, columns.collectEntries { [it.name, it.id] } as Map<String, Integer>,
-                files.collectEntries { [it, [:]] } as Map<Path, Map<Integer, Object>>)
+                files.collectEntries { [it, [:]] } as Map<Path, Map<Integer, Object>>, deleted)
     }
 
     private static String scanType(DataType t) {
@@ -241,9 +259,16 @@ class XolvePaimon {
             }
         }
 
-        List<Path> filesFor(Expr filter) { paimon.plan(filter).files }
+        List<Path> filesFor(Expr filter) {
+            def now = paimon.plan(filter, null, false)
+            // the format has the deletion vectors this table was planned with
+            now.files.each { Path f ->
+                if (now.deletes[f] != planned.deletes[f]) throw new IllegalStateException("rows of ${f.fileName} were deleted since the table was planned: load the table again")
+            }
+            now.files
+        }
 
-        String describePruning(Expr filter) { paimon.plan(filter).toString() }
+        String describePruning(Expr filter) { paimon.plan(filter, null, false).toString() }
     }
 
     // ---- Xolve's filter as a Paimon predicate, for pruning only

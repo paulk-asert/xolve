@@ -1,12 +1,8 @@
 package xolve.iceberg
 
-import org.apache.iceberg.PartitionKey
 import org.apache.iceberg.Table
 import org.apache.iceberg.data.IcebergGenerics
-import org.apache.iceberg.deletes.PositionDelete
-import org.apache.iceberg.parquet.Parquet
 import xolve.exec.CpuBackend
-import xolve.sql.RexToXolve
 import xolve.sql.XolveSql
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
@@ -79,25 +75,6 @@ class XolveIcebergTest {
         def count = { Long snapshot -> iceberg.query(null, snapshot).aggregate([], count()).execute(new CpuBackend()).rows[0].count }
         assert count(first) == icebergRows(table, first).size() && count(first) == 20_000
         assert count(null) == 40_000
-    }
-
-    @Test
-    void rowLevelDeletesAreRefused() {
-        def t = SalesTable.create(dir.resolve('with-deletes').toString(), 2_000, 1)
-        def file = t.currentSnapshot().addedDataFiles(t.io()).iterator().next()
-        def key = new PartitionKey(SalesTable.SPEC, SalesTable.SCHEMA)
-        key.set(0, file.partition().get(0, Integer))
-        def writer = Parquet.writeDeletes(t.io().newOutputFile("${t.location()}/data/deletes-${UUID.randomUUID()}.parquet"))
-                .withSpec(SalesTable.SPEC).withPartition(key).overwrite().buildPositionWriter()
-        writer.write(PositionDelete.create().set(file.location(), 0L))
-        writer.close()
-        t.newRowDelta().addDeletes(writer.toDeleteFile()).commit()
-        try {
-            XolveIceberg.load(t.location()).plan()
-            assert false, 'not refused'
-        } catch (RexToXolve.Refused e) {
-            assert e.message.contains('delete file')
-        }
     }
 
     @Test

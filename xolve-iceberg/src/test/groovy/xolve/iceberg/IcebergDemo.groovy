@@ -12,16 +12,22 @@ import java.nio.file.Path
 /**
  * SQL over an Iceberg table with Xolve, against Iceberg's own generic reader computing the same
  * answers in Groovy. Usage: IcebergDemo [rows=N] (per snapshot; two snapshots) [runs=N] [backend=cpu|gpu]
+ * [deletes=0.1] (a format v3 copy with that share of its rows deleted, by deletion vectors)
  */
 class IcebergDemo {
     static void main(String[] argv) {
         def opts = argv.collectEntries { String a -> def kv = a.split('=', 2); [kv[0], kv.length > 1 ? kv[1] : 'true'] }
         int rows = (opts.rows ?: '2000000') as int, runs = (opts.runs ?: '3') as int
-        String location = Path.of("build/iceberg-sales-$rows").toAbsolutePath().toString()
+        double deletes = (opts.deletes ?: '0') as double
+        String location = Path.of("build/iceberg-sales-$rows${deletes > 0 ? "-deletes-$deletes" : ''}").toAbsolutePath().toString()
         if (!new HadoopTables(new Configuration()).exists(location)) {
             print "Writing an Iceberg table (v2, partitioned by region, 2 snapshots of ${String.format('%,d', rows)} rows) ... "
             long t = System.nanoTime()
-            SalesTable.create(location, rows, 2)
+            def table = SalesTable.create(location, rows, 2)
+            if (deletes > 0) {
+                table.updateProperties().set('format-version', '3').commit()
+                RowDeletesTest.vectors(table, RowDeletesTest.dataFiles(table).withIndex().collectEntries { f, int i -> [f, RowDeletesTest.some(f, i, deletes)] })
+            }
             printf '%.1f s%n', (System.nanoTime() - t) / 1e9d
         }
         def iceberg = XolveIceberg.load(location)

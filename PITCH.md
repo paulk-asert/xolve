@@ -156,12 +156,12 @@ Xolve is the engine they call for the work in the middle.
   and constant polygons run in Xolve's kernels with JTS's answers, and Parquet row groups outside
   the shape's bounding box are skipped. Other geometry stays with Sedona, with the reason.
 - **Calcite:** a front end where Calcite does parsing and typing and Xolve executes.
-- **Iceberg:** Xolve executes over Iceberg tables, with partition pruning, time travel and schema
-  evolution (columns found by field id).
+- **Iceberg:** Xolve executes over Iceberg tables, with partition pruning, time travel, schema
+  evolution (columns found by field id) and deleted rows left out (deletion vectors, position deletes).
 - **Kafka, through Iceberg:** Iceberg's Kafka Connect sink commits a topic's Avro records to a table,
   and Xolve queries each snapshot as it lands, with no Xolve code on the Kafka side.
-- **Paimon:** the same over Paimon tables: append tables, and primary-key tables once compacted
-  or through their read-optimized view.
+- **Paimon:** the same over Paimon tables: append tables, and primary-key tables once compacted,
+  with deletion vectors, or through their read-optimized view.
 - **Fluss:** log tables read as Fluss's own Arrow batches, with no row decoded between Fluss and
   Xolve's kernels.
 - **Ignite (a spike):** GROUP BYs run by Xolve on the nodes that hold a cache's partitions, and k-means

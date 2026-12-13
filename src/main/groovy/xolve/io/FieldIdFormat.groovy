@@ -26,6 +26,9 @@ import java.nio.file.Path
  * file's metadata gives one ({@link #constants}), else the column's default for old rows, else NULL.
  * An INT column read as BIGINT, or a FLOAT one as DOUBLE, is widened. Anything else that doesn't
  * match is refused, with the reason.
+ * <p>
+ * Rows the table has deleted but left in its files (Iceberg's and Paimon's deletion vectors, Iceberg's
+ * position deletes) are given by position ({@link #deletedRows}), and the scan leaves them out.
  */
 @CompileStatic
 class FieldIdFormat implements ScanFormat {
@@ -93,11 +96,31 @@ class FieldIdFormat implements ScanFormat {
     final Map<String, Integer> nameMapping
     /** per file (by URI), the values its metadata gives for columns, by field id; every file of the table is here */
     private final Map<String, Map<Integer, Object>> constants = new LinkedHashMap<>()
+    /** per file (by URI) that has any, the positions of its deleted rows: the first row of the file is 0 */
+    private final Map<String, BitSet> deleted = new LinkedHashMap<>()
 
-    FieldIdFormat(List<Column> columns, Map<String, Integer> nameMapping, Map<Path, Map<Integer, Object>> constants) {
+    FieldIdFormat(List<Column> columns, Map<String, Integer> nameMapping, Map<Path, Map<Integer, Object>> constants, Map<Path, BitSet> deleted = [:]) {
         this.columns = new ArrayList<>(columns)
         this.nameMapping = nameMapping == null ? null : new LinkedHashMap<String, Integer>(nameMapping)
         constants.each { Path f, Map<Integer, Object> v -> this.constants[f.toUri().toString()] = new LinkedHashMap<Integer, Object>(v) }
+        deleted.each { Path f, BitSet rows -> if (!rows.isEmpty()) this.deleted[f.toUri().toString()] = rows }
+    }
+
+    /** the positions of a file's deleted rows, or null if it has none; not to be changed */
+    BitSet deletedRows(Path file) { deleted[file.toUri().toString()] }
+
+    /** collects the positions a table format gives, for {@link #deletedRows} */
+    @CompileStatic
+    static class Positions implements java.util.function.LongConsumer {
+        final BitSet rows = new BitSet()
+        private final String file
+
+        Positions(String file) { this.file = file }
+
+        void accept(long row) {
+            if (row < 0 || row >= Integer.MAX_VALUE) throw new UnsupportedOperationException("$file: a deleted row at position $row")
+            rows.set((int) row)
+        }
     }
 
     String getName() { 'parquet' }

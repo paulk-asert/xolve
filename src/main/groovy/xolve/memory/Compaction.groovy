@@ -9,6 +9,7 @@ import org.apache.arrow.vector.Float4Vector
 import org.apache.arrow.vector.Float8Vector
 import org.apache.arrow.vector.IntVector
 import org.apache.arrow.vector.VarCharVector
+import org.apache.arrow.vector.complex.FixedSizeListVector
 
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
@@ -21,6 +22,120 @@ import java.lang.foreign.ValueLayout
  */
 @CompileStatic
 class Compaction {
+    /**
+     * The rows to keep of {@code count} rows that start at row {@code from} of a file, as runs
+     * [start, length, start, length, ...] counted from {@code from}; null when none of them is deleted.
+     */
+    static int[] liveRuns(BitSet deleted, long from, int count) {
+        if (from > Integer.MAX_VALUE) return null
+        int start = (int) from, at = start, end = (int) Math.min(Integer.MAX_VALUE, from + count)
+        int next = deleted.nextSetBit(at)
+        if (next < 0 || next >= end) return null
+        int[] runs = new int[16]
+        int n = 0
+        while (at < end) {
+            int live = deleted.nextClearBit(at)
+            if (live >= end) break
+            int stop = deleted.nextSetBit(live)
+            if (stop < 0 || stop > end) stop = end
+            if (n == runs.length) runs = Arrays.copyOf(runs, n * 2)
+            runs[n++] = live - start
+            runs[n++] = stop - live
+            at = stop
+        }
+        Arrays.copyOf(runs, n)
+    }
+
+    static int rows(int[] runs) {
+        int n = 0
+        for (int i = 1; i < runs.length; i += 2) n += runs[i]
+        n
+    }
+
+    /**
+     * Closes the gaps between runs of rows, in place: a column's rows {@code offset + start} of each
+     * run move down to follow the run before, from row {@code offset} on. Rows after the last one kept
+     * are left as they were, to be written over. {@code codes}: a string column's codes, moved with it.
+     */
+    static void keep(FieldVector v, int[] codes, int offset, int count, int[] runs) {
+        if (v instanceof VarCharVector) keepStrings((VarCharVector) v, offset, count, runs)
+        else {
+            boolean list = v instanceof FixedSizeListVector
+            def data = list ? ((FixedSizeListVector) v).dataVector.dataBuffer : v.dataBuffer
+            long width = list ? ((FixedSizeListVector) v).listSize * 4L : (long) ((BaseFixedWidthVector) v).typeWidth
+            def d = seg(data.memoryAddress(), (offset + count) * width)
+            int to = offset
+            for (int i = 0; i < runs.length; i += 2) {
+                int from = offset + runs[i], n = runs[i + 1]
+                if (from != to) move(d, from, to, n, width)
+                to += n
+            }
+        }
+        keepValidity(seg(v.validityBuffer.memoryAddress(), (offset + count + 7) >> 3), offset, count, runs)
+        if (codes != null) {
+            int to = offset
+            for (int i = 0; i < runs.length; i += 2) {
+                System.arraycopy(codes, offset + runs[i], codes, to, runs[i + 1])
+                to += runs[i + 1]
+            }
+        }
+    }
+
+    private static final int SHORT_RUN = 64
+
+    /** n rows down, overlapping or not (MemorySegment.copy allows it); short runs are moved one by one, without its fixed cost */
+    private static void move(MemorySegment d, int from, int to, int n, long width) {
+        if (n <= SHORT_RUN && width == 4) for (int i = 0; i < n; i++) d.setAtIndex(ValueLayout.JAVA_INT, to + i, d.getAtIndex(ValueLayout.JAVA_INT, from + i))
+        else if (n <= SHORT_RUN && width == 8) for (int i = 0; i < n; i++) d.setAtIndex(ValueLayout.JAVA_LONG, to + i, d.getAtIndex(ValueLayout.JAVA_LONG, from + i))
+        else MemorySegment.copy(d, from * width, d, to * width, n * width)
+    }
+
+    private static void keepValidity(MemorySegment bits, int offset, int count, int[] runs) {
+        // no NULLs: the bits stay as they are, all set
+        boolean all = true
+        for (int r = offset; r < offset + count && all;) {
+            if ((r & 7) == 0 && r + 8 <= offset + count) { all = bits.get(ValueLayout.JAVA_BYTE, r >> 3) == (byte) -1; r += 8 }
+            else { all = ((bits.get(ValueLayout.JAVA_BYTE, r >> 3) >> (r & 7)) & 1) != 0; r++ }
+        }
+        if (all) return
+        // written a byte at a time: by the time one is written, every bit of it has been read
+        int to = offset
+        int acc = (offset & 7) == 0 ? 0 : bits.get(ValueLayout.JAVA_BYTE, offset >> 3) & ((1 << (offset & 7)) - 1)
+        for (int i = 0; i < runs.length; i += 2) {
+            int r = offset + runs[i], stop = r + runs[i + 1]
+            for (; r < stop; r++) {
+                acc |= ((bits.get(ValueLayout.JAVA_BYTE, r >> 3) >> (r & 7)) & 1) << (to & 7)
+                if ((to & 7) == 7) { bits.set(ValueLayout.JAVA_BYTE, to >> 3, (byte) acc); acc = 0 }
+                to++
+            }
+        }
+        if ((to & 7) != 0) bits.set(ValueLayout.JAVA_BYTE, to >> 3, (byte) acc)
+    }
+
+    private static void keepStrings(VarCharVector v, int offset, int count, int[] runs) {
+        int end = offset + count
+        def o = seg(v.offsetBuffer.memoryAddress(), (end + 1) * 4L)
+        // Arrow leaves the offsets of NULLs after the last row set unset: they are its end
+        int last = v.lastSet
+        int bytes = last < 0 ? 0 : o.getAtIndex(ValueLayout.JAVA_INT, last + 1)
+        for (int r = last + 1; r <= end; r++) o.setAtIndex(ValueLayout.JAVA_INT, r, bytes)
+        def d = seg(v.dataBuffer.memoryAddress(), Math.max(1L, (long) bytes))
+        int to = offset, pos = o.getAtIndex(ValueLayout.JAVA_INT, offset)
+        for (int i = 0; i < runs.length; i += 2) {
+            int from = offset + runs[i], n = runs[i + 1]
+            int start = o.getAtIndex(ValueLayout.JAVA_INT, from), len = o.getAtIndex(ValueLayout.JAVA_INT, from + n) - start
+            if (from != to) {
+                if (len > 0) MemorySegment.copy(d, start, d, pos, len)
+                int shift = pos - start
+                // the offsets read here are at or after the ones written, so none is written before it is read
+                for (int k = 1; k <= n; k++) o.setAtIndex(ValueLayout.JAVA_INT, to + k, o.getAtIndex(ValueLayout.JAVA_INT, from + k) + shift)
+            }
+            to += n
+            pos += len
+        }
+        v.lastSet = to - 1
+    }
+
     static boolean supports(FieldVector v) {
         v instanceof Float4Vector || v instanceof Float8Vector || v instanceof IntVector || v instanceof BigIntVector ||
                 v instanceof org.apache.arrow.vector.DateDayVector || v instanceof VarCharVector

@@ -22,6 +22,7 @@ import org.apache.parquet.schema.LogicalTypeAnnotation
 import org.apache.parquet.schema.MessageType
 import org.apache.parquet.schema.PrimitiveType
 import org.apache.parquet.schema.Type
+import xolve.memory.Compaction
 import xolve.memory.DeviceBatch
 import xolve.memory.DeviceColumn
 
@@ -98,6 +99,11 @@ class ParquetScan implements Scan, FilterableScan {
     private Layout fileLayout
     private boolean inFile
     private long[] groupRowCounts
+    /** the current file's deleted rows, by position, or null; and where its next row group starts */
+    private BitSet fileDeleted
+    private long[] groupStarts
+    /** the rows this scan left out because the table has deleted them */
+    private long deletedRows
 
     private DeviceBatch batch
     // read by the I/O thread only (or by next() when not prefetching)
@@ -145,6 +151,9 @@ class ParquetScan implements Scan, FilterableScan {
         long rows
         String fileKey
         int index
+        /** the file's deleted rows (null: it has none), and the row group's first row in the file */
+        BitSet deleted
+        long firstRow
     }
 
     ParquetScan(List<Path> files, List<String> columns, BufferAllocator allocator, int batchSize = 64 * 1024,
@@ -348,8 +357,10 @@ class ParquetScan implements Scan, FilterableScan {
             while (n < capacity) {
                 if (rowsLeftInGroup == 0 && !advanceRowGroup()) break
                 int take = (int) Math.min(capacity - n, rowsLeftInGroup)
-                decode(n, take, (int) (groupRows - rowsLeftInGroup))
-                n += take
+                int pos = (int) (groupRows - rowsLeftInGroup)
+                decode(n, take, pos)
+                int[] live = groupDeleted == null ? null : Compaction.liveRuns(groupDeleted, groupStart + pos, take)
+                n += live == null ? take : leaveOut(n, take, live)
                 rowsLeftInGroup -= take
                 if (rowsLeftInGroup == 0) publishCapture()
             }
@@ -357,10 +368,27 @@ class ParquetScan implements Scan, FilterableScan {
             batch.rowCount = n
             stats.batches++
             stats.rowsOut += n
+            if (deletedRows > 0) stats.detail = groupDetail + ", ${String.format('%,d', deletedRows)} deleted row(s) left out"
             return batch
         } finally {
             stats.nanos += System.nanoTime() - start
         }
+    }
+
+    /** the current row group's deleted rows, or null, and its first row in the file */
+    private BitSet groupDeleted
+    private long groupStart
+    private String groupDetail = ''
+
+    /**
+     * Rows the table has deleted leave the batch here, once decoded (and cached: the cache has the row
+     * group whole), so nothing downstream can count them. The rows kept close up, a run at a time.
+     */
+    private int leaveOut(int offset, int count, int[] live) {
+        int kept = Compaction.rows(live)
+        eachColumn(count) { String c -> Compaction.keep(batch.vector(c), batch.stringCodes[c]?.codes, offset, count, live) }
+        deletedRows += count - kept
+        kept
     }
 
     private boolean advanceRowGroup() {
@@ -379,6 +407,8 @@ class ParquetScan implements Scan, FilterableScan {
         decoders = [:]
         readers = [:]
         groupsRead++
+        groupDeleted = g.deleted
+        groupStart = g.firstRow
         layout = g.layout
         layout.sources.each { String c, FieldIdFormat.Source s -> if (s.constant) decodedBy[c] = 'constant' }
         if (g.cached != null) {
@@ -388,6 +418,7 @@ class ParquetScan implements Scan, FilterableScan {
             cache.served(g.rows)
             layout.stored.each { decodedBy[it] = 'cache' }
             stats.detail = "$fromCache of $groupsRead row group(s) from the cache" + (prefetch ? ', prefetch' : '') + (parallel ? ', parallel' : '') + pruned
+            groupDetail = stats.detail
             return true
         }
         current = null
@@ -410,6 +441,7 @@ class ParquetScan implements Scan, FilterableScan {
         def counts = decodedBy.values().countBy { it }
         stats.detail = counts.collect { k, v -> "$v col(s) by $k" }.join(', ') + (fromCache ? ", $fromCache of $groupsRead row group(s) from the cache" : '') +
                 (prefetch ? ', prefetch' : '') + (parallel ? ', parallel' : '') + pruned
+        groupDetail = stats.detail
         true
     }
 
@@ -421,22 +453,25 @@ class ParquetScan implements Scan, FilterableScan {
         while (true) {
             if (inFile) {
                 List<Integer> selected = selectedGroups(files[fileIndex])
-                while (selected != null && groupIndex < groupCount && !selected.contains(groupIndex)) groupIndex++
+                while (groupIndex < groupCount && ((selected != null && !selected.contains(groupIndex)) || allDeleted(groupIndex))) groupIndex++
                 if (groupIndex < groupCount) {
                     int i = groupIndex++
                     def held = fileLayout
+                    long first = groupStarts[i]
+                    BitSet gone = fileDeleted
                     if (cache != null && currentKey != null) {
                         def hit = cache.row(currentKey, i, held.keys)
-                        if (hit != null) return new RowGroup(layout: held, cached: byColumn(held, hit), rows: groupRowCounts[i], fileKey: currentKey, index: i)
+                        if (hit != null) return new RowGroup(layout: held, cached: byColumn(held, hit), rows: groupRowCounts[i], fileKey: currentKey, index: i, deleted: gone, firstRow: first)
                     }
                     // a file with none of the columns: its rows are counted, and nothing is read
-                    if (held.stored.isEmpty()) return new RowGroup(layout: held, rows: groupRowCounts[i], index: i)
+                    if (held.stored.isEmpty()) return new RowGroup(layout: held, rows: groupRowCounts[i], index: i, deleted: gone, firstRow: first)
                     if (reader == null) {
                         reader = open(files[fileIndex], codecs)
                         reader.requestedSchema = held.projection
                     }
                     return new RowGroup(layout: held, pages: reader.readRowGroup(i), block: reader.rowGroups[i],
-                            createdBy: reader.footer.fileMetaData.createdBy, rows: groupRowCounts[i], fileKey: currentKey, index: i)
+                            createdBy: reader.footer.fileMetaData.createdBy, rows: groupRowCounts[i], fileKey: currentKey, index: i,
+                            deleted: gone, firstRow: first)
                 }
                 // the decoders may still be reading this file's pages: they are in memory already
                 reader?.close()
@@ -452,9 +487,20 @@ class ParquetScan implements Scan, FilterableScan {
             def blocks = footer.blocks
             groupCount = blocks.size()
             groupRowCounts = blocks.collect { it.rowCount } as long[]
+            fileDeleted = table?.deletedRows(files[fileIndex])
+            groupStarts = new long[groupCount + 1]
+            for (int i = 0; i < groupCount; i++) groupStarts[i + 1] = groupStarts[i] + groupRowCounts[i]
+            if (fileDeleted != null && groupStarts[groupCount] > Integer.MAX_VALUE) {
+                throw new UnsupportedOperationException("${files[fileIndex].fileName} has deleted rows and more than ${Integer.MAX_VALUE} rows")
+            }
             groupIndex = 0
             inFile = true
         }
+    }
+
+    /** every row of a row group of the current file is deleted: it isn't read */
+    private boolean allDeleted(int group) {
+        fileDeleted != null && groupRowCounts[group] > 0 && fileDeleted.nextClearBit((int) groupStarts[group]) >= groupStarts[group + 1]
     }
 
     /** the cache's chunks by the scan's column names */
@@ -514,11 +560,16 @@ class ParquetScan implements Scan, FilterableScan {
     }
 
     private void decode(int offset, int count, int pos) {
+        eachColumn(count) { String c -> decodeColumn(c, offset, count, pos) }
+    }
+
+    /** work on this many rows of each column, in parallel when there are enough */
+    private void eachColumn(int count, java.util.function.Consumer<String> work) {
         if (parallel && columns.size() > 1 && count >= 4096) {
-            List<Callable<Object>> tasks = columns.collect { String c -> { -> decodeColumn(c, offset, count, pos); null } as Callable<Object> }
+            List<Callable<Object>> tasks = columns.collect { String c -> { -> work.accept(c); null } as Callable<Object> }
             ForkJoinPool.commonPool().invokeAll(tasks).each { it.get() }
         } else {
-            for (String c : columns) decodeColumn(c, offset, count, pos)
+            for (String c : columns) work.accept(c)
         }
     }
 

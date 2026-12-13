@@ -113,11 +113,44 @@ class XolvePaimonTest {
         assert paimonRows(ro.table).size() == compacted.size()
     }
 
+    /** the second commit's updates left the old rows in their files, deleted by position: in both of Paimon's bitmap formats */
     @Test
-    void deletionVectorsAreRefused() {
-        def keyed = PaimonSales.keyedTable(catalog, 'orders_dv', 5_000, ['deletion-vectors.enabled': 'true'])
-        def e = assertThrows(RexToXolve.Refused) { new XolvePaimon(keyed).plan() }
-        assert e.message.contains('deletion vectors'), e.message
+    void rowsDeletedByDeletionVectorsAreLeftOut() {
+        ['false', 'true'].each { String bitmap64 ->
+            def keyed = PaimonSales.keyedTable(catalog, "orders_dv_$bitmap64", 5_000, ['deletion-vectors.enabled': 'true', 'deletion-vectors.bitmap64': bitmap64])
+            def paimon = new XolvePaimon(keyed)
+            def planned = paimon.plan()
+            assert planned.deletes && planned.toString().contains('with deleted rows'), planned.toString()
+            int vectored = planned.files.sum { Path f -> planned.format.deletedRows(f)?.cardinality() ?: 0 } as int
+            assert vectored > 0
+            same(keyed)
+            // and through SQL, pruned or not, at every snapshot
+            def sql = new XolveSql().table('t', paimon.sqlTable())
+            def expected = paimonRows(keyed)
+            [['', { true }], [' WHERE price > 100 AND region = 3', { Map r -> r.price > 100f && r.region == 3 }]].each { where, Closure keep ->
+                def rows = sql.execute("SELECT region, COUNT(*), SUM(price) FROM t$where GROUP BY region".toString(), new CpuBackend()).rows
+                def want = expected.findAll(keep).groupBy { it.region }
+                assert rows*.get(0) as Set == want.keySet()
+                rows.each { assert it[1] == want[it[0]].size(); close(it[2] as double, want[it[0]].sum { r -> r.price as double } as double) }
+            }
+            (1L..((org.apache.paimon.table.FileStoreTable) keyed).latestSnapshot().get().id()).each { long id ->
+                def then = paimonRows(keyed.copy(['scan.snapshot-id': "$id".toString()]))
+                def n = then ? paimon.query(null, id).aggregate([], count()).execute(new CpuBackend()).rows[0].count : 0
+                assert n == then.size()
+            }
+        }
+    }
+
+    @Test
+    void aTableChangedSinceItWasPlannedIsNotReadWithTheOldDeletes() {
+        def keyed = PaimonSales.keyedTable(catalog, 'orders_dv_later', 4_000, ['deletion-vectors.enabled': 'true'])
+        def sql = new XolveSql().table('t', new XolvePaimon(keyed).sqlTable())
+        def text = 'SELECT COUNT(*) FROM t WHERE price > 0'
+        assert sql.execute(text, new CpuBackend()).rows[0][0] == 4_000
+        PaimonSales.write(keyed, xolve.io.SalesData.rows(40, 99, 0))
+        def e = assertThrows(IllegalStateException) { sql.execute(text, new CpuBackend()) }
+        assert e.message.contains('load the table again'), e.message
+        assert new XolveSql().table('t', new XolvePaimon(keyed).sqlTable()).execute(text, new CpuBackend()).rows[0][0] == 4_000
     }
 
     static Object plain(Object v) { v instanceof CharSequence || v instanceof org.apache.arrow.vector.util.Text ? v.toString() : v }
