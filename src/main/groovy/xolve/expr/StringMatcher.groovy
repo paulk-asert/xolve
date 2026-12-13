@@ -14,15 +14,15 @@ import java.util.regex.Pattern
 final class StringMatcher {
     final StrPred pred
     /** the operators; {@link #test} runs per row, so it switches on the position of its own */
-    private static final List<String> OPS = ['==', '!=', '<', '<=', '>', '>=', 'in', 'like', 'isnull', 'isnotnull']
+    private static final List<String> OPS = ['==', '!=', '<', '<=', '>', '>=', 'in', 'like', 'isnull', 'isnotnull', 'regex']
     private final int op
     private final byte[][] values
-    private final Pattern like
+    private final Pattern like           // or the regular expression
 
     StringMatcher(StrPred pred) {
         this.pred = pred
         values = pred.values.collect { it.getBytes(StandardCharsets.UTF_8) } as byte[][]
-        like = pred.op == 'like' ? likePattern(pred.values[0]) : null
+        like = pred.op == 'like' ? likePattern(pred.values[0]) : pred.op == 'regex' ? RegularExpression.compile(pred.values[0], pred.values[1]) : null
         op = OPS.indexOf(pred.op)
         if (op < 0) {
             throw new IllegalArgumentException("not a string predicate: $pred.op")
@@ -45,6 +45,12 @@ final class StringMatcher {
                 for (byte[] v : values) if (Arrays.equals(b, v)) return true
                 return false
             case 7: return like.matcher(new String(b, StandardCharsets.UTF_8)).matches()
+            case 10:
+                try {
+                    return like.matcher(new String(b, StandardCharsets.UTF_8)).find()
+                } catch (StackOverflowError e) {          // Java's goes a level deeper for each repeat of a group
+                    throw new UnsupportedOperationException("$pred: a string of ${b.length} bytes is too long for a repeated group; [ ] repeated has no limit", e)
+                }
         }
         throw new IllegalStateException(pred.op)
     }

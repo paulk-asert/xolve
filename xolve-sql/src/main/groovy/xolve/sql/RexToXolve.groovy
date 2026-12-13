@@ -259,6 +259,7 @@ class RexToXolve {
             case SqlKind.CASE: return caseWhen(c, type)
         }
         if (c.operator.name.toUpperCase().startsWith('ST_')) return spatial(c)
+        if (c.operator.name == 'REGEXP_LIKE') return regularExpression(c)
         // a REAL's function has no type of its own: in a kernel that is float, and after a GROUP BY, where the
         // aggregates are DOUBLE, it is computed as they are (the cents of a large total don't fit a float)
         String computed = type == 'float' ? null : type
@@ -490,6 +491,20 @@ class RexToXolve {
         if (!(n instanceof RexLiteral) || kernelType(n.type) != 'string' || ((RexLiteral) n).null) return null
         String v = ((RexLiteral) n).getValueAs(String)
         n.type.sqlTypeName == SqlTypeName.CHAR ? v.replaceFirst(/ +$/, '') : v
+    }
+
+    /** REGEXP_LIKE(column, 'pattern' [, 'flags']), with the meaning of the standard's LIKE_REGEX */
+    private Typed regularExpression(RexCall c) {
+        String col = stringColumn(c.operands[0])
+        List<String> given = c.operands.drop(1).collect { StringFunctions.constant(it) }
+        if (col == null || given.contains(null)) throw new Refused("REGEXP_LIKE other than of a string column and a constant: $c")
+        if (given.size() == 1) given << ''
+        try {
+            RegularExpression.compile(given[0], given[1])
+        } catch (UnsupportedOperationException e) {
+            throw new Refused(e.message)
+        }
+        new Typed(new StrPred(col, 'regex', given), 'bool')
     }
 
     /** column LIKE 'pattern' [ESCAPE 'c'], as the matcher reads patterns (backslash escapes) */

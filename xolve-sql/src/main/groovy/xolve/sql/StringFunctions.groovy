@@ -17,7 +17,7 @@ import xolve.ops.StringFn
 /**
  * The functions of strings in Xolve SQL: LOWER, UPPER, SUBSTRING, TRIM, CHAR_LENGTH and ||, which are the
  * standard's, as are REPLACE and POSITION in most databases' view of it, and LENGTH, LTRIM, RTRIM, LEFT, RIGHT, SPLIT_PART,
- * STRPOS and CONCAT, which most databases have. Tests of a string too: ILIKE, STARTS_WITH and ENDS_WITH (or STARTSWITH and
+ * STRPOS and CONCAT, which most databases have. Tests of a string too: ILIKE, REGEXP_LIKE, STARTS_WITH and ENDS_WITH (or STARTSWITH and
  * ENDSWITH). The string is a column (or another of these functions of one), and the other arguments are constants.
  */
 @CompileStatic
@@ -25,7 +25,7 @@ class StringFunctions {
     /** those the standard doesn't have */
     static final SqlOperatorTable TABLE = SqlOperatorTables.of(SqlLibraryOperators.LENGTH, SqlLibraryOperators.LTRIM, SqlLibraryOperators.RTRIM, SqlLibraryOperators.LEFT,
             SqlLibraryOperators.CONCAT_FUNCTION, SqlLibraryOperators.RIGHT, SqlLibraryOperators.SPLIT_PART, SqlLibraryOperators.STRPOS, SqlLibraryOperators.ILIKE, SqlLibraryOperators.NOT_ILIKE,
-            SqlLibraryOperators.STARTS_WITH, SqlLibraryOperators.ENDS_WITH, SqlLibraryOperators.STARTSWITH, SqlLibraryOperators.ENDSWITH)
+            SqlLibraryOperators.REGEXP_LIKE, SqlLibraryOperators.STARTS_WITH, SqlLibraryOperators.ENDS_WITH, SqlLibraryOperators.STARTSWITH, SqlLibraryOperators.ENDSWITH)
 
     private static final List<String> NAMES = ['LOWER', 'UPPER', 'SUBSTRING', 'TRIM', 'LTRIM', 'RTRIM', 'LEFT', 'CHAR_LENGTH', 'CHARACTER_LENGTH', 'LENGTH',
                                               'RIGHT', 'REPLACE', 'SPLIT_PART', 'POSITION', 'STRPOS']

@@ -319,7 +319,7 @@ class LongBounds {
  * A string column against constant strings: {@code ==}, {@code !=}, {@code <}, {@code <=}, {@code >},
  * {@code >=} (one value; strings ordered by their UTF-8 bytes, unsigned, as Spark and Parquet's
  * statistics order them), {@code in} (the values), {@code like} (one SQL pattern: % and _),
- * {@code isnull} and {@code isnotnull}. A NULL value gives NULL, except for the null tests.
+ * {@code regex} (a pattern and its flags, {@link RegularExpression}), {@code isnull} and {@code isnotnull}. A NULL value gives NULL, except for the null tests.
  * <p>
  * Kernels don't read strings: the planner evaluates each of these on the host, once per distinct
  * string where the scan gives codes (StringPredicateOperator), into a hidden INT column of 1, 0
@@ -340,6 +340,7 @@ class StrPred extends Expr {
         switch (op) {
             case 'in': return "($column IN (${quoted.join(', ')}))"
             case 'like': return "($column LIKE ${quoted[0]})"
+            case 'regex': return "REGEXP_LIKE($column, ${quoted[0]}${values[1] ? ", ${quoted[1]}" : ''})"
             case 'isnull': return "($column IS NULL)"
             case 'isnotnull': return "($column IS NOT NULL)"
             default: return "($column $op ${quoted[0]})"

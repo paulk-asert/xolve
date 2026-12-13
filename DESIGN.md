@@ -3020,7 +3020,7 @@ the host and its answer handed to the kernel as a number:
 * **SQL, through Calcite:** string comparisons with literals, `IN` (Calcite's SEARCH, expanded into
   ORs and merged back into one IN), `LIKE` with or without `ESCAPE`, and `IS [NOT] NULL`. A CHAR
   literal's trailing spaces are dropped (SQL's PAD SPACE). Functions of strings (below). Still refused, with
-  the reason: two string columns compared with each other, regular expressions, and functions of strings not listed below (`INITCAP`...).
+  the reason: two string columns compared with each other, and functions of strings not listed below (`INITCAP`...).
 * **The other front ends** reach Xolve through this SQL path, so they gain it unchanged: Flight
   SQL, Superset, GINQ's SQL backend, Beam and Wayang, and the Kyuubi JDBC engine. GINQ's
   `category == 'garden'` (§5zk), refused before, now runs in 121 ms and gives Doris's counts.
@@ -3132,6 +3132,19 @@ functions nest (`UPPER(SUBSTRING(TRIM(s) FROM 1 FOR 1))`). After a GROUP BY, whe
 
 `StringFunctionsTest` compares them with the same on lists of characters, over 3,000 strings with accents, emoji, wildcards and backslashes. It found two
 faults in `LIKE`: a pattern ending in spaces lost them, so `LIKE '% '` matched every string, and an emoji in a pattern didn't match itself.
+
+**Regular expressions.** `REGEXP_LIKE(s, '^ab+')` isn't in the SQL standard, but its `LIKE_REGEX` is the same test, so Xolve gives it that meaning: XQuery's
+regular expressions, TRUE if any part of the string matches. (Oracle, MySQL, PostgreSQL and Spark look for a part too; Snowflake wants all of the
+string, and here `^` and `$` say that.) It is tested once for each distinct string, as `LIKE` is.
+
+Java does the matching, but doesn't read every pattern as XQuery does, so `RegularExpression` parses the pattern and writes it out for Java:
+* `$` is the end of the string only, where Java's also matches before a last newline; `.` leaves out newlines and carriage returns, and no other line separators; `\d` is a digit of any script;
+* the flag `i` ignores case by XQuery's rule, so `[A-Z]` matches the Kelvin sign, as the specification's example says; `s` lets `.` match newlines;
+* refused: what XQuery doesn't have (lookaheads, `\b`, `\x41`, possessive quantifiers), and what could be read in two ways. `\w` is the likeliest to
+  be met: XQuery's leaves out the underscore, and most engines' doesn't, so `[A-Za-z0-9_]` has to say which. Also not done: back-references, Unicode blocks and one class taken from another.
+
+A repeated group, `(a|b)*`, goes a level deeper in Java's matcher for each repeat, and over a string of some thousands of characters can run out of stack: the query then stops with an error.
+`RegularExpressionTest` has XQuery's own examples, and 50,000 random pairs of a pattern and a string where the two languages agree.
 
 **Strings joined** (`a || ' ' || b`, `CONCAT(a, ' ', b)`; `Query.concat('ab', ' ', 'a', 'b')`) are one column too (`ConcatOperator`), NULL where any part is.
 Engines agree on that for `||` but not for `CONCAT`: PostgreSQL, DuckDB and SQL Server leave a NULL out, while MySQL, BigQuery, Snowflake and Spark
@@ -4325,7 +4338,7 @@ values counted here, 0.0 and -0.0 as one. MEDIAN, `PERCENTILE_CONT` and `PERCENT
 of each value, read off in order. So they are all exact, and hold every distinct value in memory. `STDDEV` and `VARIANCE` are Xolve SQL's (§5h).
 
 **Dates and case.** `DATE_TRUNC`, `DATEADD`, `DATEDIFF` (boundaries crossed, not whole months elapsed), `EXTRACT`,
-Ossie's functions of numbers, `CAST` to numbers and strings, `||`, `LOWER`, `UPPER`, `LENGTH`, `TRIM`, `LTRIM`, `RTRIM`, `LEFT`, `RIGHT`, `SUBSTRING` (from a constant position of 1 or more), `REPLACE`, `SPLIT_PART`, `POSITION`, `CHARINDEX`, `CONTAINS`, `STARTSWITH`, `ENDSWITH` and `ILIKE` are Xolve's own (§5zm), with Ossie's meaning: its weeks start on a Monday, day 1. Its grammar reads the
+Ossie's functions of numbers, `CAST` to numbers and strings, `||`, `LOWER`, `UPPER`, `LENGTH`, `TRIM`, `LTRIM`, `RTRIM`, `LEFT`, `RIGHT`, `SUBSTRING` (from a constant position of 1 or more), `REPLACE`, `SPLIT_PART`, `POSITION`, `CHARINDEX`, `CONTAINS`, `STARTSWITH`, `ENDSWITH`, `ILIKE` and `REGEXP_LIKE` are Xolve's own (§5zm), with Ossie's meaning: its weeks start on a Monday, day 1. Its grammar reads the
 `day` of `DATEADD(day, 7, d)` as a column's name, so that is left out when a model's names are resolved.
 Timestamps go with them: `HOUR`, `MINUTE` and `SECOND`, hours to seconds in `DATE_TRUNC`, `DATEADD` and `DATEDIFF`, literals, `CAST`,
 `TO_TIMESTAMP` of an ISO string, and `CURRENT_TIMESTAMP`. `TIMESTAMP` and `TIMESTAMP_NTZ` are the same, as the standard's `TIMESTAMP` has
@@ -4333,7 +4346,9 @@ no time zone, and a string with a time zone is declined. So is `MILLISECOND`, as
 `CURRENT_DATE` and `CURRENT_TIMESTAMP` are SQL's (§5zm), the session's: Ossie's language builds on the SQL standard, and what its specification leaves out, the
 standard says. A question is one statement, so all the SQL queries it takes have the same date and time. `EXTRACT(WEEK ...)` is
 declined, though Xolve SQL has it: it isn't one of the standard's fields, and Ossie doesn't say yet how its weeks are
-numbered (ISO's way is favoured on its list). Nor does it say what `CONCAT`, `GREATEST` and `LEAST` make of a NULL: here they are all NULL, as `||` is. And it doesn't say which sign `MOD` has.
+numbered (ISO's way is favoured on its list). Nor does it say what `CONCAT`, `GREATEST` and `LEAST` make of a NULL: here they are all NULL, as `||` is.
+It doesn't say which regular expressions `REGEXP_LIKE` takes, or whether one has to match the whole string: it is read as the standard's `LIKE_REGEX` (§5zm). Nor which whole
+number a `CAST` of 2.5 gives, which the standard leaves to the engine: 3. And it doesn't say which sign `MOD` has.
 
 A relationship's cardinality is only the model's claim. If the customers table has a key twice, a plain join
 counts that customer's orders twice. So each joined dataset's keys are checked first, at the cost of a GROUP
@@ -4371,10 +4386,7 @@ reported none; the tool's description now says that a missing value is NULL, and
 runs of one small model on questions that use the example model's synonyms: they show what can happen, not how often.
 
 **Not done.**
-* The rest of the expression language that Ossie requires: `TIME` values, window functions, and
-  `REGEXP_LIKE`. Ossie doesn't say which regular expressions it takes, or whether one has to match the whole string, and engines differ. The SQL
-  standard has no function of that name, but its `LIKE_REGEX` takes XQuery's regular expressions and matches any part of the string, which is the
-  meaning to give it: for patterns that mean the same in Java, with the rest declined.
+* The rest of the expression language that Ossie requires: `TIME` values, window functions, and `CAST` to BOOLEAN, or of strings to numbers.
 * Layer 2, ontologies, and metrics over a source that has measures of its own.
 * Tests of NULL on a string field of a joined dataset, which Xolve's kernels refuse.
 * Sources are matched by name to tables given in code. Ossie has no way to name a Parquet file yet (its issue 104).
@@ -4436,7 +4448,7 @@ builds on.
    * DECIMAL is built under the Spark rule (§5zz). Next for it: division and `ROUND`, and DECIMAL columns in
      Xolve's own queries, which have decimal constants (§5zm);
    * string-filtered GROUP BYs fused with the aggregate (§5d), with the codes' answers on the device;
-   * functions of two string columns, string-to-string comparisons, and regular expressions (§5zzb);
+   * functions of two string columns, and string-to-string comparisons;
    * casts of strings to numbers, and of floating point and timestamps to strings (the others are built, §5zm);
    * TIMESTAMP is built in Xolve's own queries (§5zm). Next for it: TIMESTAMP WITH TIME ZONE, which is what Spark writes by
      default, and TIMESTAMP and the parts of dates under the Spark rule;
@@ -4551,7 +4563,7 @@ builds on.
 23. **Superset:** a chart over a time column, now that the grains are there (§5s, §5zm), and joins.
 24. **Apache Ossie (incubating)** (§5zzb passes Ossie's wide table suite and offers the metrics to agents through MCP, a
     spike): enough to follow the specification until it settles. Left of the required language:
-    `REGEXP_LIKE` (§5zzb says what it could mean), `TIME` values and window functions, smallest first. The fraud
+    `TIME` values, window functions, and a few casts. The fraud
     demo's outputs (expected frauds, amount at risk) would make a model to show it with. Superset
     needs a design of its own: in Ossie a model isn't a SQL table. Ossie has no release yet, so each
     step follows a pinned commit; and Xolve's results on its suite are worth taking to the podling.

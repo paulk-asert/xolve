@@ -100,6 +100,16 @@ class StringFunctionsTest {
     }
 
     @Test
+    void regularExpressions() {
+        filters(["REGEXP_LIKE(s, 'a.*b')": { it =~ /a[^\n\r]*b/ }, "REGEXP_LIKE(s, '^[ab]+\$')": { it ==~ /[ab]+/ }, "NOT REGEXP_LIKE(s, '[-%]')": { !it.contains('-') && !it.contains('%') }, "REGEXP_LIKE(s, '^stra(ß|ss)e\$', 'i')": { it in ['STRASSE', 'straße'] },
+                 "REGEXP_LIKE(UPPER(s), '^A')": { it.toUpperCase(Locale.ROOT).startsWith('A') }, "REGEXP_LIKE(s, '😀')": { it.contains('😀') }, "REGEXP_LIKE(s, '^\$')": { it.isEmpty() }])
+        assert sql.execute("SELECT RIGHT(s, 1) AS k FROM w GROUP BY RIGHT(s, 1) HAVING REGEXP_LIKE(RIGHT(s, 1), '[%_]')", new CpuBackend()).rows*.get(0).toSorted() == ['%', '_']
+        ["REGEXP_LIKE(s, s)": 'a constant', "REGEXP_LIKE(s, '\\w')": 'underscore', "REGEXP_LIKE(s, 'a', 'm')": "the flag 'm'"].each { String f, String why ->
+            assert assertThrows(RexToXolve.Refused, { sql.plan("SELECT id FROM w WHERE $f".toString()) }, f).message.contains(why), f
+        }
+    }
+
+    @Test
     void theyNestGroupAndSelect() {
         same("UPPER(SPLIT_PART(REPLACE(s, '-', '_'), '_', 1))") { part(it.replace('-', '_'), '_', 1).toUpperCase(Locale.ROOT) }
         same("STARTS_WITH(TRIM(s), 'a')") { it.replaceAll(/^ +| +$/, '').startsWith('a') }

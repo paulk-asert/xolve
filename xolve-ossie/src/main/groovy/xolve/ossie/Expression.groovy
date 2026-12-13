@@ -355,6 +355,10 @@ class Expression {
                 case 'STARTSWITH/2': case 'ENDSWITH/2':
                     if (text(given[1]) == null) throw unknown(c)
                     return "$fn(${a.join(', ')})"
+                // as the SQL standard's LIKE_REGEX: XQuery's regular expressions, of any part of the string
+                case 'REGEXP_LIKE/2':
+                    if (text(given[1]) == null) throw unknown(c)
+                    return "REGEXP_LIKE(${a.join(', ')})"
                 case 'CONTAINS/2':
                     if (text(given[1]) == null) throw unknown(c)
                     return "(${a[0]} LIKE '%${text(given[1]).replaceAll(/[!%_]/) { String ch -> '!' + ch }.replace("'", "''")}%' ESCAPE '!')"

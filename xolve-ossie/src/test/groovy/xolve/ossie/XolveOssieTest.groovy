@@ -407,10 +407,10 @@ metrics:
         }
         check([metrics: ['sales.n'], filters: ['LENGTH(sales.kind) > 3']], { it.s.s_kind != null && it.s.s_kind.toLowerCase(Locale.ROOT).length() > 3 }, { [] }, [{ it.size() }])
         Map<String, Closure> tests = ["POSITION('e' IN sales.kind) = 2": { it.indexOf('e') == 1 }, "CHARINDEX('r', sales.kind) > 2": { it.indexOf('r') >= 2 }, "CONTAINS(sales.kind, 'tr')": { it.contains('tr') }, "NOT CONTAINS(sales.kind, 'e')": { !it.contains('e') },
-                "CONTAINS(sales.kind, '%')": { false }, "STARTSWITH(sales.kind, 'st')": { it.startsWith('st') }, "ENDSWITH(sales.kind, 'e')": { it.endsWith('e') }, "sales.kind ILIKE 'ST%E'": { it.startsWith('st') && it.endsWith('e') }, "sales.kind NOT ILIKE '%E%'": { !it.contains('e') }]
+                "CONTAINS(sales.kind, '%')": { false }, "STARTSWITH(sales.kind, 'st')": { it.startsWith('st') }, "ENDSWITH(sales.kind, 'e')": { it.endsWith('e') }, "sales.kind ILIKE 'ST%E'": { it.startsWith('st') && it.endsWith('e') }, "sales.kind NOT ILIKE '%E%'": { !it.contains('e') },
+                "REGEXP_LIKE(sales.kind, 't[or]')": { it.contains('to') || it.contains('tr') }, "REGEXP_LIKE(sales.kind, '^(w|s).{2}\$')": { it.length() == 3 && it[0] in ['w', 's'] }]
         tests.each { String f, Closure keep -> check([dimensions: ['shops.name'], metrics: ['sales.n'], filters: [f]], { it.s.s_kind != null && keep(it.s.s_kind.toLowerCase(Locale.ROOT)) }, { [it.h?.h_name] }, [{ it.size() }]) }
-        // which regular expressions, and whether one has to match all of the string, Ossie doesn't say
-        ["REGEXP_LIKE(sales.kind, 'w.b')", 'CONTAINS(sales.kind, sales.kind)', "CAST(sales.price AS VARCHAR) = '1'", 'CAST(sales.id AS BOOLEAN)', 'POSITION(sales.kind IN sales.kind) = 1'].each { String f ->
+        ["REGEXP_LIKE(sales.kind, '\\bweb')", "REGEXP_LIKE(sales.kind, sales.kind)", 'CONTAINS(sales.kind, sales.kind)', "CAST(sales.price AS VARCHAR) = '1'", 'CAST(sales.id AS BOOLEAN)', 'POSITION(sales.kind IN sales.kind) = 1'].each { String f ->
             assert assertThrows(OssieException, { shop().query(metrics: ['sales.n'], filters: [f]) }, f).code == OssieException.DECLINED, f
         }
         // what a position before the first means differs between engines
