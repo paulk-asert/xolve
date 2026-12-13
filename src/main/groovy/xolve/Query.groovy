@@ -876,7 +876,7 @@ class Query {
         // (the parts of it that probe a join's build side are left out)
         if (scan instanceof xolve.ops.FilterableScan && steps && steps[0].kind == 'filter') {
             def scanPart = Rewrites.and(Rewrites.conjuncts((Expr) steps[0].expr).findAll { !Rewrites.hasJoin(it) })
-            if (scanPart != null) ((xolve.ops.FilterableScan) scan).pushFilter(xolve.expr.Simplifier.simplify(scanPart))   // constants worked out: they prune
+            if (scanPart != null) ((xolve.ops.FilterableScan) scan).pushFilter(xolve.expr.Ranges.pruning(scanPart))
         }
         // string columns a string predicate tests: the scan gives their codes, so each distinct string is tested once
         if (scan instanceof xolve.ops.ParquetScan) {

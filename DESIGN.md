@@ -1790,7 +1790,7 @@ skips none it shouldn't. On 200,000 points sorted by x in 16 row groups, a trian
 10 and 20 reads 3 of them, with the same rows as JTS (`SpatialTest`).
 
 **Not done:** Parquet's page indexes (column and offset indexes, to skip pages within a row group),
-bloom filters (for equality on high-cardinality columns), and statistics on strings.
+and bloom filters (for equality on high-cardinality columns).
 
 ## 5x. Built: memory budgets per query
 
@@ -3063,7 +3063,13 @@ the host and its answer handed to the kernel as a number:
   GPU rounds. `DateFnTest` checks all 22 functions against `java.time` for every day from year 1 to year 9999, and
   `testGpu` does the same on Metal. Over 4M rows on the CPU, `WHERE YEAR(d) = 2022` took 38 ms, a comparison with
   a date 24 ms, and a GROUP BY month 102 ms against 93 by the date itself.
-* **Not yet:** a filter on a part of a date doesn't prune row groups: compare with dates where you can.
+* **Pruning by a function of a date** (`Ranges`): files keep a column's smallest and largest value, not those of its year, so
+  `YEAR(d) = 2022` is pruned as `d >= 2022-01-01 AND d < 2023-01-01`. That holds for any function that never goes
+  down as the date goes up: the year and ISO year, truncation, the date of a timestamp, an interval added, units since a fixed date. Each
+  reaches a value at one point, which a binary search finds, so there is no rule per function. It skips row groups
+  in Parquet, stripes in ORC (dates), and files and partitions in Iceberg and Paimon. The month or the hour repeats, so
+  neither prunes. The filter itself still runs as written. `RangesTest` compares 22 functions with six operators
+  on every day of two years and 2,000 timestamps. On 400,000 rows in date order, a year read 2 of 7 row groups and a month 1.
 
 **TIMESTAMP** (without a time zone) is a 64-bit count of microseconds since 1970-01-01, Arrow's
 `TimeStampMicroVector`; results give `java.time.LocalDateTime`:

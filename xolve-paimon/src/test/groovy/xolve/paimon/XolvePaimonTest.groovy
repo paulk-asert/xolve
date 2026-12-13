@@ -220,7 +220,11 @@ class XolvePaimonTest {
             def result = new XolveSql().table('t', table).execute("SELECT COUNT(*), MIN($c) FROM t WHERE $c >= TIMESTAMP '2026-01-01 20:00:00'".toString(), new CpuBackend())
             def want = rows.findAll { it[c] != null && it[c] >= start.plusHours(20) }
             assert result.rows == [[want.size() as long, want*.get(c).min()]]
-            if (c == 'us') assert table.filesFor(ExprParser.parse("us >= timestamp('2026-01-01 20:00:00')")).size() == 1      // pruned by Paimon's statistics
+            if (c == 'us') {                                       // pruned by Paimon's statistics
+                assert table.filesFor(ExprParser.parse("us >= timestamp('2026-01-01 20:00:00')")).size() == 1
+                assert table.filesFor(ExprParser.parse("trunc(us, 'hour') == timestamp('2026-01-01 20:00:00')")).size() == 1
+                assert table.filesFor(ExprParser.parse('year(us) < 2026')).size() == 0
+            }
         }
     }
 

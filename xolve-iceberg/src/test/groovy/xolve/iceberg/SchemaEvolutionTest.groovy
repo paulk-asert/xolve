@@ -301,10 +301,31 @@ class SchemaEvolutionTest {
         same(t)
         def table = XolveIceberg.load(t.location())
         assert table.plan(xolve.expr.ExprParser.parse("ts >= timestamp('2026-03-03 00:00:00') && ts < timestamp('2026-03-05 00:00:00')")).files.size() == 2
+        // a function of the timestamp too, as a range of it
+        [["trunc(ts, 'day') == timestamp('2026-03-03 00:00:00')", 1], ["trunc(ts, 'month') == timestamp('2026-04-01 00:00:00')", 0], ['year(ts) == 2026', 7], ['year(ts) < 2026', 0]].each { String filter, int files ->
+            assert table.plan(xolve.expr.ExprParser.parse(filter)).files.size() == files, filter
+        }
         def sql = new XolveSql().table('t', table.sqlTable())
         def rows = iceberg(t)
         assert sql.execute("SELECT COUNT(*), MAX(ts), MIN(later) FROM t WHERE ts > TIMESTAMP '2026-03-04 00:00:00'", new CpuBackend()).rows ==
                 [[rows.count { it.ts > LocalDateTime.of(2026, 3, 4, 0, 0) } as long, rows*.ts.max(), rows*.later.findAll { it != null }.min()]]
+    }
+
+    @Test
+    void datesPrunePartitions() {
+        def schema = new Schema(Types.NestedField.required(1, 'id', Types.IntegerType.get()), Types.NestedField.optional(2, 'd', Types.DateType.get()))
+        def t = create('dates', 3, schema, PartitionSpec.builderFor(schema).month('d').build())
+        (0..<12).each { int m -> append(t, m * 100, 100, t.schema(), [d: LocalDate.of(2025 + m.intdiv(6), 1 + m % 6, 15)]) }
+        def table = XolveIceberg.load(t.location()), rows = iceberg(t)
+        def sql = new XolveSql().table('t', table.sqlTable())
+        [["d >= date('2026-05-01')", "d >= DATE '2026-05-01'", 2], ['year(d) == 2025', 'EXTRACT(YEAR FROM d) = 2025', 6], ["trunc(d, 'quarter') == date('2026-04-01')", "FLOOR(d TO QUARTER) = DATE '2026-04-01'", 3],
+         ['month(d) == 2', 'EXTRACT(MONTH FROM d) = 2', 12]].each { String dsl, String where, int files ->
+            assert table.plan(xolve.expr.ExprParser.parse(dsl)).files.size() == files, dsl
+            def ids = table.query(dsl).execute(new CpuBackend()).rows*.id.sort()
+            assert ids && ids == sql.execute("SELECT id FROM t WHERE $where".toString(), new CpuBackend()).rows.collect { it[0] }.sort()
+            assert ids.size() == (files == 12 ? 200 : files * 100), dsl
+        }
+        assert rows.size() == 1_200
     }
 
     @Test

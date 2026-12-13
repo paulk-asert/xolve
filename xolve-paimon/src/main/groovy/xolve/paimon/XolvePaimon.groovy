@@ -94,7 +94,8 @@ class XolvePaimon {
     /** {@code toRead} false: only which files and which deletion vectors, without opening any of them (and so without a format) */
     private Planned plan(Expr filter, Long snapshotId, boolean toRead) {
         Table t = snapshotId == null ? table : table.copy(['scan.snapshot-id': snapshotId.toString()])
-        Predicate pruning = filter == null ? null : toPaimon(filter, t.rowType())
+        def timestamps = t.rowType().fields.findAll { it.type().typeRoot == DataTypeRoot.TIMESTAMP_WITHOUT_TIME_ZONE }*.name()
+        Predicate pruning = filter == null ? null : toPaimon(Ranges.pruning(filter, timestamps), t.rowType())
         int total = (int) splits(t, null).sum { Split s -> ((DataSplit) s).dataFiles().size() } ?: 0
         Map<Path, Long> files = [:]        // and the id of the schema each was written with
         Map<Path, DeletionFile> deletes = [:]
@@ -325,6 +326,9 @@ class XolvePaimon {
                 value = lit.value.floatValue(); break
             case DataTypeRoot.DOUBLE:
                 value = lit.inDouble(); break
+            case DataTypeRoot.DATE:
+                if (lit.type != 'int') return null
+                value = lit.value.intValue(); break
             case DataTypeRoot.TIMESTAMP_WITHOUT_TIME_ZONE:
                 if (lit.type != 'long' || ((TimestampType) type.getTypeAt(i)).precision != 6) return null
                 value = org.apache.paimon.data.Timestamp.fromMicros(lit.value.longValue()); break

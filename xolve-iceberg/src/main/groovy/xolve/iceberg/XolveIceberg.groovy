@@ -92,7 +92,8 @@ class XolveIceberg {
         TableScan scan = table.newScan()
         if (snapshotId != null) scan = scan.useSnapshot(snapshotId)
         Schema schema = scan.schema()
-        Expression pruning = filter == null ? Expressions.alwaysTrue() : toIceberg(filter, schema)
+        def timestamps = schema.columns().findAll { it.type().typeId() == Type.TypeID.TIMESTAMP && !((Types.TimestampType) it.type()).shouldAdjustToUTC() }*.name()
+        Expression pruning = filter == null ? Expressions.alwaysTrue() : toIceberg(Ranges.pruning(filter, timestamps), schema)
         int total = 0
         scan.planFiles().withCloseable { tasks -> tasks.each { total++ } }
         Map<Path, Map<Integer, Object>> files = [:]
@@ -304,6 +305,9 @@ class XolveIceberg {
                 value = lit.value.floatValue(); break
             case Type.TypeID.DOUBLE:
                 value = lit.inDouble(); break
+            case Type.TypeID.DATE:
+                if (lit.type != 'int') return Expressions.alwaysTrue()
+                value = lit.value.intValue(); break
             case Type.TypeID.TIMESTAMP:
                 if (lit.type != 'long' || ((Types.TimestampType) field.type()).shouldAdjustToUTC()) return Expressions.alwaysTrue()
                 value = lit.value.longValue(); break
