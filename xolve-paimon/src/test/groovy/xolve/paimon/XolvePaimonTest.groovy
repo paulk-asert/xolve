@@ -193,6 +193,37 @@ class XolvePaimonTest {
         close(rows[1] as double, expected.sum { it.tax } as double)
     }
 
+    /** TIMESTAMP(3) is milliseconds in Paimon's files, TIMESTAMP(6) microseconds */
+    @Test
+    void timestamps() {
+        def id = Identifier.create(PaimonSales.DATABASE, 'times')
+        def builder = org.apache.paimon.schema.Schema.newBuilder().column('id', DataTypes.INT().notNull()).column('ms', DataTypes.TIMESTAMP(3)).column('us', DataTypes.TIMESTAMP(6)).option('file.format', 'parquet')
+        catalog.createTable(id, builder.build(), false)
+        def t = catalog.getTable(id)
+        def start = java.time.LocalDateTime.of(2026, 1, 1, 0, 0)
+        2.times { int c ->
+            def write = t.newBatchWriteBuilder(), w = write.newWrite()
+            (0..<1_000).each { int i ->
+                int n = c * 1_000 + i
+                def at = { long micros -> n % 7 == 0 ? null : org.apache.paimon.data.Timestamp.fromLocalDateTime(start.plusNanos(micros * 1_000L)) }
+                w.write(org.apache.paimon.data.GenericRow.of(n, at(n * 60_123_000L), at(n * 60_123_457L)))
+            }
+            def messages = w.prepareCommit()
+            write.newCommit().withCloseable { it.commit(messages) }
+            w.close()
+        }
+        t = catalog.getTable(id)
+        def rows = paimonRows(t).collect { r -> r.collectEntries { k, v -> [k, v instanceof org.apache.paimon.data.Timestamp ? v.toLocalDateTime() : v] } }.sort { it.id }
+        assert new XolvePaimon(t).query().execute(new CpuBackend()).rows.sort { it.id } == rows
+        ['ms', 'us'].each { String c ->
+            def table = new XolvePaimon(t).sqlTable()
+            def result = new XolveSql().table('t', table).execute("SELECT COUNT(*), MIN($c) FROM t WHERE $c >= TIMESTAMP '2026-01-01 20:00:00'".toString(), new CpuBackend())
+            def want = rows.findAll { it[c] != null && it[c] >= start.plusHours(20) }
+            assert result.rows == [[want.size() as long, want*.get(c).min()]]
+            if (c == 'us') assert table.filesFor(ExprParser.parse("us >= timestamp('2026-01-01 20:00:00')")).size() == 1      // pruned by Paimon's statistics
+        }
+    }
+
     @Test
     void aTypeChangeThatIsntAWideningIsRefused() {
         def t = PaimonSales.appendTable(catalog, 'retyped', 1_000, 1)

@@ -39,9 +39,9 @@ class JoinTable {
     @CompileStatic
     static class Column {
         final String name
-        /** 'int', 'float', 'double' (kernels can read these) or 'string', 'long', 'other' (host only) */
+        /** 'int', 'float', 'double', 'timestamp' (kernels can read these) or 'string', 'long', 'other' (host only) */
         final String type
-        final Object values      // IntArray, FloatArray or DoubleArray for kernel types
+        final Object values      // IntArray, FloatArray, DoubleArray or LongArray for kernel types
         final ByteArray valid    // 1 per non-null row; null when the column has no nulls
         final List<Object> host  // every value, as Result gives them (strings, longs...)
 
@@ -74,7 +74,7 @@ class JoinTable {
             v
         }
 
-        boolean isKernelType() { type in ['int', 'float', 'double'] }
+        boolean isKernelType() { type in ['int', 'float', 'double', 'timestamp'] }
     }
 
     final String name
@@ -357,6 +357,12 @@ class JoinTable {
 
     private static Column column(String name, ArrowType type, Object[] values) {
         int n = values.length
+        // rows give dates as dates: here they are what kernels compute with
+        for (int r = 0; r < n; r++) {
+            def v = values[r]
+            if (v instanceof java.time.LocalDate) values[r] = (int) ((java.time.LocalDate) v).toEpochDay()
+            else if (v instanceof java.time.LocalDateTime) values[r] = xolve.expr.TimeFn.micros((java.time.LocalDateTime) v)
+        }
         boolean nulls = false
         for (int r = 0; r < n && !nulls; r++) nulls = values[r] == null
         ByteArray valid = null
@@ -368,6 +374,12 @@ class JoinTable {
             String kt = DeviceColumn.kernelType(type)
             Object array
             switch (kt) {
+                case 'long':
+                    def a = new uk.ac.manchester.tornado.api.types.arrays.LongArray(Math.max(1, n))
+                    for (int r = 0; r < n; r++) a.set(r, values[r] == null ? 0L : ((Number) values[r]).longValue())
+                    array = a
+                    kt = 'timestamp'
+                    break
                 case 'int':
                     def a = new IntArray(Math.max(1, n))
                     for (int r = 0; r < n; r++) a.set(r, values[r] == null ? 0 : ((Number) values[r]).intValue())
@@ -441,7 +453,7 @@ class JoinTable {
         if (counts != null) bytes += counts.length * 4L
         if (longIds != null) bytes += longIds.bytes()
         for (Column c : columns.values()) {
-            if (c.kernelType) bytes += rows * (c.type == 'double' ? 8L : 4L)
+            if (c.kernelType) bytes += rows * (c.type in ['double', 'timestamp'] ? 8L : 4L)
             if (c.valid != null) bytes += rows
             for (Object v : c.host) bytes += v instanceof CharSequence ? 40L + 2L * ((CharSequence) v).length() : 16L
             bytes += rows * 8L                                    // the list's references

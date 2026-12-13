@@ -90,6 +90,7 @@ class XolveQueryMeta extends BaseTransformMeta<XolveQuery, XolveQueryData> {
             case SqlTypeName.DECIMAL: v = new ValueMetaBigNumber(name); break
             case SqlTypeName.BOOLEAN: v = new ValueMetaBoolean(name); break
             case SqlTypeName.DATE: v = new ValueMetaDate(name); break
+            case SqlTypeName.TIMESTAMP: v = new org.apache.hop.core.row.value.ValueMetaTimestamp(name); break
             case SqlTypeName.CHAR: case SqlTypeName.VARCHAR: v = new ValueMetaString(name); break
             default: throw new HopTransformException("column $name: SQL type $type has no Hop type here yet")
         }
@@ -104,6 +105,7 @@ class XolveQueryMeta extends BaseTransformMeta<XolveQuery, XolveQueryData> {
             case Integer: case Short: case Byte: return ((Number) v).longValue()
             case Float: return ((Float) v).doubleValue()
             case java.time.LocalDate: return Date.from(((java.time.LocalDate) v).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant())
+            case java.time.LocalDateTime: return java.sql.Timestamp.valueOf((java.time.LocalDateTime) v)
             default: return v
         }
     }

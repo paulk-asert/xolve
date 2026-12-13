@@ -182,7 +182,7 @@ Xolve is the engine they call for the work in the middle.
 
 ## Where it stands
 
-- **It's a prototype:** single node. Kernels compute on numeric columns (and DATEs, as day counts).
+- **It's a prototype:** single node. Kernels compute on numeric columns (and DATEs and TIMESTAMPs, as whole numbers).
   String predicates are tested on the host, once per distinct string, and combined in the kernel;
   functions of strings are refused. Joins are
   broadcast hash joins only: a large table joined to a small one.

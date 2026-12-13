@@ -22,6 +22,10 @@ def _sqla_type(t):
         return sqltypes.Float(precision=53)
     if pa.types.is_boolean(t):
         return sqltypes.Boolean()
+    if pa.types.is_date(t):
+        return sqltypes.Date()
+    if pa.types.is_timestamp(t):
+        return sqltypes.DateTime()
     if pa.types.is_string(t) or pa.types.is_large_string(t):
         return sqltypes.String()
     return sqltypes.NullType()

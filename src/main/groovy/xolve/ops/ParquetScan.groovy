@@ -44,7 +44,7 @@ import java.util.concurrent.Future
  *   ({@code -Dxolve.scan.prefetch=false} turns it off)</li>
  *   <li>the columns of a batch are decoded in parallel ({@code -Dxolve.scan.parallel=false})</li>
  * </ul>
- * Supports FLOAT, DOUBLE, INT32, INT64 (on the host), BINARY (UTF8) and float32 vector
+ * Supports FLOAT, DOUBLE, INT32, TIMESTAMP, INT64 (on the host), BINARY (UTF8) and float32 vector
  * (FIXED_LEN_BYTE_ARRAY of dim * 4 bytes, no logical type: an embedding per row) columns, which is enough for the initial version; S3/HDFS/GCS
  * would plug in as other {@code InputFile}s (or Apache OpenDAL).
  */
@@ -307,7 +307,9 @@ class ParquetScan implements Scan, FilterableScan {
                 // a DATE is a day count: an INT to the kernels, a date to whoever reads the rows
                 if (t.logicalTypeAnnotation instanceof LogicalTypeAnnotation.DateLogicalTypeAnnotation) return DeviceColumn.date32(name, nullable)
                 return DeviceColumn.int32(name, nullable)
-            case PrimitiveType.PrimitiveTypeName.INT64:   // BIGINT: read on the host (kernels don't compute in int64 yet)
+            case PrimitiveType.PrimitiveTypeName.INT64:
+                if (xolve.io.TimeUnits.of(t) != null) return DeviceColumn.timestamp(name, nullable)
+                // BIGINT: read on the host (kernels don't compute in int64 yet)
                 return new Field(name, new FieldType(nullable, new ArrowType.Int(64, true), null), null)
             case PrimitiveType.PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY:
                 // a float32 vector (an embedding): dim little-endian floats, no logical type (Xolve's convention)
@@ -635,6 +637,12 @@ class ParquetScan implements Scan, FilterableScan {
         } else if (dc != null && dc.double) {
             for (int i = offset; i < offset + count; i++) {
                 if (r.currentDefinitionLevel == maxDef) dc.setDouble(i, widened ? (double) r.float : r.double) else dc.setNull(i)
+                r.consume()
+            }
+        } else if (dc != null && dc.kernelType == 'long') {
+            def unit = xolve.io.TimeUnits.of(layout.descriptors[c].primitiveType)
+            for (int i = offset; i < offset + count; i++) {
+                if (r.currentDefinitionLevel == maxDef) dc.setLong(i, unit.micros(r.long)) else dc.setNull(i)
                 r.consume()
             }
         } else if (dc != null) {

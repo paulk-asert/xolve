@@ -69,7 +69,7 @@ class ParquetTable extends FileTable {
             case PrimitiveType.PrimitiveTypeName.DOUBLE: return SqlTypeName.DOUBLE
             case PrimitiveType.PrimitiveTypeName.INT64:
                 boolean plain64 = f.logicalTypeAnnotation == null || f.logicalTypeAnnotation instanceof LogicalTypeAnnotation.IntLogicalTypeAnnotation
-                return plain64 ? SqlTypeName.BIGINT : null
+                return plain64 ? SqlTypeName.BIGINT : xolve.io.TimeUnits.of(f) != null ? SqlTypeName.TIMESTAMP : null
             case PrimitiveType.PrimitiveTypeName.INT32:
                 if (f.logicalTypeAnnotation instanceof LogicalTypeAnnotation.DateLogicalTypeAnnotation) return SqlTypeName.DATE
                 boolean plain = f.logicalTypeAnnotation == null || f.logicalTypeAnnotation instanceof LogicalTypeAnnotation.IntLogicalTypeAnnotation

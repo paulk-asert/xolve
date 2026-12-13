@@ -72,7 +72,7 @@ class Combine {
                 .operatorTable(SqlOperatorTables.chain(SqlStdOperatorTable.instance(), DateFunctions.TABLE))
                 .parserConfig(SqlParser.config().withLex(Lex.JAVA).withQuoting(Quoting.DOUBLE_QUOTE).withCaseSensitive(false)).build())
         try {
-            return (Project) XolveSql.withCurrentDate(planner.rel(planner.validate(planner.parse("SELECT $expression AS m FROM PARTS".toString()))).project(), today)
+            return (Project) XolveSql.withCurrentTime(planner.rel(planner.validate(planner.parse("SELECT $expression AS m FROM PARTS".toString()))).project(), today.atStartOfDay())
         } finally {
             planner.close()
         }

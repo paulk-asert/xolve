@@ -41,7 +41,7 @@ class RowEvaluator {
             case PredLit: return ((PredLit) e).value
             case Cast:
                 def c = (Cast) e
-                return convert(eval(c.operand, row), c.type)
+                return convert(dayCount(eval(c.operand, row)), c.type)
             case Arith: return arith((Arith) e, row)
             case Cmp: return cmp((Cmp) e, row)
             case Logic:
@@ -61,6 +61,15 @@ class RowEvaluator {
                 boolean isNull = eval(n.operand, row) == null
                 return n.negated ? !isNull : isNull
             case Call: return call((Call) e, row)
+            case LongArith:
+                def la = (LongArith) e
+                def ll = dayCount(eval(la.left, row)), lr = dayCount(eval(la.right, row))
+                if (ll == null || lr == null) return null
+                long lx = ((Number) ll).longValue(), ly = ((Number) lr).longValue()
+                return la.op == '+' ? Math.addExact(lx, ly) : la.op == '-' ? Math.subtractExact(lx, ly) : Math.multiplyExact(lx, ly)
+            case FloorDiv:
+                def fd = dayCount(eval(((FloorDiv) e).operand, row))
+                return fd == null ? null : Math.floorDiv(((Number) fd).longValue(), ((FloorDiv) e).by)
             case DateFn:
                 def f = (DateFn) e
                 List<Object> dates = f.args.collect { dayCount(eval(it, row)) }
@@ -84,6 +93,11 @@ class RowEvaluator {
                 def c = (Case) e
                 List<Object> results = c.values.collect { eval(it, row) }
                 Object otherwise = c.otherwise == null ? null : eval(c.otherwise, row)
+                // TIMESTAMPs and 64-bit whole numbers stay what they are
+                if (!c.predicate && (results + [otherwise]).every { it == null || it instanceof java.time.LocalDateTime || it instanceof Long }) {
+                    for (int i = 0; i < c.conditions.size(); i++) if (eval(c.conditions[i], row) == Boolean.TRUE) return dayCount(results[i])
+                    return dayCount(otherwise)
+                }
                 String type = c.predicate ? 'bool' : ((List<Object>) (results + [otherwise])).inject('float') { String t, Object v -> wider(t, typeOf(v)) }
                 for (int i = 0; i < c.conditions.size(); i++) {
                     if (eval(c.conditions[i], row) == Boolean.TRUE) return type == 'bool' ? results[i] : convert(results[i], type)
@@ -93,13 +107,17 @@ class RowEvaluator {
         throw new UnsupportedOperationException("can't evaluate $e")
     }
 
-    /** a DATE as the kernels have it (rows on the host can hold dates); anything else as it is */
-    private static Object dayCount(Object v) { v instanceof java.time.LocalDate ? (Object) (int) ((java.time.LocalDate) v).toEpochDay() : v }
+    /** a DATE or TIMESTAMP as the kernels have it (rows on the host can hold dates): a day count, microseconds; anything else as it is */
+    private static Object dayCount(Object v) {
+        v instanceof java.time.LocalDate ? (Object) (int) ((java.time.LocalDate) v).toEpochDay()
+                : v instanceof java.time.LocalDateTime ? (Object) TimeFn.micros((java.time.LocalDateTime) v) : v
+    }
 
     private static Object lit(Lit l) {
         if (l.value == null) return null
         switch (l.type ?: 'float') {
             case 'int': return l.value.intValue()
+            case 'long': return l.value.longValue()
             case 'double': return l.value.doubleValue()
             default: return l.value.floatValue()
         }
@@ -133,6 +151,10 @@ class RowEvaluator {
     private static Object cmp(Cmp c, Row row) {
         def l = dayCount(eval(c.left, row)), r = dayCount(eval(c.right, row))
         if (l == null || r == null) return null
+        // whole numbers, one of them in 64 bits (a TIMESTAMP, a COUNT): exactly
+        if ((l instanceof Long || r instanceof Long) && (l instanceof Long || l instanceof Integer) && (r instanceof Long || r instanceof Integer)) {
+            return compare(c.op, Long.compare(((Number) l).longValue(), ((Number) r).longValue()))
+        }
         String type = typeOf(l) in ['int', 'bool'] && typeOf(r) in ['int', 'bool'] ? 'int' : wider(typeOf(l), typeOf(r))
         if (type == 'int') return compare(c.op, Integer.compare(asInt(l), asInt(r)))
         double x = type == 'double' ? ((Number) l).doubleValue() : (double) ((Number) l).floatValue()
@@ -151,7 +173,7 @@ class RowEvaluator {
         }
     }
 
-    private static boolean compare(String op, int sign) {
+    static boolean compare(String op, int sign) {
         switch (op) {
             case '>': return sign > 0
             case '>=': return sign >= 0
@@ -209,6 +231,7 @@ class RowEvaluator {
         if (v instanceof Boolean) v = ((Boolean) v) ? 1 : 0
         switch (type) {
             case 'int': return ((Number) v).intValue()
+            case 'long': case 'timestamp': return ((Number) v).longValue()
             case 'double': return ((Number) v).doubleValue()
             case 'float': return ((Number) v).floatValue()
             default: return v

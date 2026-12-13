@@ -33,7 +33,7 @@ class ParquetPruning {
     /** a column's statistics in one row group, in the kernels' types */
     @CompileStatic
     private static class ColumnStats {
-        String type          // 'int', 'float', 'double', 'string'
+        String type          // 'int', 'long' (a TIMESTAMP's microseconds), 'float', 'double', 'string'
         Number min, max      // null if the chunk has no non-null value
         byte[] smin, smax    // a string column's, as UTF-8 bytes (null if no non-null value)
         long nulls = -1      // -1: unknown
@@ -69,6 +69,9 @@ class ParquetPruning {
         String type
         switch (c.primitiveType.primitiveTypeName) {
             case PrimitiveTypeName.INT32: type = 'int'; break
+            case PrimitiveTypeName.INT64:
+                if (TimeUnits.of(c.primitiveType) == null) return null
+                type = 'long'; break
             case PrimitiveTypeName.FLOAT: type = 'float'; break
             case PrimitiveTypeName.DOUBLE: type = 'double'; break
             case PrimitiveTypeName.BINARY:
@@ -94,6 +97,11 @@ class ParquetPruning {
         if (s.hasNonNullValue()) {
             cs.min = (Number) s.genericGetMin()
             cs.max = (Number) s.genericGetMax()
+            if (type == 'long') {
+                def unit = TimeUnits.of(c.primitiveType)
+                cs.min = unit.bound(cs.min.longValue(), true)
+                cs.max = unit.bound(cs.max.longValue(), false)
+            }
             if (isNaN(cs.min) || isNaN(cs.max)) return null
         } else if (cs.nulls != rows) {
             return null   // no min/max, but not all NULL either: nothing to go on
@@ -231,7 +239,7 @@ class ParquetPruning {
         if (c.left instanceof Col && c.right instanceof Col && ((Col) c.left).name == ((Col) c.right).name) {
             def s = stats[((Col) c.left).name]
             if (s == null || s.nulls < 0) return Maybe.EITHER
-            boolean values = s.nulls < s.rows, nan = values && s.type != 'int'
+            boolean values = s.nulls < s.rows, nan = values && !(s.type in ['int', 'long'])
             if (op == '!=' && !c.totalOrder) return new Maybe(nan, values)
             if (op == '==' && !c.totalOrder) return new Maybe(values, nan)
             return Maybe.EITHER
@@ -249,6 +257,21 @@ class ParquetPruning {
         if (lit.value == null) return Maybe.NEITHER                       // x op NULL is NULL
         if (s.min == null) return s.nulls == s.rows ? Maybe.NEITHER : Maybe.EITHER
         String litType = lit.type ?: 'float'
+        if (s.type == 'long' || litType == 'long') {
+            // 64-bit whole numbers on both sides, or nothing to say
+            if (s.type != 'long' || litType != 'long' || !(colSide instanceof Col)) return Maybe.EITHER
+            long v = lit.value.longValue()
+            int low = Long.compare(s.min.longValue(), v), high = Long.compare(s.max.longValue(), v)
+            switch (op) {
+                case '>': return new Maybe(high > 0, low <= 0)
+                case '>=': return new Maybe(high >= 0, low < 0)
+                case '<': return new Maybe(low < 0, high >= 0)
+                case '<=': return new Maybe(low <= 0, high > 0)
+                case '==': return new Maybe(low <= 0 && high >= 0, !(low == 0 && high == 0))
+                case '!=': return new Maybe(!(low == 0 && high == 0), low <= 0 && high >= 0)
+            }
+            return Maybe.EITHER
+        }
         // the kernels' comparison type: INT with INT exactly, else the wider floating type
         String type = colType == 'int' && litType == 'int' ? 'long' : colType == 'double' || litType == 'double' ? 'double' : 'float'
         double lo = conv(s.min, type), hi = conv(s.max, type), l = conv(lit.inDouble(), type)

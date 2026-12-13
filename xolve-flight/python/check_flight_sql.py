@@ -39,13 +39,26 @@ with flight_sql.connect(f"grpc://localhost:{port}") as conn, conn.cursor() as cu
     info = conn.adbc_get_info()
     print(f"  server: {info.get('vendor_name')} {info.get('vendor_version')}")
 
+# times: sent as a parameter, and grouped by the hour with the SQL Superset's time grains write
+times = ds.dataset(data.rstrip("/") + "-times.parquet", format="parquet").to_table().to_pandas()
+since = times.ts.sort_values().iloc[len(times) // 2].to_pydatetime()
+late = times[times.ts >= since]
+hourly = late.assign(h=late.ts.dt.floor("h")).groupby("h").agg(n=("ts", "size"), hi=("ts", "max")).reset_index()
+with flight_sql.connect(f"grpc://localhost:{port}") as conn, conn.cursor() as cur:
+    cur.execute("SELECT XOLVE_DATE_TRUNC('hour', ts) AS h, COUNT(*) AS n, MAX(ts) AS hi FROM times WHERE ts >= ? "
+                "GROUP BY XOLVE_DATE_TRUNC('hour', ts)", (since,))
+    check("timestamps by the hour", cur.fetch_arrow_table().to_pandas().sort_values("h"), hourly)
+
 print("SQLAlchemy, through the xolve dialect:")
 engine = sa.create_engine(f"xolve://localhost:{port}")
 inspector = sa.inspect(engine)
 tables = inspector.get_table_names()
 columns = [(c["name"], type(c["type"]).__name__) for c in inspector.get_columns("sales")]
 print(f"  tables {tables}; sales: {columns}")
-if tables != ["sales"] or [c[0] for c in columns] != ["id", "region", "price", "qty", "tax", "category", "review"]:
+if [type(c["type"]).__name__ for c in inspector.get_columns("times")] != ["Integer", "DateTime"]:
+    failures += 1
+    print("  DIFFERENT types for times")
+if tables != ["sales", "times"] or [c[0] for c in columns] != ["id", "region", "price", "qty", "tax", "category", "review"]:
     failures += 1
     print("  DIFFERENT metadata")
 # a query shaped like Superset's: a virtual dataset as a subquery, GROUP BY, quoted aliases (the dialect quotes

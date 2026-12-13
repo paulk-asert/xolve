@@ -21,12 +21,14 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import xolve.Query
 import xolve.exec.CpuBackend
+import xolve.expr.TimeFn
 import xolve.io.TableCache
 import xolve.sql.RexToXolve
 import xolve.sql.XolveSql
 
 import java.nio.file.Path
 import java.time.LocalDate
+import java.time.LocalDateTime
 
 import static org.junit.jupiter.api.Assertions.assertThrows
 import static xolve.ops.HashAggregate.count
@@ -65,7 +67,7 @@ class SchemaEvolutionTest {
         }
         def out = t.io().newOutputFile("${t.location()}/data/${UUID.randomUUID()}.parquet")
         def key = new PartitionKey(t.spec(), t.schema())
-        if (t.spec().partitioned) key.partition(records[0])
+        if (t.spec().partitioned) key.partition(new org.apache.iceberg.data.InternalRecordWrapper(t.schema().asStruct()).wrap(records[0]))
         def writer = Parquet.writeData(out).schema(written).withSpec(t.spec()).withPartition(t.spec().partitioned ? key : null)
                 .createWriterFunc { Schema s, type -> GenericParquetWriter.create(s, type) }.overwrite().build()
         writer.withCloseable { w ->
@@ -88,7 +90,9 @@ class SchemaEvolutionTest {
             case 'DOUBLE': return random.nextDouble() * 1000
             case 'STRING': return "s${f.fieldId()}-${random.nextInt(6)}".toString()
             case 'DATE': return LocalDate.of(2026, 1, 1).plusDays(random.nextInt(300))
-            case 'TIMESTAMP': return java.time.LocalDateTime.of(2026, 1, 1, 0, 0)
+            case 'TIMESTAMP':
+                def at = LocalDateTime.of(2026, 1, 1, 0, 0).plus((long) (random.nextDouble() * 1e13d), java.time.temporal.ChronoUnit.MICROS)
+                return ((Types.TimestampType) f.type()).shouldAdjustToUTC() ? at.atOffset(java.time.ZoneOffset.UTC) : at
         }
     }
 
@@ -286,11 +290,28 @@ class SchemaEvolutionTest {
         same(imported)
     }
 
+    /** read, pruned by a partition of days and by statistics, with a default for older files */
+    @Test
+    void timestamps() {
+        def schema = new Schema(Types.NestedField.required(1, 'id', Types.IntegerType.get()), Types.NestedField.optional(2, 'ts', Types.TimestampType.withoutZone()))
+        def t = create('times', 3, schema, PartitionSpec.builderFor(schema).day('ts').build())
+        (0..<6).each { int d -> append(t, d * 500, 500, t.schema(), [ts: LocalDateTime.of(2026, 3, 1 + d, 10, 20, 30, 123_456_000)]) }
+        t.updateSchema().addColumn('later', Types.TimestampType.withoutZone(), 'added', Literal.of(TimeFn.micros(LocalDateTime.of(2020, 1, 2, 3, 4, 5, 6_000))).to(Types.TimestampType.withoutZone())).commit()
+        append(t, 3_000, 500, t.schema(), [ts: LocalDateTime.of(2026, 3, 9, 0, 0)])
+        same(t)
+        def table = XolveIceberg.load(t.location())
+        assert table.plan(xolve.expr.ExprParser.parse("ts >= timestamp('2026-03-03 00:00:00') && ts < timestamp('2026-03-05 00:00:00')")).files.size() == 2
+        def sql = new XolveSql().table('t', table.sqlTable())
+        def rows = iceberg(t)
+        assert sql.execute("SELECT COUNT(*), MAX(ts), MIN(later) FROM t WHERE ts > TIMESTAMP '2026-03-04 00:00:00'", new CpuBackend()).rows ==
+                [[rows.count { it.ts > LocalDateTime.of(2026, 3, 4, 0, 0) } as long, rows*.ts.max(), rows*.later.findAll { it != null }.min()]]
+    }
+
     @Test
     void aColumnXolveCantDecodeIsRefusedOnlyIfItIsRead() {
         def t = create('timestamps')
         append(t, 0, 500)
-        t.updateSchema().addColumn('at', Types.TimestampType.withoutZone()).commit()
+        t.updateSchema().addColumn('at', Types.TimestampType.withZone()).commit()
         append(t, 500, 500)
         def table = XolveIceberg.load(t.location())
         assert table.query().aggregate([], count(), sum('x')).execute(new CpuBackend()).rows[0].count == 1_000

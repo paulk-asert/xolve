@@ -18,6 +18,7 @@ import xolve.memory.DeviceColumn
 import uk.ac.manchester.tornado.api.types.arrays.DoubleArray
 import uk.ac.manchester.tornado.api.types.arrays.FloatArray
 import uk.ac.manchester.tornado.api.types.arrays.IntArray
+import uk.ac.manchester.tornado.api.types.arrays.LongArray
 
 import java.lang.foreign.MemorySegment
 import java.nio.ByteBuffer
@@ -49,6 +50,7 @@ final class ColumnChunkDecoder {
     private float[] dictFloats
     private double[] dictDoubles
     private int[] dictInts
+    private long[] dictLongs
     private byte[][] dictBinary
 
     // the current page
@@ -64,11 +66,14 @@ final class ColumnChunkDecoder {
     /** this chunk's dictionary id -> the scan-wide code (StringCodes), made on first use */
     private int[] remap
 
-    /** flat column, encodings this decoder handles, and a type it can write */
+    /** a TIMESTAMP column's unit in this file; null for the other types */
+    private final TimeUnits unit
+
+    /** flat column, encodings this decoder handles, and a type it can write (of 64-bit integers, only TIMESTAMPs) */
     static boolean canDecode(ColumnDescriptor d, ColumnChunkMetaData meta) {
         d.maxRepetitionLevel == 0 && d.maxDefinitionLevel <= 1 &&
                 d.primitiveType.primitiveTypeName in [PrimitiveTypeName.FLOAT, PrimitiveTypeName.DOUBLE,
-                                                      PrimitiveTypeName.INT32, PrimitiveTypeName.BINARY] &&
+                                                      PrimitiveTypeName.INT32, PrimitiveTypeName.BINARY] + (TimeUnits.of(d.primitiveType) != null ? [PrimitiveTypeName.INT64] : []) &&
                 SUPPORTED.containsAll(meta.encodings)
     }
 
@@ -77,7 +82,8 @@ final class ColumnChunkDecoder {
         this.pages = pages
         this.type = descriptor.primitiveType.primitiveTypeName
         this.maxDef = descriptor.maxDefinitionLevel
-        this.width = type == PrimitiveTypeName.DOUBLE ? 8 : 4
+        this.width = type == PrimitiveTypeName.DOUBLE || type == PrimitiveTypeName.INT64 ? 8 : 4
+        this.unit = TimeUnits.of(descriptor.primitiveType)
         DictionaryPage dp = pages.readDictionaryPage()
         if (dp != null) loadDictionary(dp.encoding.initDictionary(descriptor, dp))
     }
@@ -87,6 +93,7 @@ final class ColumnChunkDecoder {
         switch (type) {
             case PrimitiveTypeName.FLOAT: dictFloats = new float[n]; for (int i = 0; i < n; i++) dictFloats[i] = d.decodeToFloat(i); break
             case PrimitiveTypeName.DOUBLE: dictDoubles = new double[n]; for (int i = 0; i < n; i++) dictDoubles[i] = d.decodeToDouble(i); break
+            case PrimitiveTypeName.INT64: dictLongs = new long[n]; for (int i = 0; i < n; i++) dictLongs[i] = unit.micros(d.decodeToLong(i)); break
             case PrimitiveTypeName.INT32: dictInts = new int[n]; for (int i = 0; i < n; i++) dictInts[i] = d.decodeToInt(i); break
             default: dictBinary = new byte[n][]; for (int i = 0; i < n; i++) dictBinary[i] = d.decodeToBinary(i).bytes
         }
@@ -121,7 +128,7 @@ final class ColumnChunkDecoder {
             valueEncoding = p.dataEncoding
         }
         if (valueEncoding.usesDictionary()) {
-            if (dictFloats == null && dictDoubles == null && dictInts == null && dictBinary == null) {
+            if (dictFloats == null && dictDoubles == null && dictInts == null && dictLongs == null && dictBinary == null) {
                 throw new IllegalStateException("dictionary page missing for ${descriptor}")
             }
             ids = new HybridDecoder(values, 1, values.limit(), values.get(0) & 0xFF)
@@ -212,6 +219,10 @@ final class ColumnChunkDecoder {
     private void copyPlain(DeviceColumn dc, int offset, int take) {
         long bytes = take * (long) width
         MemorySegment.copy(dataSegment, dataPos, segment(dc), offset * (long) width, bytes)
+        if (unit != null && unit != TimeUnits.MICROS) {
+            LongArray f = (LongArray) dc.values
+            for (int i = offset; i < offset + take; i++) f.set(i, unit.micros(f.get(i)))
+        }
         dataPos += (int) bytes
     }
 
@@ -226,6 +237,10 @@ final class ColumnChunkDecoder {
                 break
             case PrimitiveTypeName.DOUBLE:
                 DoubleArray f = (DoubleArray) dc.values; double[] d = dictDoubles
+                for (int i = 0; i < take; i++) f.set(offset + i, d[id[i]])
+                break
+            case PrimitiveTypeName.INT64:
+                LongArray f = (LongArray) dc.values; long[] d = dictLongs
                 for (int i = 0; i < take; i++) f.set(offset + i, d[id[i]])
                 break
             default:
@@ -244,10 +259,12 @@ final class ColumnChunkDecoder {
         FloatArray fa = null
         DoubleArray da = null
         IntArray ia = null
+        LongArray la = null
         def values = dc.values
         if (values instanceof FloatArray) fa = values
         else if (values instanceof DoubleArray) da = values
         else if (values instanceof IntArray) ia = values
+        else if (values instanceof LongArray) la = values
         int k = 0
         for (int i = 0; i < take; i++) {
             int row = offset + i
@@ -255,6 +272,7 @@ final class ColumnChunkDecoder {
             setBit(validity, row)
             if (fa != null) fa.set(row, ids != null ? dictFloats[idBuf[k++]] : data.getFloat(dataPos))
             else if (da != null) da.set(row, ids != null ? dictDoubles[idBuf[k++]] : data.getDouble(dataPos))
+            else if (la != null) la.set(row, ids != null ? dictLongs[idBuf[k++]] : unit.micros(data.getLong(dataPos)))
             else ia.set(row, ids != null ? dictInts[idBuf[k++]] : data.getInt(dataPos))
             if (ids == null) dataPos += width
         }
@@ -262,7 +280,8 @@ final class ColumnChunkDecoder {
 
     private static MemorySegment segment(DeviceColumn dc) {
         dc.values instanceof FloatArray ? ((FloatArray) dc.values).segment
-                : dc.values instanceof DoubleArray ? ((DoubleArray) dc.values).segment : ((IntArray) dc.values).segment
+                : dc.values instanceof DoubleArray ? ((DoubleArray) dc.values).segment
+                : dc.values instanceof LongArray ? ((LongArray) dc.values).segment : ((IntArray) dc.values).segment
     }
 
     /** sets bits [from, from+n) of an Arrow validity bitmap, whole bytes at a time in the middle */

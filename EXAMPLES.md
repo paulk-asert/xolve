@@ -112,6 +112,16 @@ new XolveSql().table('orders', orders).execute('''
 
 ISO weeks go with their own year: `GROUP BY EXTRACT(ISOYEAR FROM sold_on), EXTRACT(WEEK FROM sold_on)`.
 
+Times too, to the microsecond:
+
+```groovy
+Query.parquet(events).filter("ts >= timestamp('2026-02-01 00:00:00') && hour(ts) < 12")
+     .project(h: "trunc(ts, 'hour')").aggregate(['h'], count()).execute()
+new XolveSql().table('events', events).execute('''
+    SELECT XOLVE_DATE_TRUNC('hour', ts) AS h, COUNT(*) AS n, MAX(ts) AS latest FROM events
+    WHERE ts > CURRENT_TIMESTAMP - INTERVAL '7' DAY GROUP BY XOLVE_DATE_TRUNC('hour', ts)''')
+```
+
 The date arithmetic is in the kernel, and gives what `java.time` gives for every day from year 1 to year 9999, on the CPU
 and on a Metal GPU. [§5zm](DESIGN.md#5zm-built-string-predicates-and-date-columns)
 

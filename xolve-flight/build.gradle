@@ -86,11 +86,17 @@ tasks.register('fraudPythonDemo', JavaExec) {
     args([venvPython.absolutePath] + providers.gradleProperty('args').map { it.tokenize() }.getOrElse([]))
 }
 
+// what the Flight SQL check needs besides: ADBC's driver, SQLAlchemy and the xolve dialect, as it is in this directory
+tasks.register('flightSqlPythonEnv', Exec) {
+    dependsOn 'pythonEnv'
+    commandLine 'sh', '-c', "uv pip install -q --python build/python-venv/bin/python adbc-driver-flightsql==1.13.0 sqlalchemy==2.1.10 -e python/xolve-sqlalchemy"
+}
+
 // the Flight SQL service checked from Python: ADBC, and SQLAlchemy through the xolve dialect
 tasks.register('flightSqlPythonCheck', JavaExec) {
     group = 'verification'
     description = 'Xolve over Arrow Flight SQL from Python (ADBC, SQLAlchemy) against pandas'
-    dependsOn 'pythonEnv'
+    dependsOn 'flightSqlPythonEnv'
     mainClass = 'xolve.flight.FlightSqlPythonCheck'
     classpath = sourceSets.test.runtimeClasspath
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }

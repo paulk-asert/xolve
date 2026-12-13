@@ -17,25 +17,27 @@ import org.apache.calcite.sql.util.SqlOperatorTables
 import xolve.expr.DateFn
 import xolve.expr.Expr
 import xolve.expr.Lit
+import xolve.expr.TimeFn
 
 /**
- * Dates in SQL. The standard's: {@code EXTRACT(YEAR FROM d)}, {@code YEAR(d)} and the like, and
- * {@code FLOOR(d TO MONTH)}; and {@code EXTRACT(WEEK FROM d)} and {@code ISOYEAR}, which aren't the
- * standard's, as ISO 8601 and Calcite number weeks. And three functions engines have under these names but not with one
- * meaning, defined here: {@code XOLVE_DATE_TRUNC('month', d)}, the first day of the month (a week's is its
- * Monday); {@code XOLVE_DATEDIFF('month', a, b)}, the month boundaries from a to b; and
- * {@code XOLVE_DATEADD('month', n, d)}, n a constant, a shorter month giving its last day. The units are
- * year, quarter, month, week and day. {@code CURRENT_DATE} is a constant before it gets here
- * ({@link XolveSql#withCurrentDate}). All of them take a DATE: Xolve SQL has no TIMESTAMP yet.
+ * Dates and times in SQL. The standard's: {@code EXTRACT(YEAR FROM d)}, {@code YEAR(d)} and the like,
+ * {@code HOUR}, {@code MINUTE} and {@code SECOND} (whole, as Calcite types it) of a TIMESTAMP, {@code d +
+ * INTERVAL '1' MONTH}; and {@code FLOOR(d TO MONTH)}. {@code EXTRACT(WEEK FROM d)} and {@code ISOYEAR}, which
+ * aren't the standard's, are as ISO 8601 and Calcite number weeks. And three functions engines have under
+ * these names but not with one meaning, defined here: {@code XOLVE_DATE_TRUNC('month', d)}, the first day of
+ * the month (a week's is its Monday); {@code XOLVE_DATEDIFF('month', a, b)}, the month boundaries from a to b;
+ * and {@code XOLVE_DATEADD('month', n, d)}, n a constant, a shorter month giving its last day. The units are
+ * year, quarter, month, week and day, and of a TIMESTAMP hour, minute and second. {@code CURRENT_DATE} and
+ * {@code CURRENT_TIMESTAMP} are constants before they get here ({@link XolveSql#withCurrentTime}).
  */
 @CompileStatic
 class DateFunctions {
     static final SqlFunction TRUNC = new SqlFunction('XOLVE_DATE_TRUNC', SqlKind.OTHER_FUNCTION, ReturnTypes.ARG1, null,
-            OperandTypes.family(SqlTypeFamily.CHARACTER, SqlTypeFamily.DATE), SqlFunctionCategory.TIMEDATE)
+            OperandTypes.family(SqlTypeFamily.CHARACTER, SqlTypeFamily.DATETIME), SqlFunctionCategory.TIMEDATE)
     static final SqlFunction DIFF = new SqlFunction('XOLVE_DATEDIFF', SqlKind.OTHER_FUNCTION, ReturnTypes.INTEGER_NULLABLE, null,
-            OperandTypes.family(SqlTypeFamily.CHARACTER, SqlTypeFamily.DATE, SqlTypeFamily.DATE), SqlFunctionCategory.TIMEDATE)
+            OperandTypes.family(SqlTypeFamily.CHARACTER, SqlTypeFamily.DATETIME, SqlTypeFamily.DATETIME), SqlFunctionCategory.TIMEDATE)
     static final SqlFunction ADD = new SqlFunction('XOLVE_DATEADD', SqlKind.OTHER_FUNCTION, ReturnTypes.ARG2_NULLABLE, null,
-            OperandTypes.family(SqlTypeFamily.CHARACTER, SqlTypeFamily.INTEGER, SqlTypeFamily.DATE), SqlFunctionCategory.TIMEDATE)
+            OperandTypes.family(SqlTypeFamily.CHARACTER, SqlTypeFamily.INTEGER, SqlTypeFamily.DATETIME), SqlFunctionCategory.TIMEDATE)
 
     static final SqlOperatorTable TABLE = SqlOperatorTables.of(TRUNC, DIFF, ADD)
 
@@ -43,33 +45,73 @@ class DateFunctions {
             (TimeUnitRange.YEAR): 'year', (TimeUnitRange.QUARTER): 'quarter', (TimeUnitRange.MONTH): 'month', (TimeUnitRange.DAY): 'day',
             (TimeUnitRange.DOY) : 'dayofyear', (TimeUnitRange.ISODOW): 'isodow',
             (TimeUnitRange.WEEK): 'week', (TimeUnitRange.ISOYEAR): 'isoyear'] as Map<TimeUnitRange, String>
+    private static final Map<TimeUnitRange, String> TIME_PARTS = [
+            (TimeUnitRange.HOUR): 'hour', (TimeUnitRange.MINUTE): 'minute', (TimeUnitRange.SECOND): 'second'] as Map<TimeUnitRange, String>
 
-    /** the call as an expression on day counts, or null if it isn't one of dates */
+    /** the call as an expression on day counts or microseconds, or null if it isn't one of dates and times */
     static Expr translate(RexCall c, java.util.function.Function<RexNode, Expr> operand) {
         try {
-            if (c.operator == TRUNC) return DateFn.trunc(unit(c), operand.apply(date(c, 1)))
-            if (c.operator == DIFF) return DateFn.diff(unit(c), operand.apply(date(c, 1)), operand.apply(date(c, 2)))
+            if (c.operator == TRUNC) {
+                def d = c.operands[1]
+                return time(d) ? TimeFn.trunc(unit(c), operand.apply(d)) : DateFn.trunc(unit(c), operand.apply(date(c, 1)))
+            }
+            if (c.operator == DIFF) {
+                def a = c.operands[1], b = c.operands[2]
+                if (time(a) || time(b)) {
+                    return TimeFn.diff(unit(c), time(a) ? operand.apply(a) : TimeFn.ofDate(operand.apply(date(c, 1))), time(b) ? operand.apply(b) : TimeFn.ofDate(operand.apply(date(c, 2))))
+                }
+                return DateFn.diff(unit(c), operand.apply(date(c, 1)), operand.apply(date(c, 2)))
+            }
             if (c.operator == ADD) {
                 def n = operand.apply(c.operands[1])
                 if (!(n instanceof Lit) || ((Lit) n).value == null) throw new RexToXolve.Refused("a number of ${unit(c)}s that isn't a constant: $c")
-                return DateFn.add(unit(c), ((Lit) n).value.intValue(), operand.apply(date(c, 2)))
+                int count = ((Lit) n).value.intValue()
+                def d = c.operands[2]
+                return time(d) ? TimeFn.add(unit(c), count, operand.apply(d)) : DateFn.add(unit(c), count, operand.apply(date(c, 2)))
             }
             if (c.kind == SqlKind.EXTRACT) {
                 def range = ((RexLiteral) c.operands[0]).getValueAs(TimeUnitRange)
-                def part = PARTS[range]
-                if (part == null) throw new RexToXolve.Refused("EXTRACT($range FROM a DATE); there are ${PARTS.keySet().join(', ')}")
-                return DateFn.part(part, operand.apply(date(c, 1)))
+                def d = c.operands[1]
+                String part = PARTS[range] ?: (time(d) ? TIME_PARTS[range] : null)
+                if (part == null) throw new RexToXolve.Refused("EXTRACT($range FROM a ${d.type.sqlTypeName}); there are ${(PARTS.keySet().toList() + (time(d) ? TIME_PARTS.keySet().toList() : new ArrayList<TimeUnitRange>())).join(', ')}")
+                return time(d) ? TimeFn.part(part, operand.apply(d)) : DateFn.part(part, operand.apply(date(c, 1)))
             }
             if (c.kind == SqlKind.FLOOR && c.operands.size() == 2) {
                 def to = ((RexLiteral) c.operands[1]).getValueAs(TimeUnitRange)
                 if (to == TimeUnitRange.WEEK) throw new RexToXolve.Refused("FLOOR(... TO WEEK): engines start the week on different days, Calcite on Sunday; XOLVE_DATE_TRUNC('week', d) is its Monday")
-                return DateFn.trunc(to.name().toLowerCase(Locale.ROOT), operand.apply(date(c, 0)))
+                String unit = to.name().toLowerCase(Locale.ROOT)
+                def d = c.operands[0]
+                return time(d) ? TimeFn.trunc(unit, operand.apply(d)) : DateFn.trunc(unit, operand.apply(date(c, 0)))
+            }
+            if (c.kind in [SqlKind.PLUS, SqlKind.MINUS] && c.operands.size() == 2 && c.type.sqlTypeName in [SqlTypeName.DATE, SqlTypeName.TIMESTAMP]) return interval(c, operand)
+            if (c.kind == SqlKind.MINUS && c.type.sqlTypeName in SqlTypeName.INTERVAL_TYPES) {
+                throw new RexToXolve.Refused("an INTERVAL as a value: XOLVE_DATEDIFF('day', a, b) counts the boundaries between two dates or times: $c")
             }
         } catch (UnsupportedOperationException | ArithmeticException e) {
             throw new RexToXolve.Refused("$c: ${e.message}")
         }
         null
     }
+
+    /** a DATE or TIMESTAMP and a constant interval, added or taken away; a shorter month gives its last day */
+    private static Expr interval(RexCall c, java.util.function.Function<RexNode, Expr> operand) {
+        int at = c.operands[1].type.sqlTypeName in SqlTypeName.INTERVAL_TYPES ? 1 : 0
+        def i = c.operands[at], d = c.operands[1 - at]
+        if (!(i instanceof RexLiteral) || ((RexLiteral) i).null) throw new RexToXolve.Refused("an INTERVAL that isn't a constant: $c")
+        if (!(d.type.sqlTypeName in [SqlTypeName.DATE, SqlTypeName.TIMESTAMP])) throw new RexToXolve.Refused("$c: of a ${d.type.sqlTypeName}")
+        // months, or milliseconds
+        long n = ((RexLiteral) i).getValueAs(BigDecimal).longValueExact()
+        if (c.kind == SqlKind.MINUS) n = Math.negateExact(n)
+        boolean months = i.type.sqlTypeName in SqlTypeName.YEAR_INTERVAL_TYPES
+        def x = operand.apply(d)
+        if (time(d)) return months ? TimeFn.add('month', n, x) : TimeFn.addMicros(Math.multiplyExact(n, 1000L), x)
+        if (months) return DateFn.add('month', Math.toIntExact(n), x)
+        long day = 86_400_000L
+        if (n % day != 0L) throw new RexToXolve.Refused("$c: a DATE and part of a day")
+        DateFn.add('day', Math.toIntExact(n.intdiv(day) as long), x)
+    }
+
+    private static boolean time(RexNode n) { n.type.sqlTypeName == SqlTypeName.TIMESTAMP }
 
     private static String unit(RexCall c) {
         def unit = AiFunctions.literal(c.operands[0])

@@ -35,9 +35,12 @@ import org.apache.calcite.tools.Frameworks
 import xolve.Query
 import xolve.Result
 import xolve.exec.Backend
+import xolve.expr.Cast
 import xolve.expr.Col
 import xolve.expr.Expr
+import xolve.expr.Lit
 import xolve.expr.RowEvaluator
+import xolve.expr.TimeFn
 import xolve.memory.DeviceBatch
 import xolve.ops.HashAggregate
 import xolve.ops.Operator
@@ -77,9 +80,9 @@ class XolveSql {
     /** the most memory each query may use: bytes, or a string such as '512m' or '2g' */
     XolveSql memory(Object budget) { memoryBudget = xolve.memory.MemoryBudget.parse(budget); this }
 
-    /** what CURRENT_DATE reads: the time, and the session's time zone (the JVM's unless set) */
+    /** what CURRENT_DATE and CURRENT_TIMESTAMP read: the time, and the session's time zone (the JVM's unless set) */
     private java.time.Clock clock = java.time.Clock.systemDefaultZone()
-    private final ThreadLocal<java.time.LocalDate> statementDate = new ThreadLocal<>()
+    private final ThreadLocal<java.time.LocalDateTime> statementTime = new ThreadLocal<>()
 
     /** the session's time zone, which says what day CURRENT_DATE is: a {@link java.time.ZoneId}, or its name */
     XolveSql timeZone(Object zone) {
@@ -91,28 +94,40 @@ class XolveSql {
     XolveSql clock(java.time.Clock clock) { this.clock = clock; this }
 
     /** CURRENT_DATE: today in the session's time zone, or the enclosing {@link #statement}'s day */
-    java.time.LocalDate currentDate() { statementDate.get() ?: java.time.LocalDate.now(clock) }
+    java.time.LocalDate currentDate() { currentTimestamp().toLocalDate() }
 
-    /** runs several queries as one statement: they all have the same CURRENT_DATE, even past midnight */
+    /** CURRENT_TIMESTAMP and LOCALTIMESTAMP: the date and time now in the session's time zone, or when the enclosing statement began */
+    java.time.LocalDateTime currentTimestamp() {
+        statementTime.get() ?: java.time.LocalDateTime.now(clock).truncatedTo(java.time.temporal.ChronoUnit.MICROS)
+    }
+
+    /** runs several queries as one statement: they all have the same CURRENT_TIMESTAMP, and the same CURRENT_DATE even past midnight */
     public <T> T statement(Closure<T> body) {
-        if (statementDate.get() != null) return body()
-        statementDate.set(currentDate())
+        if (statementTime.get() != null) return body()
+        statementTime.set(currentTimestamp())
         try {
             body()
         } finally {
-            statementDate.remove()
+            statementTime.remove()
         }
     }
 
     /**
-     * CURRENT_DATE as a literal. SQL evaluates it once for a whole statement; as a constant it can also
-     * prune row groups.
+     * CURRENT_DATE, CURRENT_TIMESTAMP and LOCALTIMESTAMP as literals. SQL evaluates them once for a whole
+     * statement; as constants they can also prune row groups.
      */
-    static RelNode withCurrentDate(RelNode rel, java.time.LocalDate date) {
-        def literal = rel.cluster.rexBuilder.makeDateLiteral(new org.apache.calcite.util.DateString(date.toString()))
+    static RelNode withCurrentTime(RelNode rel, java.time.LocalDateTime now) {
+        def rb = rel.cluster.rexBuilder
+        def literal = rb.makeDateLiteral(new org.apache.calcite.util.DateString(now.toLocalDate().toString()))
+        def time = new org.apache.calcite.util.TimestampString(now.toLocalDate().toString() + ' ' + now.toLocalTime().format(java.time.format.DateTimeFormatter.ofPattern('HH:mm:ss')))
+                .withNanos(now.nano)
         def rex = new org.apache.calcite.rex.RexShuttle() {
             org.apache.calcite.rex.RexNode visitCall(RexCall c) {
-                c.operator == org.apache.calcite.sql.fun.SqlStdOperatorTable.CURRENT_DATE ? literal : super.visitCall(c)
+                if (c.operator == org.apache.calcite.sql.fun.SqlStdOperatorTable.CURRENT_DATE) return literal
+                if (c.operator in [org.apache.calcite.sql.fun.SqlStdOperatorTable.CURRENT_TIMESTAMP, org.apache.calcite.sql.fun.SqlStdOperatorTable.LOCALTIMESTAMP]) {
+                    return rb.makeTimestampLiteral(time, c.type.precision)
+                }
+                super.visitCall(c)
             }
         }
         rel.accept(new org.apache.calcite.rel.RelHomogeneousShuttle() {
@@ -341,6 +356,39 @@ class XolveSql {
             argument.sqlTypeName in SqlTypeName.INT_TYPES ?
                     types.createTypeWithNullability(types.createSqlType(SqlTypeName.BIGINT), argument.nullable) : super.deriveSumType(types, argument)
         }
+
+        // a TIMESTAMP has microseconds (Calcite's own runtime stops at milliseconds)
+        @Override
+        int getMaxPrecision(SqlTypeName type) { type == SqlTypeName.TIMESTAMP ? 6 : super.getMaxPrecision(type) }
+
+        @Override
+        int getDefaultPrecision(SqlTypeName type) { type == SqlTypeName.TIMESTAMP ? 6 : super.getDefaultPrecision(type) }
+    }
+
+    /**
+     * The statement as Xolve reads it: CURRENT_TIMESTAMP and LOCALTIMESTAMP to the microsecond, as the
+     * standard has them without a precision (Calcite's are to the second); and an interval finer than
+     * Calcite's milliseconds, or a TIMESTAMP finer than a microsecond, refused, since it would be cut
+     * short without a word.
+     */
+    private static org.apache.calcite.sql.SqlNode times(org.apache.calcite.sql.SqlNode parsed) {
+        parsed.accept(new org.apache.calcite.sql.util.SqlShuttle() {
+            org.apache.calcite.sql.SqlNode visit(org.apache.calcite.sql.SqlIdentifier id) {
+                def now = !id.isSimple() || id.isComponentQuoted(0) ? null : [CURRENT_TIMESTAMP: org.apache.calcite.sql.fun.SqlStdOperatorTable.CURRENT_TIMESTAMP,
+                        LOCALTIMESTAMP: org.apache.calcite.sql.fun.SqlStdOperatorTable.LOCALTIMESTAMP][id.getSimple().toUpperCase(Locale.ROOT)]
+                now == null ? id : now.createCall(id.parserPosition, org.apache.calcite.sql.SqlLiteral.createExactNumeric('6', id.parserPosition))
+            }
+
+            org.apache.calcite.sql.SqlNode visit(org.apache.calcite.sql.SqlLiteral l) {
+                if (l instanceof org.apache.calcite.sql.SqlIntervalLiteral && l.value.toString() =~ /\.\d{3}\d*[1-9]/) {
+                    throw new RexToXolve.Refused("INTERVAL '${l.value}': finer than a millisecond")
+                }
+                if ((l instanceof org.apache.calcite.sql.SqlUnknownLiteral || l instanceof org.apache.calcite.sql.SqlTimestampLiteral) && l.toString() =~ /\.\d{6}\d*[1-9]/) {
+                    throw new RexToXolve.Refused("$l: finer than a microsecond")
+                }
+                l
+            }
+        })
     }
 
     /** Calcite's logical plan for a query, after the rules that line it up for fusion */
@@ -367,7 +415,7 @@ class XolveSql {
         def planner = Frameworks.getPlanner(config)
         RelNode rel
         try {
-            rel = planner.rel(planner.validate(planner.parse(sql))).project()
+            rel = planner.rel(planner.validate(times(planner.parse(sql)))).project()
         } finally {
             planner.close()
         }
@@ -380,7 +428,7 @@ class XolveSql {
         subqueries.root = rel
         rel = org.apache.calcite.sql2rel.RelDecorrelator.decorrelateQuery(subqueries.findBestExp(),
                 org.apache.calcite.rel.core.RelFactories.LOGICAL_BUILDER.create(rel.cluster, null))
-        rel = withCurrentDate(rel, currentDate())
+        rel = withCurrentTime(rel, currentTimestamp())
         def hep = new HepPlanner(new HepProgramBuilder()
                 .addRuleInstance(CoreRules.FILTER_PROJECT_TRANSPOSE)   // filters first: they fuse with what follows
                 // a join's conditions on one side run in that side's query (a dimension's filter is
@@ -465,6 +513,8 @@ class XolveSql {
                 if (Double.isNaN(d) || Double.isInfinite(d)) throw new RexToXolve.Refused("a parameter of $v")
                 return new BigDecimal(v.toString()).toPlainString()
             case BigDecimal: return ((BigDecimal) v).toPlainString()
+            case java.time.LocalDate: return "DATE '$v'"
+            case java.time.LocalDateTime: return "TIMESTAMP '${((java.time.LocalDateTime) v).format(java.time.format.DateTimeFormatter.ofPattern('yyyy-MM-dd HH:mm:ss.SSSSSS'))}'"
             case CharSequence: return "'" + v.toString().replace("'", "''") + "'"
             // a query vector, for the similarity functions
             case float[]: return 'ARRAY[' + ((float[]) v).collect { float f -> literal(f) }.join(', ') + ']'
@@ -595,7 +645,8 @@ class XolveSql {
                     } else {
                         if (t.type == 'string') throw new RexToXolve.Refused("string expression $node")
                         String name = fresh('e')
-                        outputs[name] = t.expr
+                        // a CASE of TIMESTAMPs, say, is one
+                        outputs[name] = t.type == 'timestamp' && !(t.expr instanceof Cast) ? new Cast(t.expr, 'timestamp') : t.expr
                         fields << name
                         if (approximate != null) plan.approximate[name] = approximate
                     }
@@ -641,7 +692,7 @@ class XolveSql {
 
     /**
      * Constant rows, as in {@code SELECT 1}, the health check JDBC pools, BI tools and gateways such as
-     * Kyuubi send: INTEGER, DATE, floating-point and DECIMAL (as DOUBLE) and character literals.
+     * Kyuubi send: INTEGER, DATE, TIMESTAMP, floating-point and DECIMAL (as DOUBLE) and character literals.
      */
     private Frame values(Values v, Plan plan) {
         List<org.apache.arrow.vector.types.pojo.Field> fields = v.rowType.fieldList.collect { org.apache.calcite.rel.type.RelDataTypeField f ->
@@ -651,6 +702,7 @@ class XolveSql {
                     t = new org.apache.arrow.vector.types.pojo.ArrowType.Int(32, true); break
                 case SqlTypeName.DOUBLE: case SqlTypeName.FLOAT: case SqlTypeName.REAL: case SqlTypeName.DECIMAL:
                     t = new org.apache.arrow.vector.types.pojo.ArrowType.FloatingPoint(org.apache.arrow.vector.types.FloatingPointPrecision.DOUBLE); break
+                case SqlTypeName.TIMESTAMP: t = xolve.memory.DeviceColumn.timestamp('t').type; break
                 case SqlTypeName.CHAR: case SqlTypeName.VARCHAR:
                     t = org.apache.arrow.vector.types.pojo.ArrowType.Utf8.INSTANCE; break
                 default:
@@ -668,6 +720,7 @@ class XolveSql {
                 def type = fields[i].type
                 row[fields[i].name] = lit.isNull() ? null
                         : type instanceof org.apache.arrow.vector.types.pojo.ArrowType.Utf8 ? lit.getValueAs(String)
+                        : type instanceof org.apache.arrow.vector.types.pojo.ArrowType.Timestamp ? (Object) new RexToXolve([], v.cluster.rexBuilder).translate(lit).expr.with { ((Lit) it).value }
                         : type instanceof org.apache.arrow.vector.types.pojo.ArrowType.Int ? lit.getValueAs(Integer)
                         : lit.getValueAs(Double)
             }
@@ -801,7 +854,8 @@ class XolveSql {
         if (k < 1) return
         def fc = s.collation.fieldCollations[0]
         def type = s.input.rowType.fieldList[fc.fieldIndex].type
-        if (!(type.sqlTypeName in [SqlTypeName.REAL, SqlTypeName.FLOAT, SqlTypeName.DOUBLE, SqlTypeName.INTEGER, SqlTypeName.SMALLINT, SqlTypeName.TINYINT])) return
+        if (!(type.sqlTypeName in [SqlTypeName.REAL, SqlTypeName.FLOAT, SqlTypeName.DOUBLE, SqlTypeName.INTEGER, SqlTypeName.SMALLINT, SqlTypeName.TINYINT,
+                                     SqlTypeName.DATE, SqlTypeName.TIMESTAMP])) return
         boolean descending = fc.direction.isDescending()
         def nulls = fc.nullDirection == RelFieldCollation.NullDirection.UNSPECIFIED ? fc.direction.defaultNullDirection() : fc.nullDirection
         String where = nulls == RelFieldCollation.NullDirection.FIRST ? 'first' : 'last'
@@ -990,6 +1044,7 @@ class XolveSql {
         switch (type) {
             case SqlTypeName.BOOLEAN: return v instanceof Number ? ((Number) v).intValue() != 0 : v
             case SqlTypeName.INTEGER: return integer((Number) v, Integer.MAX_VALUE, type).intValue()
+            case SqlTypeName.TIMESTAMP: return v instanceof Number ? (Object) TimeFn.dateTime(((Number) v).longValue()) : v
             case SqlTypeName.BIGINT: return integer((Number) v, 1L << 53, type).longValue()
             case SqlTypeName.DATE: return v instanceof Number ? (Object) java.time.LocalDate.ofEpochDay(((Number) v).longValue()) : v    // a day count, computed
             case SqlTypeName.DOUBLE:
@@ -1000,7 +1055,7 @@ class XolveSql {
 
     /** a value computed in floating point, if an integer type can hold it exactly */
     private static Number integer(Number v, long most, SqlTypeName type) {
-        if (v instanceof Double && !(Math.abs((double) v) <= most)) throw new RexToXolve.Refused("$v as $type: past what Xolve computes exactly")
+        if ((v instanceof Double && !(Math.abs((double) v) <= most)) || (v instanceof Long && type == SqlTypeName.INTEGER && Math.abs((long) v) > most)) throw new RexToXolve.Refused("$v as $type: past what Xolve computes exactly")
         v
     }
 }

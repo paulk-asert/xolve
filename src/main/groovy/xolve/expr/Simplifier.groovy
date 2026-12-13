@@ -41,8 +41,10 @@ class Simplifier {
             case Cast:
                 def c = (Cast) e
                 def x = simplify(c.operand)
-                if (isNullLit(x)) return new Lit(null, c.type)
-                if (x instanceof Lit && !(c.type in ['int', 'long'])) {
+                if (isNullLit(x)) return new Lit(null, c.type == 'timestamp' ? 'long' : c.type)
+                if (c.type in ['long', 'timestamp'] && x instanceof Lit && ((Lit) x).type in ['int', 'long']) return new Lit(((Lit) x).value.longValue(), 'long')
+                if (c.type == 'int' && x instanceof Lit && ((Lit) x).type == 'long') return new Lit(Math.toIntExact(((Lit) x).value.longValue()), 'int')
+                if (x instanceof Lit && !(c.type in ['int', 'long', 'timestamp'])) {
                     double v = value((Lit) x)
                     return new Lit(c.type == 'double' ? (Number) v : (Number) (float) v, c.type)
                 }
@@ -56,6 +58,22 @@ class Simplifier {
                     if (folded != null) return new Lit(folded)
                 }
                 return new Call(c.function, args, c.type, c.model)
+            case LongArith:
+                def a = (LongArith) e
+                def l = simplify(a.left), r = simplify(a.right)
+                if (isNullLit(l) || isNullLit(r)) return new Lit(null, 'long')
+                if (isWhole(l) && isWhole(r)) {
+                    long x = ((Lit) l).value.longValue(), y = ((Lit) r).value.longValue()
+                    try {
+                        return new Lit(a.op == '+' ? Math.addExact(x, y) : a.op == '-' ? Math.subtractExact(x, y) : Math.multiplyExact(x, y), 'long')
+                    } catch (ArithmeticException ignored) { }
+                }
+                return new LongArith(a.op, l, r)
+            case FloorDiv:
+                def d = (FloorDiv) e
+                def x = simplify(d.operand)
+                if (isNullLit(x)) return new Lit(null, 'long')
+                return isWhole(x) ? new Lit(Math.floorDiv(((Lit) x).value.longValue(), d.by), 'long') : new FloorDiv(x, d.by)
             case DateFn:
                 def f = (DateFn) e
                 def args = f.args.collect { simplify(it) }
@@ -98,6 +116,9 @@ class Simplifier {
 
     private static Expr cmp(String op, Expr l, Expr r) {
         if (isNullLit(l) || isNullLit(r)) return new PredLit(null)
+        if (isWhole(l) && isWhole(r) && 'long' in [((Lit) l).type, ((Lit) r).type]) {
+            return new PredLit(RowEvaluator.compare(op, Long.compare(((Lit) l).value.longValue(), ((Lit) r).value.longValue())))
+        }
         if (l instanceof Lit && r instanceof Lit && ((Lit) l).type != 'long' && ((Lit) r).type != 'long') {
             // every int and float value is exact in double, so compare there
             double x = value((Lit) l), y = value((Lit) r)
@@ -162,6 +183,8 @@ class Simplifier {
     private static double value(Lit l) {
         l.type in ['double', 'long'] ? l.value.doubleValue() : l.type == 'int' ? (double) l.value.intValue() : (double) l.value.floatValue()
     }
+
+    private static boolean isWhole(Expr e) { e instanceof Lit && ((Lit) e).value != null && ((Lit) e).type in ['int', 'long'] }
 
     private static boolean isNullLit(Expr e) { e instanceof Lit && ((Lit) e).value == null }
 

@@ -417,7 +417,8 @@ class Query {
     /** how far from 0 an INTEGER expression's values can be, by the scan's statistics (infinite if they don't say); null if it isn't an INTEGER */
     private static Double magnitude(Expr e, Scan scan) {
         if (e instanceof JoinValue) return ((JoinValue) e).table.column(((JoinValue) e).column).type == 'int' ? Double.POSITIVE_INFINITY : null
-        if (e instanceof xolve.expr.DateFn) return Double.POSITIVE_INFINITY
+        // a part of a date or time is at most so much (a month 12, a minute 59); a year, a day count or a difference isn't small
+        if (e instanceof xolve.expr.DateFn || e instanceof xolve.expr.LongArith || xolve.expr.TimeFn.isWhole(e)) return xolve.expr.TimeFn.most(e) ?: Double.POSITIVE_INFINITY
         if (e instanceof xolve.expr.Lit) {
             def v = ((xolve.expr.Lit) e).value
             return v instanceof Integer || (v instanceof Number && ((xolve.expr.Lit) e).type == 'int') ? Math.abs(((Number) v).doubleValue()) : null
@@ -868,7 +869,7 @@ class Query {
         // (the parts of it that probe a join's build side are left out)
         if (scan instanceof xolve.ops.FilterableScan && steps && steps[0].kind == 'filter') {
             def scanPart = Rewrites.and(Rewrites.conjuncts((Expr) steps[0].expr).findAll { !Rewrites.hasJoin(it) })
-            if (scanPart != null) ((xolve.ops.FilterableScan) scan).pushFilter(scanPart)
+            if (scanPart != null) ((xolve.ops.FilterableScan) scan).pushFilter(xolve.expr.Simplifier.simplify(scanPart))   // constants worked out: they prune
         }
         // string columns a string predicate tests: the scan gives their codes, so each distinct string is tested once
         if (scan instanceof xolve.ops.ParquetScan) {

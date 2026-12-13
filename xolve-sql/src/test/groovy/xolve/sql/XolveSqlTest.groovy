@@ -96,6 +96,7 @@ class XolveSqlTest {
         'SELECT FLOOR(sold_on TO MONTH) AS m, COUNT(*) AS n FROM orders WHERE YEAR(sold_on) = 2026 AND MONTH(sold_on) IN (1, 3) GROUP BY FLOOR(sold_on TO MONTH) ORDER BY m DESC',
         'SELECT id, FLOOR(sold_on TO YEAR) AS y, FLOOR(sold_on TO QUARTER) AS q FROM orders WHERE id < 400',
         'SELECT SUM(CASE WHEN EXTRACT(ISODOW FROM sold_on) > 5 THEN amount ELSE 0 END) AS weekend, MIN(sold_on) AS lo, MAX(sold_on) AS hi FROM orders',
+        'SELECT id, sold_on, amount FROM orders ORDER BY amount DESC, id LIMIT 5',
         'SELECT sold_on, EXTRACT(DAY FROM sold_on) AS d, COUNT(*) AS n FROM orders GROUP BY sold_on HAVING EXTRACT(MONTH FROM sold_on) = 2',
         // strings in another case: filtered, grouped, returned, in a join's other side
         "SELECT id, UPPER(category) AS u FROM sales WHERE LOWER(category) = 'books' AND id < 5000",
@@ -193,8 +194,6 @@ class XolveSqlTest {
         sql.clock(java.time.Clock.fixed(java.time.Instant.parse('2030-01-01T00:00:00Z'), java.time.ZoneOffset.UTC))
         def none = sql.execute('SELECT id FROM orders WHERE sold_on = CURRENT_DATE', new CpuBackend())
         assert none.rows == [] && none.profile.any { it.contains('pruned') }, none.profile
-        def e = org.junit.jupiter.api.Assertions.assertThrows(RexToXolve.Refused) { run('SELECT CURRENT_TIMESTAMP AS t FROM orders') }
-        assert e.message.contains('CURRENT_TIMESTAMP')
     }
 
     @Test
@@ -309,6 +308,8 @@ class XolveSqlTest {
                     else assert Math.abs(x - y) <= 1e-5 * Math.max(1d, Math.abs(x)), where
                 } else if (e instanceof java.sql.Date) {
                     assert a == ((java.sql.Date) e).toLocalDate(), where
+                } else if (e instanceof java.sql.Timestamp) {
+                    assert a == ((java.sql.Timestamp) e).toLocalDateTime(), where
                 } else if (e instanceof Number) {
                     assert a instanceof Number && ((Number) a).longValue() == ((Number) e).longValue(), where
                 } else {

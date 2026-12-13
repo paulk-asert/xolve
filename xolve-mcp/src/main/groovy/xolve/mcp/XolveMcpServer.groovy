@@ -69,7 +69,8 @@ class XolveMcpServer {
     static final String INSTRUCTIONS = '''\
         Xolve runs SQL over Parquet (and other) tables, exactly as the SQL is typed, on the CPU or a GPU.
         Call list_tables first. Write standard SQL (Apache Calcite): identifiers as written, double quotes
-        to quote them, string literals in single quotes, DATE '2026-01-31' for dates, CURRENT_DATE for today.
+        to quote them, string literals in single quotes, DATE '2026-01-31' for dates, CURRENT_DATE for today,
+        TIMESTAMP '2026-01-31 10:30:00' for times (they have no time zone), and ts - INTERVAL '7' DAY.
         If Xolve can't run a query exactly, the tool returns an error that starts "Xolve can't run this:"
         and says why (for example a substring, or integer arithmetic): rephrase the query
         within what it accepts, or say so; never present a refused query's numbers.
@@ -259,9 +260,10 @@ class XolveMcpServer {
                   millis: Math.round(ms * 10) / 10d, backend: backend.name, sql: answer.lowering])
     }
 
-    /** a value as JSON can carry it: dates as ISO strings, NaN and infinities as strings */
+    /** a value as JSON can carry it: dates and times as ISO strings, NaN and infinities as strings */
     private static Object json(Object v) {
         if (v instanceof java.time.LocalDate) return v.toString()
+        if (v instanceof java.time.LocalDateTime) return ((java.time.LocalDateTime) v).format(java.time.format.DateTimeFormatter.ISO_LOCAL_DATE_TIME)
         if ((v instanceof Double || v instanceof Float) && (Double.isNaN(((Number) v).doubleValue()) || Double.isInfinite(((Number) v).doubleValue()))) return v.toString()
         if (v instanceof byte[]) return Base64.encoder.encodeToString((byte[]) v)
         v

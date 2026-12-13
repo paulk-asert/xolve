@@ -72,6 +72,7 @@ class RexToXolve {
             case SqlTypeName.SMALLINT:
             case SqlTypeName.TINYINT:
             case SqlTypeName.DATE: return 'int'      // a day count
+            case SqlTypeName.TIMESTAMP: return 'timestamp'      // microseconds, in 64 bits
             case SqlTypeName.REAL: return 'float'
             case SqlTypeName.FLOAT:
             case SqlTypeName.DOUBLE: return 'double'
@@ -148,10 +149,11 @@ class RexToXolve {
 
     private Typed literal(RexLiteral l) {
         String type = kernelType(l.type)
-        if (l.null) return new Typed(type == 'bool' ? (Expr) new PredLit(null) : new Lit(null, numeric(type) ? type : 'float'), type)
+        if (l.null) return new Typed(type == 'bool' ? (Expr) new PredLit(null) : new Lit(null, type == 'timestamp' ? 'long' : numeric(type) ? type : 'float'), type)
         switch (type) {
             case 'bool': return new Typed(new PredLit(l.getValueAs(Boolean)), 'bool')
             case 'int': return new Typed(new Lit(l.getValueAs(Integer), 'int'), 'int')
+            case 'timestamp': return new Typed(micros(l.getValueAs(org.apache.calcite.util.TimestampString).toString(), l), 'timestamp')
             case 'bigint':
                 long v = l.getValueAs(Long)
                 if (v < Integer.MIN_VALUE || v > Integer.MAX_VALUE) throw new Refused("BIGINT literal $v")
@@ -164,6 +166,16 @@ class RexToXolve {
         if (l.type.sqlTypeName in [SqlTypeName.CHAR, SqlTypeName.VARCHAR])
             throw new Refused("a string in an expression or predicate ($l): Xolve's kernels compute and compare numbers; strings pass through")
         throw new Refused("literal $l of type ${l.type}")
+    }
+
+    /** 'yyyy-MM-dd' and, for a TIMESTAMP, ' HH:mm[:ss[.ffffff]]', as microseconds */
+    private static Lit micros(String text, Object where) {
+        try {
+            String t = text.trim().replace(' ', 'T')
+            TimeFn.literal(t.contains('T') ? java.time.LocalDateTime.parse(t) : java.time.LocalDate.parse(t).atStartOfDay())
+        } catch (java.time.format.DateTimeParseException | UnsupportedOperationException e) {
+            throw new Refused("$where: ${e.message}")
+        }
     }
 
     private Typed call(RexCall c) {
@@ -180,7 +192,8 @@ class RexToXolve {
             throw new Refused("a vector is read only by a similarity function (COSINE_SIMILARITY, COSINE_DISTANCE, INNER_PRODUCT, L2_DISTANCE): $c")
         }
         def date = DateFunctions.translate(c) { RexNode n -> translate(n).expr }
-        if (date != null) return new Typed(date, 'int')
+        // hours and the like are INTEGERs here, whatever width Calcite gives them
+        if (date != null) return new Typed(date, c.type.sqlTypeName == SqlTypeName.TIMESTAMP ? 'timestamp' : 'int')
         SqlKind kind = c.kind
         String type = kernelType(c.type)
         switch (kind) {
@@ -333,6 +346,10 @@ class RexToXolve {
         if (rc != null && lv != null) return new Typed(new StrPred(rc, FLIP[op], [lv]), 'bool')
         def l = translate(c.operands[0]), r = translate(c.operands[1])
         [l, r].each { Typed t -> if (t.type == 'string') throw new Refused("string comparison $c") }
+        if ('timestamp' in [l.type, r.type]) {
+            if (l.type != r.type) throw new Refused("a ${l.type == 'timestamp' ? r.type : l.type} compared with a TIMESTAMP: $c")
+            return new Typed(new Cmp(op, l.expr, r.expr), 'bool')
+        }
         String type = l.type == 'int' && r.type == 'int' ? 'int'
                 : [l.type, r.type].any { it in ['double', 'decimal', 'bigint'] } ? 'double' : 'float'
         new Typed(new Cmp(op, as(l, type, c), as(r, type, c)), 'bool')
@@ -369,7 +386,21 @@ class RexToXolve {
     }
 
     private Typed cast(RexCall c, String type) {
-        def operand = translate(c.operands[0])
+        def from = c.operands[0]
+        // a string constant as a DATE or TIMESTAMP, written out or compared with one
+        String text = c.type.sqlTypeName in [SqlTypeName.DATE, SqlTypeName.TIMESTAMP] ? stringLiteral(from) : null
+        if (text != null) {
+            def at = micros(text, c)
+            if (type == 'timestamp') return new Typed(at, type)
+            if (Math.floorMod(at.value.longValue(), TimeFn.DAY) != 0L) throw new Refused("$c: a time of day in a DATE")
+            return new Typed(new Lit((int) Math.floorDiv(at.value.longValue(), TimeFn.DAY), 'int'), 'int')
+        }
+        if (type == 'timestamp' && from.type.sqlTypeName == SqlTypeName.DATE) return new Typed(TimeFn.ofDate(translate(from).expr), type)
+        if (c.type.sqlTypeName == SqlTypeName.DATE && from.type.sqlTypeName == SqlTypeName.TIMESTAMP) return new Typed(TimeFn.date(translate(from).expr), 'int')
+        if (type == 'timestamp' && from.type.sqlTypeName == SqlTypeName.TIMESTAMP && c.type.precision < Math.min(6, from.type.precision)) {
+            throw new Refused("CAST to ${c.type}, which drops digits: XOLVE_DATE_TRUNC('second', t) says so: $c")
+        }
+        def operand = translate(from)
         if (operand.type == type) return operand
         // an INTEGER widened to BIGINT is the same value (Calcite adds it to join an INT key to a BIGINT one);
         // it stays an int column here, and only a join key or the output reads it
@@ -411,6 +442,11 @@ class RexToXolve {
     /** t computed in (or converted to) type */
     private static Expr as(Typed t, String type, RexCall where) {
         if (t.type == 'string' || t.type == 'bool') throw new Refused("${t.type} operand in $where")
+        if (type == 'timestamp' || t.type == 'timestamp') {
+            if (t.expr instanceof Lit && ((Lit) t.expr).value == null) return new Lit(null, type == 'timestamp' ? 'long' : type)
+            if (t.type != type) throw new Refused("a ${t.type} as a $type in $where")
+            return t.expr
+        }
         if (t.expr instanceof Lit) {
             def l = (Lit) t.expr
             return new Lit(l.value, type)

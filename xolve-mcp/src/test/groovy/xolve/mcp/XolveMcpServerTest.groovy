@@ -102,6 +102,8 @@ class XolveMcpServerTest {
         // dates come back as ISO dates
         def d = (Map) call('query', [sql: "SELECT sold_on, SUM(amount) AS s FROM orders WHERE sold_on < DATE '2026-01-03' GROUP BY sold_on ORDER BY sold_on"]).structuredContent()
         assert (d.rows as List<List>)*.get(0) == ['2026-01-01', '2026-01-02']
+        def t = (Map) call('query', [sql: "SELECT MAX(CAST(sold_on AS TIMESTAMP)) + INTERVAL '90' MINUTE AS t FROM orders WHERE sold_on < DATE '2026-01-03'"]).structuredContent()
+        assert t.rows == [['2026-01-02T01:30:00']]
     }
 
     @Test

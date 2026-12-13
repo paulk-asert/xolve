@@ -8,10 +8,31 @@ class XolveEngineSpec(BaseEngineSpec):
     default_driver = "adbc"
     sqlalchemy_uri_placeholder = "xolve://host:32010"
     # Xolve's SQL front end: filters, projections, GROUP BY, HAVING, ORDER BY, LIMIT, and equi-joins
-    # on integer and string keys (inner, outer one side, IN and EXISTS); no time types yet (so no time grains)
+    # on integer and string keys (inner, outer one side, IN and EXISTS)
     allows_joins = True
     allows_subqueries = True
     allows_alias_in_select = True
     allows_alias_in_orderby = True
     supports_dynamic_schema = False
-    _time_grain_expressions = {None: "{col}"}
+    # a week starts on its Monday; a DATE column takes the grains from a day up
+    _time_grain_expressions = {
+        None: "{col}",
+        "PT1S": "XOLVE_DATE_TRUNC('second', {col})",
+        "PT1M": "XOLVE_DATE_TRUNC('minute', {col})",
+        "PT1H": "XOLVE_DATE_TRUNC('hour', {col})",
+        "P1D": "XOLVE_DATE_TRUNC('day', {col})",
+        "P1W": "XOLVE_DATE_TRUNC('week', {col})",
+        "P1M": "XOLVE_DATE_TRUNC('month', {col})",
+        "P3M": "XOLVE_DATE_TRUNC('quarter', {col})",
+        "P1Y": "XOLVE_DATE_TRUNC('year', {col})",
+    }
+
+    @classmethod
+    def convert_dttm(cls, target_type, dttm, db_extra=None):
+        """a time range's ends, as Xolve SQL writes them"""
+        kind = target_type.upper()
+        if kind.startswith("DATE") and not kind.startswith("DATETIME"):
+            return f"DATE '{dttm.date().isoformat()}'"
+        if kind.startswith(("DATETIME", "TIMESTAMP")):
+            return f"TIMESTAMP '{dttm.isoformat(sep=' ', timespec='microseconds')}'"
+        return None

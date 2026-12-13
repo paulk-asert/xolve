@@ -35,9 +35,12 @@ class KernelGenerator {
     static final int MAX_GPU_PARAMS = 19
 
     static GeneratedKernel generate(Map<String, Field> schema, Expr filter, Map<String, Expr> outputs) {
-        Map<String, Expr> simplified = outputs.collectEntries { k, v -> [k, Simplifier.simplify(v)] } as Map<String, Expr>
-        new KernelGenerator(schema, filter == null ? null : Simplifier.simplify(filter), simplified).build()
+        Map<String, Expr> simplified = outputs.collectEntries { k, v -> [k, ready(v, schema)] } as Map<String, Expr>
+        new KernelGenerator(schema, ready(filter, schema), simplified).build()
     }
+
+    /** an expression over these columns, as it is compiled */
+    private static Expr ready(Expr e, Map<String, Field> schema) { e == null ? null : Simplifier.simplify(TimeFn.resolve(e, schema)) }
 
     /** one aggregate of a fused group-by; value is null for COUNT_STAR */
     @CompileStatic
@@ -63,9 +66,9 @@ class KernelGenerator {
      */
     static GeneratedKernel generateAggregate(Map<String, Field> schema, Expr filter, String keyColumn, int minKey, int groups,
                                              List<AggSpec> aggs, int rowsPerItem = 64) {
-        def g = new KernelGenerator(schema, filter == null ? null : Simplifier.simplify(filter), [:])
+        def g = new KernelGenerator(schema, ready(filter, schema), [:])
         g.buildAggregate(keyColumn, minKey, groups,
-                aggs.collect { new AggSpec(it.fn, it.value == null ? null : Simplifier.simplify(it.value)) }, rowsPerItem)
+                aggs.collect { new AggSpec(it.fn, ready(it.value, schema)) }, rowsPerItem)
     }
 
     private final Map<String, Field> schema
@@ -110,6 +113,8 @@ class KernelGenerator {
         Val sel = filter != null ? emit(filter) : null
         List<Val> vals = aggs.collect { AggSpec a -> a.value != null ? emit(a.value) : (Val) null }
         if (vals.any { it != null && it.type == 'double' }) throw new UnsupportedOperationException('fused aggregation of DOUBLE values')
+        // the kernel folds in float, which can't hold them
+        for (int k = 0; k < vals.size(); k++) if (vals[k]?.type == 'long' && aggs[k].fn != 'COUNT') throw new UnsupportedOperationException('fused aggregation of 64-bit values')
         params << new GeneratedKernel.Param('pv', 'FloatArray', GeneratedKernel.Role.PARTIAL_VALUES, null)
         params << new GeneratedKernel.Param('pc', 'IntArray', GeneratedKernel.Role.PARTIAL_COUNTS, null)
         params << new GeneratedKernel.Param('rv', 'FloatArray', GeneratedKernel.Role.RESULT_VALUES, null)
@@ -335,8 +340,8 @@ ${gpuCapable ? hostPlanAggregate(className, groups, nAggs) : ''}}
             // booleans are written as int 0/1, computed ints are widened to float; a join's INT build
             // column, passed through as it is, stays INT (its SQL type, and a GROUP BY key), and so do dates
             String type = v.type == 'bool' ? 'bool' : v.type == 'double' ? 'double' : v.type == 'long' ? 'long'
-                    : v.type == 'int' && (e instanceof xolve.expr.JoinValue || e instanceof DateFn) ? 'int' : 'float'
-            outputTypes[name] = type
+                    : v.type == 'int' && (e instanceof xolve.expr.JoinValue || e instanceof DateFn || TimeFn.isWhole(e)) ? 'int' : 'float'
+            outputTypes[name] = type == 'long' && TimeFn.isTimestamp(e, schema) ? 'timestamp' : type
             params << new GeneratedKernel.Param("out$k", type == 'bool' ? 'IntArray' : arrayType(type), GeneratedKernel.Role.OUT_VALUES, name)
             params << new GeneratedKernel.Param("out${k}v", 'ByteArray', GeneratedKernel.Role.OUT_VALIDITY, name)
             line "out${k}.set(i, ${type == 'bool' ? v.value : conv(v, type)})"
@@ -424,6 +429,8 @@ $hostPlan}
                 def c = (Call) e
                 return c.function in Functions.DRIFT_SENSITIVE && !c.model ? c.function : c.args.findResult { Expr x -> drift(x) }
             case DateFn: return ((DateFn) e).args.findResult { Expr x -> drift(x) }
+            case LongArith: return drift(((LongArith) e).left) ?: drift(((LongArith) e).right)
+            case FloorDiv: return drift(((FloorDiv) e).operand)
             case Case:
                 def c = (Case) e
                 return (c.conditions + c.values).findResult { Expr x -> drift(x) } ?: (c.otherwise ? drift(c.otherwise) : null)
@@ -448,6 +455,7 @@ $hostPlan}
             case Cast: return cost(((Cast) e).operand)
             case Arith: def a = (Arith) e; return (a.op.startsWith('/') ? 4 : 1) + cost(a.left) + cost(a.right)
             case LongArith: return 1 + cost(((LongArith) e).left) + cost(((LongArith) e).right)
+            case FloorDiv: return 8 + cost(((FloorDiv) e).operand)
             case Cmp: return 1 + cost(((Cmp) e).left) + cost(((Cmp) e).right)
             case Logic: return 1 + cost(((Logic) e).left) + cost(((Logic) e).right)
             case Not: return 1 + cost(((Not) e).operand)
@@ -601,10 +609,14 @@ $hostPlan}
             case Cast:
                 def c = (Cast) e
                 def v = emit(c.operand)
-                if (v.type == c.type) return v
+                String to = c.type == 'timestamp' ? 'long' : c.type
+                if (v.type == to) return v
                 String t = fresh()
-                line "${c.type} $t = ${conv(v, c.type)}"
-                return new Val(t, v.valid, c.type)
+                line "$to $t = ${conv(v, to)}"
+                return new Val(t, v.valid, to)
+            case FloorDiv:
+                def fd = emit(((FloorDiv) e).operand)
+                return new Val(floorDivLong(conv(fd, 'long'), ((FloorDiv) e).by), fd.valid, 'long')
             case Arith:
                 return arith((Arith) e)
             case LongArith:
@@ -782,6 +794,29 @@ $hostPlan}
         }
         line "if (${t}r < 0) { $t = $t - 1 }"
         line "if (${t}r >= $b) { $t = $t + 1 }"
+        t
+    }
+
+    /**
+     * The same in 64 bits, for a constant b. Dividing in float leaves a quotient wrong by one part in
+     * a few million; dividing what is left over the same way leaves it at most one out, which the last
+     * two lines put right. 64-bit multiplication and subtraction are exact on every device.
+     */
+    private String floorDivLong(String a, long b) {
+        String k = "k${literals++}", by = literal(new Lit(b, 'long')).value
+        consts << "            float $k = ${(float) b}f\n".toString()
+        String t = fresh()
+        line "long ${t}n = $a"
+        line "float ${t}a = (float) ${t}n"
+        line "float ${t}q = ${t}a / $k"
+        line "long $t = (long) ${t}q"
+        line "long ${t}r = ${t}n - $t * $by"
+        line "float ${t}b = (float) ${t}r"
+        line "float ${t}s = ${t}b / $k"
+        line "$t = $t + (long) ${t}s"
+        line "${t}r = ${t}n - $t * $by"
+        line "if (${t}r < 0L) { $t = $t - 1L }"
+        line "if (${t}r >= $by) { $t = $t + 1L }"
         t
     }
 
@@ -1180,17 +1215,17 @@ $hostPlan}
         if (values == null) {
             values = "${tbl}c${columnParams.size()}".toString()
             columnParams[id] = values
-            params << new GeneratedKernel.Param(values, arrayType(c.type), GeneratedKernel.Role.CONSTANT, null, c.values)
+            params << new GeneratedKernel.Param(values, arrayType(c.type == 'timestamp' ? 'long' : c.type), GeneratedKernel.Role.CONSTANT, null, c.values)
             if (c.valid != null) params << new GeneratedKernel.Param(values + 'v', 'ByteArray', GeneratedKernel.Role.CONSTANT, null, c.valid)
         }
-        String t = fresh()
-        line "${c.type} $t = ${values}.get(${p.safeRow})"
+        String t = fresh(), read = c.type == 'timestamp' ? 'long' : c.type
+        line "$read $t = ${values}.get(${p.safeRow})"
         String ok = p.matched
         if (c.valid != null) {
             ok = t + 'ok'
             line "int $ok = ${p.matched} & ((int) ${values}v.get(${p.safeRow}))"
         }
-        new Val(t, ok, c.type)
+        new Val(t, ok, read)
     }
 
     private Val caseWhen(Case c) {

@@ -54,10 +54,7 @@ class ValuesScan implements Operator {
                 def v = row[c]
                 def dc = batch.device(c)
                 if (dc != null) {
-                    if (v == null) dc.setNull(n)
-                    else if (dc.float) dc.setFloat(n, ((Number) v).floatValue())
-                    else if (dc.double) dc.setDouble(n, ((Number) v).doubleValue())
-                    else dc.setInt(n, ((Number) v).intValue())
+                    dc.setNumber(n, (Number) v)
                 } else {
                     def vv = (VarCharVector) batch.vector(c)
                     if (v == null) vv.setNull(n) else vv.setSafe(n, v.toString().getBytes('UTF-8'))

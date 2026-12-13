@@ -9,6 +9,7 @@ import org.apache.arrow.flight.sql.impl.FlightSql
 import org.apache.arrow.memory.RootAllocator
 import org.apache.arrow.vector.types.pojo.Schema
 import org.apache.arrow.vector.util.Text
+import xolve.Query
 import xolve.exec.CpuBackend
 import xolve.io.SalesData
 import xolve.sql.XolveSql
@@ -31,7 +32,9 @@ class XolveFlightSqlTest {
     @BeforeAll
     static void start() {
         SalesData.write(dir.resolve('sales'), 20_000, 2)
-        server = XolveFlightSqlServer.start('localhost', 0, [sales: dir.resolve('sales').toString()], 'cpu')
+        Query.parquet(dir.resolve('sales')).filter('id < 5000').project(id: 'id', at: new xolve.expr.Cast(new xolve.expr.LongArith('+', new xolve.expr.LongArith('*', new xolve.expr.Cast(xolve.expr.Exprs.col('id'), 'long'), new xolve.expr.Lit(1_234_567_891L, 'long')), new xolve.expr.Lit(1_767_225_600_000_000L, 'long')), 'timestamp'), price: 'price')
+                .write(dir.resolve('events.parquet'), new CpuBackend())
+        server = XolveFlightSqlServer.start('localhost', 0, [sales: dir.resolve('sales').toString(), events: dir.resolve('events.parquet').toString()], 'cpu')
         client = new FlightSqlClient(FlightClient.builder(allocator, Location.forGrpcInsecure('localhost', server.port)).build())
     }
 
@@ -56,7 +59,7 @@ class XolveFlightSqlTest {
         rows
     }
 
-    static List<List<Object>> direct(String sql) { new XolveSql().table('sales', dir.resolve('sales')).execute(sql, new CpuBackend()).rows }
+    static List<List<Object>> direct(String sql) { new XolveSql().table('sales', dir.resolve('sales')).table('events', dir.resolve('events.parquet')).execute(sql, new CpuBackend()).rows }
 
     static List<List<Object>> sorted(List<List<Object>> rows) { rows.toSorted { a, b -> a.toString() <=> b.toString() } }
 
@@ -77,7 +80,8 @@ class XolveFlightSqlTest {
     @Test
     void tablesWithTheirSchemas() {
         def tables = read(client.getTables(null, null, null, null, true))
-        assert tables.size() == 1
+        assert tables*.get(2) == ['events', 'sales']
+        tables.remove(0)
         assert tables[0][2] == 'sales' && tables[0][3] == 'TABLE'
         def schema = Schema.deserializeMessage(ByteBuffer.wrap((byte[]) tables[0][4]))
         assert schema.fields*.name == ['id', 'region', 'price', 'qty', 'tax', 'category', 'review']
@@ -87,6 +91,34 @@ class XolveFlightSqlTest {
         assert read(client.getCatalogs())*.get(0) == ['xolve']
         assert tables[0][0] == 'xolve' && tables[0][1] == 'main'
         assert read(client.getTables('elsewhere', null, null, null, false)).isEmpty()
+    }
+
+    /** a raw column, ones worked out, and the rows of a GROUP BY */
+    @Test
+    void datesAndTimes() {
+        ["SELECT id, at, CAST(at AS DATE) AS d, XOLVE_DATE_TRUNC('hour', at) AS h FROM events WHERE at < TIMESTAMP '2026-01-20 00:00:00'",
+         "SELECT XOLVE_DATE_TRUNC('day', at) AS d, MAX(at) AS hi, COUNT(*) AS n FROM events GROUP BY XOLVE_DATE_TRUNC('day', at)",
+         'SELECT CAST(at AS DATE) AS d, COUNT(*) AS n FROM events GROUP BY CAST(at AS DATE)'].each { String q ->
+            String sql = q.replace('at ', '"at" ').replace('at)', '"at")').replace('at,', '"at",')
+            def info = client.execute(sql)
+            def days = info.schema.fields.withIndex().findAll { f, int i -> f.type instanceof org.apache.arrow.vector.types.pojo.ArrowType.Date }*.get(1)
+            def got = read(info).collect { r -> r.withIndex().collect { v, int i -> i in days ? java.time.LocalDate.ofEpochDay(v as long) : v } }
+            assert got && sorted(got) == sorted(direct(sql)), sql
+        }
+    }
+
+    /** a client that sends microseconds, as ADBC does for a Python datetime, has them kept */
+    @Test
+    void parametersInTheClientsOwnUnit() {
+        def at = direct('SELECT "at" FROM events WHERE id = 1234')[0][0] as java.time.LocalDateTime
+        client.prepare('SELECT id FROM events WHERE "at" = ?').withCloseable { ps ->
+            def v = new org.apache.arrow.vector.TimeStampMicroVector('p', allocator)
+            v.setSafe(0, xolve.expr.TimeFn.micros(at))
+            def root = new org.apache.arrow.vector.VectorSchemaRoot([v.field], [v], 1)
+            root.rowCount = 1
+            ps.setParameters(root)
+            assert read(ps.execute()) == [[1234]]
+        }
     }
 
     @Test
@@ -117,6 +149,15 @@ class XolveFlightSqlTest {
                 while (rs.next()) rows << [rs.getObject(1), rs.getObject(2)]
                 assert rows && sorted(rows) == sorted(direct("SELECT region, COUNT(*) AS n FROM sales WHERE price > ${p[0]} AND qty IS NOT NULL AND region <> ${p[1]} GROUP BY region"))
             }
+            ps.close()
+            ps = c.prepareStatement('SELECT COUNT(*) AS n, MAX("at") AS hi FROM events WHERE "at" < ?')
+            def until = java.time.LocalDateTime.of(2026, 1, 15, 10, 20, 30, 456_000_000)      // JDBC's driver sends milliseconds
+            ps.setTimestamp(1, java.sql.Timestamp.valueOf(until), Calendar.getInstance(TimeZone.getDefault()))
+            def rs = ps.executeQuery()
+            assert rs.next()
+            def want = direct("SELECT COUNT(*) AS n, MAX(\"at\") AS hi FROM events WHERE \"at\" < TIMESTAMP '2026-01-15 10:20:30.456'")[0]
+            // getTimestamp(2) would shift it by the JVM's time zone: the driver's reading of a time without one
+            assert want[0] == 1_010L && rs.getLong(1) == want[0] && rs.getObject(2, java.time.LocalDateTime) == want[1]
             ps.close()
         }
     }

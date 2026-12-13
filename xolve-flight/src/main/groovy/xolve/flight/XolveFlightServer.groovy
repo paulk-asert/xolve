@@ -18,6 +18,8 @@ import org.apache.arrow.memory.BufferAllocator
 import org.apache.arrow.memory.RootAllocator
 import org.apache.arrow.vector.BigIntVector
 import org.apache.arrow.vector.BitVector
+import org.apache.arrow.vector.DateDayVector
+import org.apache.arrow.vector.TimeStampMicroVector
 import org.apache.arrow.vector.FieldVector
 import org.apache.arrow.vector.Float4Vector
 import org.apache.arrow.vector.Float8Vector
@@ -203,6 +205,8 @@ class XolveFlightServer extends NoOpFlightProducer implements AutoCloseable {
             case SqlTypeName.DOUBLE:
             case SqlTypeName.DECIMAL: return new ArrowType.FloatingPoint(FloatingPointPrecision.DOUBLE)
             case SqlTypeName.BOOLEAN: return ArrowType.Bool.INSTANCE
+            case SqlTypeName.DATE: return new ArrowType.Date(org.apache.arrow.vector.types.DateUnit.DAY)
+            case SqlTypeName.TIMESTAMP: return new ArrowType.Timestamp(org.apache.arrow.vector.types.TimeUnit.MICROSECOND, null)
             case SqlTypeName.CHAR:
             case SqlTypeName.VARCHAR: return ArrowType.Utf8.INSTANCE
         }
@@ -279,6 +283,10 @@ class XolveFlightServer extends NoOpFlightProducer implements AutoCloseable {
             case BigIntVector: ((BigIntVector) v).setSafe(r, ((Number) value).longValue()); break
             case Float4Vector: ((Float4Vector) v).setSafe(r, ((Number) value).floatValue()); break
             case Float8Vector: ((Float8Vector) v).setSafe(r, ((Number) value).doubleValue()); break
+            case DateDayVector:
+                ((DateDayVector) v).setSafe(r, value instanceof java.time.LocalDate ? (int) ((java.time.LocalDate) value).toEpochDay() : ((Number) value).intValue()); break
+            case TimeStampMicroVector:
+                ((TimeStampMicroVector) v).setSafe(r, value instanceof java.time.LocalDateTime ? xolve.expr.TimeFn.micros((java.time.LocalDateTime) value) : ((Number) value).longValue()); break
             case BitVector: ((BitVector) v).setSafe(r, ((Boolean) value) ? 1 : 0); break
             case VarCharVector: ((VarCharVector) v).setSafe(r, value.toString().getBytes(StandardCharsets.UTF_8)); break
             default: throw new IllegalStateException("can't write $value into $v")

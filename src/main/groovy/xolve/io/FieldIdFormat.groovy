@@ -35,7 +35,7 @@ class FieldIdFormat implements ScanFormat {
     private static final long serialVersionUID = 1L
 
     /** the types a column can have here; a null type is one Xolve's scan can't decode */
-    static final Set<String> TYPES = ['int', 'bigint', 'float', 'double', 'date', 'string', 'vector'] as Set
+    static final Set<String> TYPES = ['int', 'bigint', 'float', 'double', 'date', 'timestamp', 'string', 'vector'] as Set
 
     /** one column of the table */
     @CompileStatic
@@ -63,6 +63,7 @@ class FieldIdFormat implements ScanFormat {
                 case 'float': return DeviceColumn.float4(name, nullable)
                 case 'double': return DeviceColumn.float8(name, nullable)
                 case 'date': return DeviceColumn.date32(name, nullable)
+                case 'timestamp': return DeviceColumn.timestamp(name, nullable)
                 case 'vector': return DeviceColumn.vector(name, dimension, nullable)
                 case 'bigint': return new Field(name, new FieldType(nullable, new ArrowType.Int(64, true), null), null)
                 case 'string': return new Field(name, new FieldType(nullable, ArrowType.Utf8.INSTANCE, null), null)
@@ -179,6 +180,7 @@ class FieldIdFormat implements ScanFormat {
         switch (c.type) {
             case 'int':
             case 'date': return ((Number) v).intValue()
+            case 'timestamp':
             case 'bigint': return ((Number) v).longValue()
             case 'float': return ((Number) v).floatValue()
             case 'double': return ((Number) v).doubleValue()
@@ -204,7 +206,7 @@ class FieldIdFormat implements ScanFormat {
                 (logical instanceof LogicalTypeAnnotation.IntLogicalTypeAnnotation && ((LogicalTypeAnnotation.IntLogicalTypeAnnotation) logical).signed)
         switch (p.primitiveTypeName) {
             case PrimitiveTypeName.INT32: return logical instanceof LogicalTypeAnnotation.DateLogicalTypeAnnotation ? 'date' : number ? 'int' : null
-            case PrimitiveTypeName.INT64: return number ? 'bigint' : null
+            case PrimitiveTypeName.INT64: return number ? 'bigint' : TimeUnits.of(t) != null ? 'timestamp' : null
             case PrimitiveTypeName.FLOAT: return 'float'
             case PrimitiveTypeName.DOUBLE: return 'double'
             case PrimitiveTypeName.BINARY: return logical instanceof LogicalTypeAnnotation.StringLogicalTypeAnnotation ? 'string' : null

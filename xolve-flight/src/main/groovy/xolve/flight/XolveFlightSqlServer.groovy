@@ -153,7 +153,8 @@ class XolveFlightSqlServer extends BasicFlightSqlProducer implements AutoCloseab
                     if (values == null && root.rowCount > 0) {
                         values = root.fieldVectors.collect { org.apache.arrow.vector.FieldVector v ->
                             def o = v.getObject(0)
-                            o instanceof org.apache.arrow.vector.util.Text ? o.toString() : o
+                            o instanceof org.apache.arrow.vector.util.Text ? o.toString()
+                                    : o != null && v instanceof org.apache.arrow.vector.DateDayVector ? (Object) java.time.LocalDate.ofEpochDay(((Integer) o).longValue()) : o
                         }
                     }
                 }
@@ -176,6 +177,8 @@ class XolveFlightSqlServer extends BasicFlightSqlProducer implements AutoCloseab
         switch (t) {
             case org.apache.calcite.sql.type.SqlTypeName.CHAR: case org.apache.calcite.sql.type.SqlTypeName.VARCHAR: return ''
             case org.apache.calcite.sql.type.SqlTypeName.BOOLEAN: return false
+            case org.apache.calcite.sql.type.SqlTypeName.DATE: return java.time.LocalDate.EPOCH
+            case org.apache.calcite.sql.type.SqlTypeName.TIMESTAMP: return java.time.LocalDate.EPOCH.atStartOfDay()
             default: return 0
         }
     }
@@ -196,6 +199,12 @@ class XolveFlightSqlServer extends BasicFlightSqlProducer implements AutoCloseab
                     arrow = new org.apache.arrow.vector.types.pojo.ArrowType.FloatingPoint(org.apache.arrow.vector.types.FloatingPointPrecision.DOUBLE); break
                 case org.apache.calcite.sql.type.SqlTypeName.BOOLEAN:
                     arrow = org.apache.arrow.vector.types.pojo.ArrowType.Bool.INSTANCE; break
+                case org.apache.calcite.sql.type.SqlTypeName.TIMESTAMP:
+                    // in milliseconds: Arrow's JDBC driver (20.0.0) writes those whatever unit is asked for, so
+                    // microseconds would come out a thousandth of what they should be. Other clients send their own unit
+                    arrow = new org.apache.arrow.vector.types.pojo.ArrowType.Timestamp(org.apache.arrow.vector.types.TimeUnit.MILLISECOND, null); break
+                case org.apache.calcite.sql.type.SqlTypeName.DATE:
+                    arrow = XolveFlightServer.arrowType(t); break
                 default:
                     arrow = org.apache.arrow.vector.types.pojo.ArrowType.Utf8.INSTANCE
             }

@@ -74,7 +74,7 @@ class Col extends Expr {
 @EqualsAndHashCode
 class Lit extends Expr {
     Number value
-    /** 'int', 'long', 'float' or 'double'; null means float */
+    /** 'int', 'long' (a TIMESTAMP's microseconds, too), 'float' or 'double'; null means float */
     String type
     boolean isPredicate() { false }
     /** the value the kernels compute with (0.1 as a FLOAT isn't 0.1), in a double: what pruning must compare with */
@@ -83,7 +83,7 @@ class Lit extends Expr {
     String toString() { value == null ? 'null' : value.toString() + (type && type != 'float' ? ":$type" : '') }
 }
 
-/** CAST(operand AS type) between the numeric types */
+/** CAST(operand AS type) between the numeric types; as 'timestamp', a 64-bit number that is a TIMESTAMP's microseconds */
 @CompileStatic
 @TupleConstructor
 @EqualsAndHashCode
@@ -256,6 +256,18 @@ class LongArith extends Expr {
     String toString() { "($left $op $right)" }
 }
 
+/** a 64-bit whole number divided by a constant and rounded down (towards minus infinity): what TIMESTAMP arithmetic is made of */
+@CompileStatic
+@TupleConstructor
+@EqualsAndHashCode
+class FloorDiv extends Expr {
+    Expr operand
+    long by
+    boolean isPredicate() { false }
+    void collectColumns(Set<String> into) { operand.collectColumns(into) }
+    String toString() { "($operand DIV $by)" }
+}
+
 /** whether an expression's 64-bit arithmetic can overflow, given how large each column's values are */
 @CompileStatic
 class LongBounds {
@@ -274,6 +286,7 @@ class LongBounds {
                 double l = bound(a.left, largest), r = bound(a.right, largest)
                 return checked(a.op == '*' ? l * r : l + r)
             case Cast: return bound(((Cast) e).operand, largest)
+            case FloorDiv: return bound(((FloorDiv) e).operand, largest)
             case Case:
                 def c = (Case) e
                 double most = 0d

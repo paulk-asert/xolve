@@ -66,7 +66,9 @@ abstract class FileTable extends AbstractTable implements ScannableTable {
                         Object[] row = new Object[vectors.size()]
                         for (int c = 0; c < row.length; c++) {
                             def o = vectors[c].getObject(r)
-                            row[c] = o instanceof Text ? o.toString() : o
+                            // Calcite's runtime holds a TIMESTAMP as milliseconds
+                            row[c] = o instanceof Text ? o.toString() : o instanceof java.time.LocalDateTime ?
+                                    (Object) ((java.time.LocalDateTime) o).toInstant(java.time.ZoneOffset.UTC).toEpochMilli() : o
                         }
                         out << row
                     }

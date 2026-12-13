@@ -53,7 +53,20 @@ class DeviceColumn implements AutoCloseable {
     private final ArrowBuf validityAlloc
 
     static boolean supports(ArrowType type) {
-        isFloat4(type) || isFloat8(type) || isInt32(type) || isDate32(type)
+        isFloat4(type) || isFloat8(type) || isInt32(type) || isDate32(type) || isTimestamp(type)
+    }
+
+    /**
+     * TIMESTAMP (without a time zone): microseconds since 1970-01-01 00:00:00, in 64 bits, as Arrow's
+     * TimeStampMicroVector holds them. Kernels see an int64 column; it comes out as a date and time.
+     */
+    static boolean isTimestamp(ArrowType type) {
+        type instanceof ArrowType.Timestamp && ((ArrowType.Timestamp) type).unit == org.apache.arrow.vector.types.TimeUnit.MICROSECOND &&
+                ((ArrowType.Timestamp) type).timezone == null
+    }
+
+    static Field timestamp(String name, boolean nullable = true) {
+        new Field(name, new FieldType(nullable, new ArrowType.Timestamp(org.apache.arrow.vector.types.TimeUnit.MICROSECOND, null), null), null)
     }
 
     /**
@@ -104,7 +117,7 @@ class DeviceColumn implements AutoCloseable {
 
     /** the kernel's type for a column of this Arrow type */
     static String kernelType(ArrowType type) {
-        isFloat4(type) ? 'float' : isFloat8(type) ? 'double' : type instanceof ArrowType.Int && ((ArrowType.Int) type).bitWidth == 64 ? 'long' : 'int'
+        isFloat4(type) ? 'float' : isFloat8(type) ? 'double' : isTimestamp(type) || (type instanceof ArrowType.Int && ((ArrowType.Int) type).bitWidth == 64) ? 'long' : 'int'
     }
 
     static Field float8(String name, boolean nullable = true) {
@@ -112,7 +125,7 @@ class DeviceColumn implements AutoCloseable {
     }
 
     static Field ofKernelType(String name, String type, boolean nullable = true) {
-        type == 'double' ? float8(name, nullable) : type == 'long' ? int64(name, nullable) : type == 'int' ? int32(name, nullable) : float4(name, nullable)
+        type == 'timestamp' ? timestamp(name, nullable) : type == 'double' ? float8(name, nullable) : type == 'long' ? int64(name, nullable) : type == 'int' ? int32(name, nullable) : float4(name, nullable)
     }
 
     static boolean isFloat4(ArrowType type) {
@@ -133,7 +146,7 @@ class DeviceColumn implements AutoCloseable {
 
     DeviceColumn(BufferAllocator allocator, Field field, int capacity) {
         boolean vectorColumn = isVector(field)
-        boolean int64 = isInt64(field)
+        boolean int64 = isInt64(field) || isTimestamp(field.type)
         if (!supports(field.type) && !vectorColumn && !int64) throw new IllegalArgumentException("Not a device-capable type: $field")
         if (capacity % 8 != 0) throw new IllegalArgumentException('capacity must be a multiple of 8')
         this.field = field
@@ -238,6 +251,14 @@ class DeviceColumn implements AutoCloseable {
         if (x instanceof Float8Vector) x.set(i, v) else throw notA('DOUBLE')
     }
 
+    /** a timestamp's microseconds, or a BIGINT */
+    void setLong(int i, long v) {
+        def x = vector
+        if (x instanceof org.apache.arrow.vector.TimeStampMicroVector) x.set(i, v)
+        else if (x instanceof org.apache.arrow.vector.BigIntVector) x.set(i, v)
+        else throw notA('BIGINT or TIMESTAMP')
+    }
+
     private IllegalStateException notA(String type) { new IllegalStateException("${field.name} is not a $type column: ${field.type}".toString()) }
 
     /** set from any Number (or null), converting to the column's type */
@@ -245,6 +266,7 @@ class DeviceColumn implements AutoCloseable {
         if (v == null) setNull(i)
         else if (isFloat()) setFloat(i, v.floatValue())
         else if (isDouble()) setDouble(i, v.doubleValue())
+        else if (kernelType == 'long') setLong(i, v.longValue())
         else setInt(i, v.intValue())
     }
 
@@ -258,7 +280,7 @@ class DeviceColumn implements AutoCloseable {
     static DeviceColumn copyOf(BufferAllocator allocator, FieldVector source, int capacity) {
         def col = new DeviceColumn(allocator, source.field, capacity)
         int n = source.valueCount
-        long dataBytes = n * (isFloat8(source.field.type) ? 8L : 4L)
+        long dataBytes = n * (isFloat8(source.field.type) || col.kernelType == 'long' ? 8L : 4L)
         col.vector.dataBuffer.setBytes(0, source.dataBuffer, 0, dataBytes)
         col.vector.validityBuffer.setBytes(0, source.validityBuffer, 0, (n + 7).intdiv(8) as long)
         col.valueCount = n

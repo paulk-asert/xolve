@@ -217,6 +217,11 @@ roadmap item 11 has what Xolve would need.
 * *§5zk: Gradle and a server the demo starts.* A failed `JavaExec` skips its `doLast`, so a server
   started in `doFirst` and stopped in `doLast` is left running. The demo starts and stops it itself.
 
+* *[§5s](DESIGN.md#5s-built-arrow-flight-sql-and-an-apache-superset-dashboard-over-xolve): Arrow's Flight SQL JDBC driver*
+  (20.0.0) has two faults with times that have no time zone. `setTimestamp` writes milliseconds into the parameter whatever unit the
+  server asked for, so a server that asks for microseconds gets a time in January 1970: Xolve asks for milliseconds.
+  And `getTimestamp(n)` shifts the value by the JVM's time zone; `getObject(n, LocalDateTime)` and `getString(n)` don't. Not
+  reported from here, and not checked against its open issues.
 * *[§5zl](DESIGN.md#5zl-built-apache-kafka-through-iceberg): Iceberg's Kafka Connect sink* is built against
   Kafka 3.9 (Iceberg 1.12). Running Connect 3.9.2 in a JVM of its own keeps its classpath apart from
   Xolve's. A Kafka 4 broker serves the 3.9 clients without trouble. The sink's control producer is

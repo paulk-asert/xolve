@@ -77,6 +77,7 @@ class ExprParser {
                     def v = bound[name]
                     if (v == null || v instanceof Number) return new Lit((Number) v)
                     if (v instanceof CharSequence) return new StrLit(v.toString())
+                    if (v instanceof java.time.LocalDateTime) return TimeFn.literal((java.time.LocalDateTime) v)
                     if (v instanceof java.time.LocalDate) return new Lit((int) ((java.time.LocalDate) v).toEpochDay(), 'int')
                     throw new IllegalArgumentException("$name is a ${v.getClass().simpleName}: only numbers, strings and dates can be used from a variable")
                 }
@@ -100,8 +101,16 @@ class ExprParser {
                 if (m.methodAsString == 'date' && args.size() == 1 && args[0] instanceof StrLit) {
                     return new Lit((int) java.time.LocalDate.parse(((StrLit) args[0]).value).toEpochDay(), 'int')
                 }
+                if (m.methodAsString == 'timestamp' && args.size() == 1 && args[0] instanceof StrLit) {
+                    return TimeFn.literal(java.time.LocalDateTime.parse(((StrLit) args[0]).value.trim().replace(' ', 'T')))
+                }
+                // of a DATE or a TIMESTAMP: which it is, the kernel's columns say (TimeFn.resolve)
                 if (m.methodAsString in DateFn.PARTS && args.size() == 1) return DateFn.part(m.methodAsString, args[0])
-                if (m.methodAsString == 'trunc' && args.size() == 2 && args[1] instanceof StrLit) return DateFn.trunc(((StrLit) args[1]).value, args[0])
+                if (m.methodAsString in TimeFn.TIME_PARTS && args.size() == 1) return new DateFn(m.methodAsString, [args[0]])
+                if (m.methodAsString == 'trunc' && args.size() == 2 && args[1] instanceof StrLit) {
+                    String unit = ((StrLit) args[1]).value
+                    return unit in TimeFn.TIME_PARTS + ['day'] ? new DateFn("trunc_$unit".toString(), [args[0]]) : DateFn.trunc(unit, args[0])
+                }
                 if (m.methodAsString == 'isNull' && args.size() == 1) return args[0].isNull()
                 if (m.methodAsString == 'isNotNull' && args.size() == 1) return args[0].isNotNull()
                 return Exprs.call(m.methodAsString, *args)

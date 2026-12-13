@@ -9,6 +9,7 @@ import org.apache.arrow.vector.Float4Vector
 import org.apache.arrow.vector.Float8Vector
 import org.apache.arrow.vector.IntVector
 import org.apache.arrow.vector.VarBinaryVector
+import org.apache.arrow.vector.TimeStampMicroVector
 import org.apache.arrow.vector.VarCharVector
 import org.apache.arrow.vector.types.FloatingPointPrecision
 import org.apache.arrow.vector.types.pojo.ArrowType
@@ -110,6 +111,12 @@ class HashAggregate implements Operator {
                     || child.outputFields[a.column]?.type instanceof ArrowType.Int)) {
                 throw new IllegalArgumentException("approxQuantile of ${a.column}: a numeric column, not ${child.outputFields[a.column]?.type}")
             }
+            boolean time = a.column != null && DeviceColumn.isTimestamp(child.outputFields[a.column]?.type)
+            if (time && a.fn in [Fn.SUM, Fn.AVG]) throw new IllegalArgumentException("${a.fn} of ${a.column}: a TIMESTAMP has no sum; MIN, MAX and COUNT take one")
+            if (time && a.fn in [Fn.MIN, Fn.MAX]) {
+                outFields[a.alias] = DeviceColumn.timestamp(a.alias)
+                return
+            }
             def type = a.fn in [Fn.COUNT, Fn.COUNT_STAR, Fn.APPROX_COUNT_DISTINCT] ? new ArrowType.Int(64, true)
                     : a.fn in [Fn.HLL_SKETCH, Fn.CPC_SKETCH, Fn.KLL_SKETCH] ? (ArrowType) ArrowType.Binary.INSTANCE
                     : new ArrowType.FloatingPoint(FloatingPointPrecision.DOUBLE)
@@ -129,9 +136,12 @@ class HashAggregate implements Operator {
     // group state: slot -> key, and per aggregate a value and a count per slot
     private final List<Object> groupKeys = []
     private final IntSlotMap intSlots = new IntSlotMap()
+    private final LongSlotMap longSlots = new LongSlotMap()
     private final Map<Object, Integer> objSlots = new HashMap<>()
     private double[][] values
     private long[][] counts
+    /** a TIMESTAMP's smallest or largest per slot: 64 bits, which a double can't hold (null for the other aggregates) */
+    private long[][] longs
     /**
      * per sketch aggregate, its sketch per group slot (null for the others): typed arrays, since a
      * cast per row would be an invokedynamic (DESIGN.md §4)
@@ -145,10 +155,12 @@ class HashAggregate implements Operator {
         done = true
         values = new double[aggs.size()][1024]
         counts = new long[aggs.size()][1024]
+        longs = new long[aggs.size()][]
         hlls = new HllSketch[aggs.size()][]
         klls = new KllDoublesSketch[aggs.size()][]
         cpcs = new CpcSketch[aggs.size()][]
         for (int a = 0; a < aggs.size(); a++) {
+            if (aggs[a].fn in [Fn.MIN, Fn.MAX] && DeviceColumn.isTimestamp(outFields[aggs[a].alias].type)) longs[a] = new long[1024]
             if (aggs[a].fn in [Fn.APPROX_QUANTILE, Fn.KLL_SKETCH]) klls[a] = new KllDoublesSketch[1024]
             else if (aggs[a].fn == Fn.CPC_SKETCH) cpcs[a] = new CpcSketch[1024]
             else if (aggs[a].fn in SKETCHES) hlls[a] = new HllSketch[1024]
@@ -187,6 +199,17 @@ class HashAggregate implements Operator {
                 if (slot < 0) { slot = newSlot(key); intSlots.put(key, slot) }
                 slots[row] = slot
             }
+        } else if (keys.size() == 1 && (batch.vector(keys[0]) instanceof BigIntVector || batch.vector(keys[0]) instanceof TimeStampMicroVector)) {
+            def kv = batch.vector(keys[0])
+            def data = kv.dataBuffer
+            for (int row = 0; row < n; row++) {
+                if (sel != null && !sel.get(row)) { slots[row] = -1; continue }
+                if (kv.isNull(row)) { slots[row] = objectSlot(null); continue }
+                long key = data.getLong((long) row * 8)
+                int slot = longSlots.get(key)
+                if (slot < 0) { slot = newSlot(key); longSlots.put(key, slot) }
+                slots[row] = slot
+            }
         } else {
             List<FieldVector> keyVecs = keys.collect { batch.vector(it) }
             for (int row = 0; row < n; row++) {
@@ -210,6 +233,7 @@ class HashAggregate implements Operator {
             for (int a = 0; a < aggs.size(); a++) {
                 values[a] = Arrays.copyOf(values[a], slot * 2)
                 counts[a] = Arrays.copyOf(counts[a], slot * 2)
+                if (longs[a] != null) longs[a] = Arrays.copyOf(longs[a], slot * 2)
                 if (hlls[a] != null) hlls[a] = Arrays.copyOf(hlls[a], slot * 2)
                 if (klls[a] != null) klls[a] = Arrays.copyOf(klls[a], slot * 2)
                 if (cpcs[a] != null) cpcs[a] = Arrays.copyOf(cpcs[a], slot * 2)
@@ -236,7 +260,17 @@ class HashAggregate implements Operator {
         }
         def v = batch.vector(aggs[a].column)
         if (fn in SKETCHES) { sketch(a, v, slots, n); return }
-        if (v instanceof Float4Vector) {
+        if (longs[a] != null) {
+            long[] best = longs[a]
+            boolean least = fn == Fn.MIN
+            def data = v.dataBuffer
+            for (int row = 0; row < n; row++) {
+                int s = slots[row]
+                if (s < 0 || v.isNull(row)) continue
+                long x = data.getLong((long) row * 8)
+                if (cnt[s]++ == 0L || (least ? x < best[s] : x > best[s])) best[s] = x
+            }
+        } else if (v instanceof Float4Vector) {
             def f = (Float4Vector) v
             for (int row = 0; row < n; row++) {
                 int s = slots[row]
@@ -277,13 +311,13 @@ class HashAggregate implements Operator {
                 cnt[s]++
                 sk[s].update((long) iv.get(row))
             }
-        } else if (v instanceof BigIntVector) {
-            BigIntVector bv = v
+        } else if (v instanceof BigIntVector || v instanceof TimeStampMicroVector) {
+            def data = v.dataBuffer
             for (int row = 0; row < n; row++) {
                 int s = slots[row]
-                if (s < 0 || bv.isNull(row)) continue
+                if (s < 0 || v.isNull(row)) continue
                 cnt[s]++
-                sk[s].update(bv.get(row))
+                sk[s].update(data.getLong((long) row * 8))
             }
         } else if (v instanceof VarCharVector) {
             VarCharVector sv = v
@@ -317,13 +351,13 @@ class HashAggregate implements Operator {
                 cnt[s]++
                 sk[s].update((long) iv.get(row))
             }
-        } else if (v instanceof BigIntVector) {
-            BigIntVector bv = v
+        } else if (v instanceof BigIntVector || v instanceof TimeStampMicroVector) {
+            def data = v.dataBuffer
             for (int row = 0; row < n; row++) {
                 int s = slots[row]
-                if (s < 0 || bv.isNull(row)) continue
+                if (s < 0 || v.isNull(row)) continue
                 cnt[s]++
-                sk[s].update(bv.get(row))
+                sk[s].update(data.getLong((long) row * 8))
             }
         } else if (v instanceof VarCharVector) {
             VarCharVector sv = v
@@ -391,10 +425,48 @@ class HashAggregate implements Operator {
         private static int mix(int x) { int h = x * -1640531527; h ^ (h >>> 16) }   // Fibonacci hashing
     }
 
+    /** the same for 64-bit keys: BIGINTs and TIMESTAMPs */
+    @CompileStatic
+    static class LongSlotMap {
+        private long[] keys = new long[64]
+        private int[] slots = new int[64]
+        private boolean[] used = new boolean[64]
+        private int size
+
+        int get(long key) {
+            int mask = keys.length - 1
+            int i = mix(key) & mask
+            while (used[i]) {
+                if (keys[i] == key) return slots[i]
+                i = (i + 1) & mask
+            }
+            -1
+        }
+
+        void put(long key, int slot) {
+            if (size * 2 >= keys.length) grow()
+            int mask = keys.length - 1
+            int i = mix(key) & mask
+            while (used[i]) i = (i + 1) & mask
+            used[i] = true; keys[i] = key; slots[i] = slot; size++
+        }
+
+        private void grow() {
+            long[] k = keys
+            int[] s = slots
+            boolean[] u = used
+            keys = new long[k.length * 2]; slots = new int[k.length * 2]; used = new boolean[k.length * 2]; size = 0
+            for (int i = 0; i < k.length; i++) if (u[i]) put(k[i], s[i])
+        }
+
+        private static int mix(long x) { long h = x * -7046029254386353131L; (int) (h ^ (h >>> 32)) }   // Fibonacci hashing
+    }
+
     private static Object keyOf(FieldVector v, int row) {
         if (v.isNull(row)) return null
         if (v instanceof IntVector) return ((IntVector) v).get(row)
         if (v instanceof VarCharVector) return new String(((VarCharVector) v).get(row), 'UTF-8')
+        if (v instanceof TimeStampMicroVector) return ((TimeStampMicroVector) v).get(row)
         v.getObject(row)
     }
 
@@ -402,6 +474,7 @@ class HashAggregate implements Operator {
         if (v instanceof Float4Vector) return ((Float4Vector) v).get(row)
         if (v instanceof IntVector) return ((IntVector) v).get(row)
         if (v instanceof Float8Vector) return ((Float8Vector) v).get(row)
+        if (v instanceof TimeStampMicroVector) return ((TimeStampMicroVector) v).get(row)
         ((Number) v.getObject(row)).doubleValue()
     }
 
@@ -442,6 +515,7 @@ class HashAggregate implements Operator {
                 else if (v instanceof Float4Vector) ((Float4Vector) v).setSafe(row, ((Number) kv).floatValue())
                 else if (v instanceof Float8Vector) ((Float8Vector) v).setSafe(row, ((Number) kv).doubleValue())
                 else if (v instanceof BigIntVector) ((BigIntVector) v).setSafe(row, ((Number) kv).longValue())
+                else if (v instanceof TimeStampMicroVector) ((TimeStampMicroVector) v).setSafe(row, ((Number) kv).longValue())
                 else ((VarCharVector) v).setSafe(row, kv.toString().getBytes('UTF-8'))
             }
             for (int a = 0; a < aggs.size(); a++) {
@@ -458,6 +532,7 @@ class HashAggregate implements Operator {
                 }
                 else if (fn in [Fn.COUNT, Fn.COUNT_STAR]) ((BigIntVector) v).setSafe(row, count)
                 else if (count == 0) v.setNull(row)
+                else if (longs[a] != null) ((TimeStampMicroVector) v).setSafe(row, longs[a][row])
                 else ((Float8Vector) v).setSafe(row, fn == Fn.AVG ? values[a][row] / count : values[a][row])
             }
         }

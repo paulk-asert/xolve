@@ -1018,7 +1018,7 @@ about 10 long.
 Reading the deletion vectors is part of loading the table, for Xolve, and isn't in its times.
 
 **Not done:** equality deletes, columns of
-types the scan doesn't decode (DECIMAL, timestamps, nested ones: left out of SQL tables, refused when
+types the scan doesn't decode (DECIMAL, timestamps with a time zone, nested ones: left out of SQL tables, refused when
 a query reads one), and Iceberg's REST or other catalogs.
 
 ## 5n. Built: Apache DataFusion Java as a peer engine (`xolve-datafusion/`)
@@ -1477,9 +1477,10 @@ driver: `xolve://host:32010`, tables and columns from Flight SQL's metadata, no 
 identifier quoted (Calcite reserves more words than SQLAlchemy knows, and Superset labels a
 COUNT(*) metric `count`), a ping through ADBC's `get_info` rather than `SELECT 1` (Xolve SQL runs
 queries over tables, and refuses a table-less SELECT, with its reason), and a Superset engine spec
-that names Xolve and its limits (equi-joins on integer and string keys, no time grains yet). `./gradlew
+that names Xolve and its limits (equi-joins on integer and string keys) and writes its time grains, from a second to a year, as `XOLVE_DATE_TRUNC` (§5zm). `./gradlew
 :xolve-flight:flightSqlPythonCheck` runs ADBC, SQLAlchemy's inspection and a Superset-shaped query
-(a GROUP BY over a virtual dataset's subquery, quoted aliases, ORDER BY, LIMIT) against pandas.
+(a GROUP BY over a virtual dataset's subquery, quoted aliases, ORDER BY, LIMIT), and timestamps by the hour from a
+`datetime` parameter, against pandas.
 
 **The dashboard** (Superset 6.1.0 in Docker; `SupersetDemo` defines it through Superset's REST
 API, `./gradlew :xolve-flight:supersetDemo`): a database (`xolve://host.lima.internal:32010`: the
@@ -1509,7 +1510,7 @@ docker exec xolve-superset sh -c 'superset db upgrade && superset fab create-adm
 ```
 
 The SQL path computes in double (§5o, "Float and double"), so on the Mac it runs on the CPU. **Not
-done:** time columns (and so Superset's time grains), a dashboard over joined datasets (the
+done:** a Superset chart over a time column (the grains' SQL is tested, but not from Superset itself), a dashboard over joined datasets (the
 joins themselves run, §5h), parameters in prepared statements, and Flight SQL's JDBC driver and DBeaver, which should
 work and haven't been tried.
 
@@ -3048,14 +3049,46 @@ the host and its answer handed to the kernel as a number:
   `XolveSql.timeZone('Australia/Brisbane')`, or the JVM's zone. It is read once for a statement and becomes a
   literal before planning, so it prunes row groups (§5w) as a date written out would.
   `XolveSql.statement { }` makes several queries one statement, and `clock(...)` fixes the time, for tests and for
-  reports as of another day. `CURRENT_TIMESTAMP` waits for the TIMESTAMP type.
+  reports as of another day.
 * **How:** whole-number arithmetic on the day count, in the kernel. Groovy's `/` isn't a device's integer
   division, so each is done in float and then put right in ints, which makes the result exact however a
   GPU rounds. `DateFnTest` checks all 22 functions against `java.time` for every day from year 1 to year 9999, and
   `testGpu` does the same on Metal. Over 4M rows on the CPU, `WHERE YEAR(d) = 2022` took 38 ms, a comparison with
   a date 24 ms, and a GROUP BY month 102 ms against 93 by the date itself.
-* **Not yet:** TIMESTAMP (64-bit, so it waits for int64 on the device), and a filter on a part of a date
-  doesn't prune row groups: compare with dates where you can.
+* **Not yet:** a filter on a part of a date doesn't prune row groups: compare with dates where you can.
+
+**TIMESTAMP** (without a time zone) is a 64-bit count of microseconds since 1970-01-01, Arrow's
+`TimeStampMicroVector`; results give `java.time.LocalDateTime`:
+* **On the device** it's an int64 column. All the arithmetic is made of one new operation, `FloorDiv`: a
+  64-bit number divided by a constant and rounded down. The hour is one such division less 24 of another,
+  the day is a third, and from the day on it's `DateFn`'s functions (`TimeFn` puts them together).
+  Dividing is done in float and put right in 64-bit integers, as for dates, so it needs no double and is exact on
+  Metal too.
+* **Files:** Parquet's milliseconds are multiplied up. Nanoseconds (pandas writes them) are read if they
+  are whole microseconds; one that isn't stops the query, rather than being cut short. The statistics of all three prune
+  row groups. A UTC-adjusted column is a TIMESTAMP WITH TIME ZONE, which Xolve doesn't have yet: SQL tables leave
+  it out, and the DSL reads it as the BIGINT it is stored as.
+* **SQL:** literals, comparisons (with a DATE too, or a string constant), `EXTRACT` with `HOUR`, `MINUTE` and
+  `SECOND` (whole, as Calcite types it), `FLOOR(ts TO HOUR)`, `CAST` to and from DATE, `ts - INTERVAL '7' DAY` (a constant
+  interval, for a DATE too), the `XOLVE_` functions with hours, minutes and seconds, GROUP BY, MIN, MAX and COUNT, and
+  ORDER BY ... LIMIT. `CURRENT_TIMESTAMP` and `LOCALTIMESTAMP` are the session's local time, once a statement, to
+  the microsecond. Constant arithmetic is done before the scan, so `ts > CURRENT_TIMESTAMP - INTERVAL '1' DAY`
+  prunes.
+* **Refused, with the reason:** what Calcite would cut short without saying: an interval finer than a millisecond, a literal finer than a
+  microsecond, a CAST that drops digits. Also an interval as a value (`XOLVE_DATEDIFF` counts instead), and
+  joins on a timestamp.
+* **The DSL:** `ts >= timestamp('2026-01-31 10:30:00')`, `hour(ts) == 9`, `trunc(ts, 'hour')`, and a closure's `LocalDateTime`
+  locals. A timestamp in ordinary arithmetic, or compared with a number, is an error.
+* **Tables:** Iceberg's `timestamp` (with partitions by day pruned) and Paimon's up to `TIMESTAMP(6)`.
+* **Exact at the ends.** A double can't tell neighbouring microseconds apart after the year 2255, and tables do hold
+  9999-12-31. MIN, MAX and top-k compare the 64-bit values.
+
+Two things that failed with a DATE work now as well: ORDER BY one column with a LIMIT, carrying a DATE, and a join
+that brings in a DATE from its build side.
+
+Over 4M rows on the CPU, best of 12: a range of timestamps 30 ms, `EXTRACT(HOUR FROM ts) BETWEEN 9 AND 17` 32 ms
+(12 ms for a filter on a float), a GROUP BY hour 124 ms, the latest ten rows 97 ms. That last one took 638 ms at
+first: in rows that are already in time order, each one enters the heap.
 
 **LOWER and UPPER** (`Query.lower(output, input)`) add a column on the host (`StringCaseOperator`), and what follows
 treats it as any string: filters, GROUP BY, joins, output. Where the scan has the strings' codes, each distinct one
@@ -3066,6 +3099,10 @@ them, so `LOWER('İ')` is two characters and `UPPER('ß')` is `SS`.
 * `StringsAndDatesTest`: 19 DSL filters against plain Groovy over the same seeded rows, with
   string, NULL and numeric mixes; grouping and CASE; pruning; code point order; DATE filters,
   keys and results.
+* `TimestampTest`: 25 functions against `java.time`, at the edges of every unit and from year 5 to 9998, on the CPU
+  and on Metal (`testTimesGpu`); the three units by both decoders; pruning, joins, top-k and writing.
+  `TimestampSqlTest`: 27 queries against Calcite's own execution, and microseconds, which Calcite's
+  runtime doesn't have, against `java.time`.
 * `XolveSqlTest`: 13 new SQL queries (strings, IN, LIKE and NOT LIKE, NULLs, CASE, HAVING on a
   string key, DATE ranges and keys) against Calcite's own execution.
 * `OrcSqlTest`: a string filter over ORC (row by row), against Calcite.
@@ -4301,8 +4338,8 @@ builds on.
      Xolve's own queries;
    * string-filtered GROUP BYs fused with the aggregate (§5d), with the codes' answers on the device;
    * functions of strings beyond `LOWER` and `UPPER` (`SUBSTRING`, `LENGTH`) and string-to-string comparisons;
-   * TIMESTAMP, with int64 on the device, which Superset's time grains (item 23) need, and the parts of
-     dates (§5zm) under the Spark rule;
+   * TIMESTAMP is built in Xolve's own queries (§5zm). Next for it: TIMESTAMP WITH TIME ZONE, which is what Spark writes by
+     default, ORC's timestamps, and TIMESTAMP and the parts of dates under the Spark rule;
    * int64 in Xolve's own queries (the Spark rule has its comparisons), and double on the device (with
      the fp64 check).
 6. **Drift-aware placement** is built (§4): drift-sensitive functions stay off the GPU unless drift
@@ -4412,7 +4449,7 @@ builds on.
      extraction into typed columns (a number, a date, one of a list: parsed and validated, NULL
      when not), then summaries and free completion, whose text can't be checked and would be
      marked as generated in the plan.
-23. **Superset:** time columns (Superset's time grains) and joins (§5s).
+23. **Superset:** a chart over a time column, now that the grains are there (§5s, §5zm), and joins.
 24. **Apache Ossie (incubating)** (§5zzb passes Ossie's wide table suite and offers the metrics to agents through MCP, a
     spike): enough to follow the specification until it settles. Left of the required language: STDDEV and
     VARIANCE, the other string functions, `ROUND` and window functions. The fraud

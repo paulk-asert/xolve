@@ -180,6 +180,8 @@ class CData {
             case Float8Vector: return 'g'
             case BitVector: return 'b'
             case VarCharVector: return 'u'
+            case org.apache.arrow.vector.DateDayVector: return 'tdD'
+            case org.apache.arrow.vector.TimeStampMicroVector: return 'tsu:'
         }
         throw new UnsupportedOperationException("no C Data export for ${v.field}")
     }

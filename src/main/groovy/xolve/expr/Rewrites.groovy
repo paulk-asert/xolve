@@ -18,6 +18,8 @@ class Rewrites {
             case IsNull: def n = (IsNull) e; return new IsNull(substitute(n.operand, columns), n.negated)
             case Call: def c = (Call) e; return new Call(c.function, c.args.collect { substitute(it, columns) }, c.type, c.model)
             case DateFn: return ((DateFn) e).over(((DateFn) e).args.collect { substitute(it, columns) })
+            case LongArith: def a = (LongArith) e; return new LongArith(a.op, substitute(a.left, columns), substitute(a.right, columns))
+            case FloorDiv: def d = (FloorDiv) e; return new FloorDiv(substitute(d.operand, columns), d.by)
             case Case:
                 def c = (Case) e
                 return new Case(c.conditions.collect { substitute(it, columns) }, c.values.collect { substitute(it, columns) },
@@ -56,6 +58,8 @@ class Rewrites {
             case IsNull: def n = (IsNull) e; return new IsNull(transform(n.operand, f), n.negated)
             case Call: def c = (Call) e; return new Call(c.function, c.args.collect { transform(it, f) }, c.type, c.model)
             case DateFn: return ((DateFn) e).over(((DateFn) e).args.collect { transform(it, f) })
+            case LongArith: def a = (LongArith) e; return new LongArith(a.op, transform(a.left, f), transform(a.right, f))
+            case FloorDiv: def d = (FloorDiv) e; return new FloorDiv(transform(d.operand, f), d.by)
             case Case:
                 def c = (Case) e
                 return new Case(c.conditions.collect { transform(it, f) }, c.values.collect { transform(it, f) },
@@ -91,6 +95,8 @@ class Rewrites {
             case IsNull: return hasJoin(((IsNull) e).operand)
             case Call: return ((Call) e).args.any { hasJoin(it) }
             case DateFn: return ((DateFn) e).args.any { hasJoin(it) }
+            case LongArith: return hasJoin(((LongArith) e).left) || hasJoin(((LongArith) e).right)
+            case FloorDiv: return hasJoin(((FloorDiv) e).operand)
             case Case:
                 def c = (Case) e
                 return (c.conditions + c.values).any { hasJoin(it) } || (c.otherwise != null && hasJoin(c.otherwise))

@@ -19,6 +19,7 @@ import org.apache.paimon.types.DataField
 import org.apache.paimon.types.DataType
 import org.apache.paimon.types.DataTypeRoot
 import org.apache.paimon.types.RowType
+import org.apache.paimon.types.TimestampType
 import org.apache.paimon.types.VarCharType
 import org.apache.parquet.ParquetReadOptions
 import org.apache.parquet.conf.PlainParquetConfiguration
@@ -161,6 +162,7 @@ class XolvePaimon {
             case DataTypeRoot.FLOAT: return 'float'
             case DataTypeRoot.DOUBLE: return 'double'
             case DataTypeRoot.DATE: return 'date'
+            case DataTypeRoot.TIMESTAMP_WITHOUT_TIME_ZONE: return ((TimestampType) t).precision <= 6 ? 'timestamp' : null     // finer ones are INT96
             case DataTypeRoot.VARCHAR: return 'string'
             default: return null
         }
@@ -252,6 +254,7 @@ class XolvePaimon {
                 case DataTypeRoot.INTEGER: return SqlTypeName.INTEGER
                 case DataTypeRoot.BIGINT: return SqlTypeName.BIGINT
                 case DataTypeRoot.DATE: return SqlTypeName.DATE
+                case DataTypeRoot.TIMESTAMP_WITHOUT_TIME_ZONE: return ((TimestampType) t).precision <= 6 ? SqlTypeName.TIMESTAMP : null
                 case DataTypeRoot.FLOAT: return SqlTypeName.REAL
                 case DataTypeRoot.DOUBLE: return SqlTypeName.DOUBLE
                 case DataTypeRoot.VARCHAR: return SqlTypeName.VARCHAR
@@ -322,6 +325,9 @@ class XolvePaimon {
                 value = lit.value.floatValue(); break
             case DataTypeRoot.DOUBLE:
                 value = lit.inDouble(); break
+            case DataTypeRoot.TIMESTAMP_WITHOUT_TIME_ZONE:
+                if (lit.type != 'long' || ((TimestampType) type.getTypeAt(i)).precision != 6) return null
+                value = org.apache.paimon.data.Timestamp.fromMicros(lit.value.longValue()); break
             default:
                 return null
         }
