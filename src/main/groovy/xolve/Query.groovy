@@ -189,7 +189,24 @@ class Query {
 
     /** {@code output}: a function of the string column {@code input} */
     Query string(String output, String input, StringFn function) {
-        steps << ([kind: 'string', output: output, input: input, function: function] as Map<String, Object>)
+        steps << ([kind: 'string', output: output, inputs: [input], function: function] as Map<String, Object>)
+        this
+    }
+
+    /** {@code output}: string columns one after the other with {@code separator} between them (SQL's a || ' ' || b): NULL where one is */
+    Query concat(String output, String separator, String... columns) {
+        if (!columns) throw new IllegalArgumentException("concat: no columns for '$output'")
+        List<Object> parts = []
+        columns.each { String c ->
+            if (parts && separator) parts << separator.getBytes('UTF-8')
+            parts << c
+        }
+        concat(output, parts)
+    }
+
+    /** {@code output}: strings one after the other, each a column's name or a constant's UTF-8 bytes */
+    Query concat(String output, List<Object> parts) {
+        steps << ([kind: 'string', output: output, inputs: ConcatOperator.inputs(parts), parts: parts] as Map<String, Object>)
         this
     }
 
@@ -691,8 +708,10 @@ class Query {
                     break
                 case 'enrich':
                 case 'embed':
-                case 'string':
                     if (needed != null) { needed.remove((String) step.output); needed << (String) step.input }
+                    break
+                case 'string':
+                    if (needed != null) { needed.remove((String) step.output); needed.addAll((List<String>) step.inputs) }
                     break
                 case 'classify':
                     if (needed != null) { needed.removeAll(classifyOutputs(step)); needed << (String) step.column }
@@ -833,8 +852,10 @@ class Query {
                     break
                 case 'enrich':
                 case 'embed':
-                case 'string':
                     if (needed != null) { needed.remove((String) step.output); needed << (String) step.input }
+                    break
+                case 'string':
+                    if (needed != null) { needed.remove((String) step.output); needed.addAll((List<String>) step.inputs) }
                     break
                 case 'classify':
                     if (needed != null) { needed.removeAll(classifyOutputs(step)); needed << (String) step.column }
@@ -895,7 +916,7 @@ class Query {
             def coded = ((xolve.ops.ParquetScan) scan).codedColumns
             steps.each { Map<String, Object> s ->
                 stepExprs(s).each { Expr e -> stringColumns(e, scan.outputFields, coded) }
-                if (s.kind == 'string' && scan.outputFields[(String) s.input]?.type instanceof org.apache.arrow.vector.types.pojo.ArrowType.Utf8) coded << (String) s.input
+                if (s.kind == 'string') coded.addAll(((List<String>) s.inputs).findAll { String c -> scan.outputFields[c]?.type instanceof org.apache.arrow.vector.types.pojo.ArrowType.Utf8 })
             }
         }
         Operator op = scan
@@ -953,7 +974,8 @@ class Query {
                     op = attach(new EmbedOperator(op, (String) step.output, (String) step.input, (xolve.ai.TextEmbedder) step.model, allocator))
                     break
                 case 'string':
-                    op = attach(new StringFunctionOperator(op, (String) step.output, (String) step.input, (StringFn) step.function, allocator))
+                    op = attach(step.parts != null ? new ConcatOperator(op, (String) step.output, (List<Object>) step.parts, allocator)
+                            : new StringFunctionOperator(op, (String) step.output, ((List<String>) step.inputs)[0], (StringFn) step.function, allocator))
                     break
                 case 'custom':
                     op = attach(((java.util.function.BiFunction<Operator, BufferAllocator, Operator>) step.stage).apply(op, allocator))

@@ -1,34 +1,69 @@
 package xolve.sql
 
 import groovy.transform.CompileStatic
+import org.apache.calcite.rel.type.RelDataType
 import org.apache.calcite.rex.RexCall
 import org.apache.calcite.rex.RexLiteral
 import org.apache.calcite.rex.RexNode
+import org.apache.calcite.sql.SqlKind
 import org.apache.calcite.sql.SqlOperatorTable
 import org.apache.calcite.sql.fun.SqlLibraryOperators
 import org.apache.calcite.sql.fun.SqlTrimFunction
+import org.apache.calcite.sql.type.SqlTypeName
 import org.apache.calcite.sql.util.SqlOperatorTables
 import xolve.ops.StringFn
 
 /**
- * The functions of strings in Xolve SQL: LOWER, UPPER, SUBSTRING, TRIM and CHAR_LENGTH, which are the
- * standard's, and LENGTH, LTRIM, RTRIM and LEFT, which most databases have. The string is a column (or
+ * The functions of strings in Xolve SQL: LOWER, UPPER, SUBSTRING, TRIM, CHAR_LENGTH and ||, which are the
+ * standard's, and LENGTH, LTRIM, RTRIM, LEFT and CONCAT, which most databases have. The string is a column (or
  * another of these functions of one), and the other arguments are constants.
  */
 @CompileStatic
 class StringFunctions {
     /** those the standard doesn't have */
-    static final SqlOperatorTable TABLE = SqlOperatorTables.of(SqlLibraryOperators.LENGTH, SqlLibraryOperators.LTRIM, SqlLibraryOperators.RTRIM, SqlLibraryOperators.LEFT)
+    static final SqlOperatorTable TABLE = SqlOperatorTables.of(SqlLibraryOperators.LENGTH, SqlLibraryOperators.LTRIM, SqlLibraryOperators.RTRIM, SqlLibraryOperators.LEFT,
+            SqlLibraryOperators.CONCAT_FUNCTION)
 
     private static final List<String> NAMES = ['LOWER', 'UPPER', 'SUBSTRING', 'TRIM', 'LTRIM', 'RTRIM', 'LEFT', 'CHAR_LENGTH', 'CHARACTER_LENGTH', 'LENGTH']
 
-    static boolean isOne(RexCall c) { c.operator.name in NAMES }
+    static boolean isOne(RexCall c) { c.operator.name in NAMES || isConcat(c) || cuts(c) }
+
+    /** || and CONCAT, which is the same: NULL if any part is, as the standard has it, and MySQL, BigQuery and Spark */
+    static boolean isConcat(RexCall c) { c.operator.name in ['||', 'CONCAT'] && string(c) }
+
+    private static boolean string(RexNode n) { n.type.sqlTypeName in [SqlTypeName.CHAR, SqlTypeName.VARCHAR] }
+
+    /** a CAST of a string to a shorter one, or to a CHAR, which is padded */
+    static boolean cuts(RexCall c) {
+        if (c.kind != SqlKind.CAST || !string(c) || !string(c.operands[0])) return false
+        int to = c.type.precision, from = c.operands[0].type.precision
+        boolean shorter = to != RelDataType.PRECISION_NOT_SPECIFIED && (from == RelDataType.PRECISION_NOT_SPECIFIED || to < from)
+        shorter || (c.type.sqlTypeName == SqlTypeName.CHAR && c.operands[0].type.sqlTypeName != SqlTypeName.CHAR)
+    }
+
+    /** a constant string's value, its CHAR's spaces kept, or null if it isn't one */
+    static String constant(RexNode n) {
+        if (n instanceof RexLiteral) return string(n) && !((RexLiteral) n).null ? ((RexLiteral) n).getValueAs(String) : null
+        if (!(n instanceof RexCall) || ((RexCall) n).kind != SqlKind.CAST || !string(n)) return null
+        String v = constant(((RexCall) n).operands[0])
+        v == null || !cuts((RexCall) n) ? v : n.type.sqlTypeName == SqlTypeName.CHAR ? null :
+                new String(StringFn.substring(1, (Long) (long) n.type.precision).apply(v.getBytes('UTF-8')), 'UTF-8')
+    }
+
+    /** the parts of a || b || c, or CONCAT(a, b, c), however it was nested */
+    static List<RexNode> parts(RexNode n) {
+        n instanceof RexCall && isConcat((RexCall) n) ? ((RexCall) n).operands.collectMany { parts(it) } as List<RexNode> : [n]
+    }
 
     /** the string it is a function of */
     static RexNode operand(RexCall c) { c.operator.name == 'TRIM' ? c.operands[2] : c.operands[0] }
 
     /** the function with its constant arguments; refused if they aren't */
     static StringFn function(RexCall c) {
+        if (cuts(c)) {
+            if (c.type.sqlTypeName == SqlTypeName.CHAR) throw new RexToXolve.Refused("$c: a CHAR is padded with spaces; a VARCHAR isn't")
+            return StringFn.substring(1, (Long) (long) c.type.precision)
+        }
         try {
             switch (c.operator.name) {
                 case 'LOWER': return StringFn.LOWER

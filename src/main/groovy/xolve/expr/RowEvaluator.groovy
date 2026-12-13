@@ -205,6 +205,7 @@ class RowEvaluator {
             case 'acos': v = Math.acos(x[0]); break
             case 'atan': v = Math.atan(x[0]); break
             case 'sign': v = Math.signum(x[0]); break
+            case 'round': v = Rounding.round(x[0], x[1]); break
             case 'pow': v = Math.pow(x[0], x[1]); break
             case 'least': v = Math.min(x[0], x[1]); break
             case 'greatest': v = Math.max(x[0], x[1]); break

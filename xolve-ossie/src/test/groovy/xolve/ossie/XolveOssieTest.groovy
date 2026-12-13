@@ -37,6 +37,9 @@ datasets:
       - {name: since, expression: {sql: 'DATEDIFF(day, s_day, CURRENT_DATE())'}}
       - {name: kind, expression: {sql: LOWER(s_kind)}}
       - {name: at, expression: {sql: s_at}}
+      - {name: tag, expression: {sql: "CONCAT(LOWER(s_kind), '-', LEFT(s_kind, 1))"}}
+      - {name: shout, expression: {sql: "UPPER(s_kind) || '!'"}}
+      - {name: dollars, expression: {sql: 'ROUND(s_price, 0)'}}
       - {name: at_hour, expression: {sql: "DATE_TRUNC('hour', s_at)"}}
       - {name: at_day, expression: {sql: CAST(s_at AS DATE)}}
       - {name: at_month, expression: {sql: "DATE_TRUNC('month', s_at)"}}
@@ -70,6 +73,9 @@ datasets:
       - {name: middle_day, expression: {sql: MEDIAN(day)}}
       - {name: this_year, expression: {sql: COUNT(*) FILTER (WHERE YEAR(day) = YEAR(CURRENT_DATE))}}
       - {name: freshness, expression: {sql: 'DATEDIFF(day, MAX(day), CURRENT_DATE)'}}
+      - {name: rounded, expression: {sql: 'ROUND(SUM(price), 1)'}}
+      - {name: rounded_mean, expression: {sql: 'ROUND(AVG(cents) / 100, 2)'}}
+      - {name: sum_of_rounded, expression: {sql: 'SUM(ROUND(price, 0))'}}
       - {name: last_sale, expression: {sql: MAX(at)}}
       - {name: last_or_none, expression: {sql: "COALESCE(MAX(at), TIMESTAMP_NTZ '2000-01-01 00:00:00.5')"}}
       - {name: idle_minutes, expression: {sql: 'DATEDIFF(minute, MAX(at), CURRENT_TIMESTAMP())'}}
@@ -349,6 +355,21 @@ metrics:
         check([metrics: ['sales.spread', 'sales.shops']], { [] }, [spread, { it*.s_shop.findAll { x -> x != null }.unique().size() }])
         def none = shop().query(metrics: ['sales.spread', 'sales.cents_pop'], filters: ['sales.id = 5']).rows
         assert none[0][0] == null && none[0][1] == 0d             // one sale: no spread to estimate, and none in it
+    }
+
+    @Test
+    void roundingAndJoinedStrings() {
+        def round = { Double v, int d -> v == null ? null : new BigDecimal(v).setScale(d, java.math.RoundingMode.HALF_UP).doubleValue() }
+        def metrics = [{ round(sum(it*.s_price), 1) }, { round((double) it.sum { r -> (double) r.s_cents } / it.size() / 100d, 2) }, { sum(it.collect { r -> r.s_price == null ? null : round((double) r.s_price, 0) }) }]
+        check([dimensions: ['shops.name'], metrics: ['sales.rounded', 'sales.rounded_mean', 'sales.sum_of_rounded']], { [it.h?.h_name] }, metrics)
+        check([dimensions: ['shops.name'], metrics: ['sales.rounded', 'sales.rounded_mean', 'sales.sum_of_rounded', 'sales.moments']], { [it.h?.h_name] }, metrics + [{ it*.s_at.findAll { x -> x != null }.unique().size() }])   // two queries
+        def n = [{ it.size() }]
+        check([dimensions: ['sales.tag', 'sales.shout'], metrics: ['sales.n']], { def k = it.s.s_kind; k == null ? [null, null] : [k.toLowerCase(Locale.ROOT) + '-' + k.take(1), k.toUpperCase(Locale.ROOT) + '!'] }, n)
+        check([metrics: ['sales.n'], filters: ["shops.name || '!' = 'shop3!'"]], { it.h?.h_name == 'shop3' }, { [] }, n)
+        check([metrics: ['sales.n'], filters: ['sales.dollars BETWEEN 50 AND 60']], { it.s.s_price != null && round((double) it.s.s_price, 0) >= 50d && round((double) it.s.s_price, 0) <= 60d }, { [] }, n)
+        ["ROUND(sales.price, sales.shop) = 5", "CONCAT(sales.kind, sales.price) = 'x'", "sales.price || 'x' = 'x'"].each { String f ->
+            assert assertThrows(OssieException, { shop().query(metrics: ['sales.n'], filters: [f]) }, f).code == OssieException.DECLINED, f
+        }
     }
 
     @Test

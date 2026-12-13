@@ -279,21 +279,48 @@ class XolveSql {
             @Override
             org.apache.calcite.rex.RexNode visitCall(RexCall call) {
                 if (!StringFunctions.isOne(call)) return super.visitCall(call)
-                def of = StringFunctions.operand(call).accept(this)
-                while (of instanceof RexCall && ((RexCall) of).kind == SqlKind.CAST && RexToXolve.kernelType(((RexCall) of).operands[0].type) == 'string') of = ((RexCall) of).operands[0]
-                if (!(of instanceof org.apache.calcite.rex.RexInputRef)) throw new RexToXolve.Refused("${call.operator.name} of something other than a string column: $call")
-                def function = StringFunctions.function(call)
-                String text = function.of(names[((org.apache.calcite.rex.RexInputRef) of).index])
+                def constant = StringFunctions.constant(call)
+                if (constant != null) return rb.makeLiteral(constant, call.type, true)
+                String text
+                Closure step
+                if (StringFunctions.isConcat(call)) {
+                    // neighbouring constants as one; nothing but constants is a constant
+                    List<Object> parts = []
+                    StringFunctions.parts(call).each { org.apache.calcite.rex.RexNode p ->
+                        String v = StringFunctions.constant(p)
+                        if (v == null) parts << column(p, call)
+                        else if (parts && parts.last() instanceof byte[]) parts[-1] = (new String((byte[]) parts.last(), 'UTF-8') + v).getBytes('UTF-8')
+                        else parts << v.getBytes('UTF-8')
+                    }
+                    if (parts.every { it instanceof byte[] }) return rb.makeLiteral(new String((byte[]) parts[0], 'UTF-8'), call.type, true)
+                    text = xolve.ops.ConcatOperator.describe(parts)
+                    step = { String output -> plan.query.concat(output, parts) }
+                } else {
+                    String column = column(StringFunctions.operand(call), call)
+                    def function = StringFunctions.function(call)
+                    text = function.of(column)
+                    step = { String output -> plan.query.string(output, column, function) }
+                }
                 Integer index = seen[text]
                 if (index == null) {
                     String output = fresh('s')
-                    plan.query.string(output, names[((org.apache.calcite.rex.RexInputRef) of).index], function)
+                    step.call(output)
                     plan.describe << "$text AS $output".toString()
                     names << output
                     index = names.size() - 1
                     seen[text] = index
                 }
                 rb.makeInputRef(call.type, index)
+            }
+
+            /** the column a string is in, once the functions inside it are worked out */
+            private String column(org.apache.calcite.rex.RexNode of, RexCall where) {
+                of = of.accept(this)
+                while (of instanceof RexCall && ((RexCall) of).kind == SqlKind.CAST && RexToXolve.kernelType(((RexCall) of).operands[0].type) == 'string') of = ((RexCall) of).operands[0]
+                if (!(of instanceof org.apache.calcite.rex.RexInputRef) || RexToXolve.kernelType(of.type) != 'string') {
+                    throw new RexToXolve.Refused("${where.operator.name} of something other than a string column: $where")
+                }
+                names[((org.apache.calcite.rex.RexInputRef) of).index]
             }
         }
         nodes.collect { it.accept(shuttle) }

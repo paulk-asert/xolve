@@ -81,7 +81,8 @@ class TornadoBackend implements Backend {
     BoundKernel bind(GeneratedKernel kernel, Class<?> kernelClass, Object[] args, int capacity) {
         def cpu = fallback.bind(kernel, kernelClass, args, capacity)
         if (!kernel.gpuCapable) {
-            System.err.println "[xolve] ${kernel.className}: too many parameters for a TornadoVM task, using the CPU"
+            String why = xolve.expr.Functions.hostOnly(kernel.source) ? 'ROUND is the CPU\'s' : 'too many parameters for a TornadoVM task'
+            System.err.println "[xolve] ${kernel.className}: $why, using the CPU"
             return cpu
         }
         if (kernel.costPerRow < minCostForGpu) return onCpu(cpu, "cost ${kernel.costPerRow} < ${minCostForGpu}")

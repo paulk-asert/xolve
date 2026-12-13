@@ -190,7 +190,6 @@ class Expression {
                     return "(${sql(m.valueExpr(0))} * ${sql(m.valueExpr(1))})"
                 case AdditiveValueContext:
                     def a = (AdditiveValueContext) t
-                    if (a.op.text == '||') throw unknown(a)
                     return "(${sql(a.valueExpr(0))} ${a.op.text} ${sql(a.valueExpr(1))})"
                 case ParenthesizedContext: return sql(((ParenthesizedContext) t).expr())
                 case LiteralPrimaryContext:
@@ -331,6 +330,11 @@ class Expression {
                 case 'LEFT/2':
                     if (!(a[1] ==~ /\d{1,9}/)) throw unknown(c)
                     return "SUBSTRING(${a[0]}, 1, ${a[1]})"
+                case 'ROUND/1': return "ROUND(${a[0]})"
+                case 'ROUND/2':
+                    String places = given[1].text
+                    if (!(places ==~ /[+-]?\d{1,3}/)) throw unknown(c)
+                    return "ROUND(${a[0]}, ${places - '+'})"
                 case 'CEILING/1': return "CEIL(${a[0]})"
                 case 'IFNULL/2': case 'NVL/2': return "COALESCE(${a.join(', ')})"
                 case 'IF/3': case 'IFF/3': return "CASE WHEN ${a[0]} THEN ${a[1]} ELSE ${a[2]} END"
@@ -338,6 +342,8 @@ class Expression {
                 case 'ZEROIFNULL/1': return "COALESCE(${a[0]}, 0)"
                 case 'NULLIFZERO/1': return "NULLIF(${a[0]}, 0)"
                 default:
+                    // as ||: Ossie doesn't say what a NULL does to CONCAT, and engines differ; the standard, which has only ||, does
+                    if (fn == 'CONCAT' && a) return "(${a.join(' || ')})"
                     if (fn == 'COALESCE' && a) return "COALESCE(${a.join(', ')})"
                     throw unknown(c)
             }

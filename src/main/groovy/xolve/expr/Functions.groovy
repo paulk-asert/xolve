@@ -31,6 +31,8 @@ class Functions {
             acos    : [1, 'TornadoMath.acos($0)'],
             atan    : [1, 'TornadoMath.atan($0)'],
             sign    : [1, 'TornadoMath.signum($0)'],
+            // the JVM's only: a kernel that calls it runs on the CPU
+            round   : [2, 'xolve.expr.Rounding.round($0, $1)'],
     ] as Map<String, List>
 
     static boolean has(String name) { REGISTRY.containsKey(name) }
@@ -41,6 +43,9 @@ class Functions {
      * which rows are selected, so engine adapters keep such filters off the device.
      */
     static final Set<String> DRIFT_SENSITIVE = ['exp', 'ln', 'log', 'pow', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'tanh'] as Set
+
+    /** whether a kernel's source calls something a device hasn't got */
+    static boolean hostOnly(String source) { source.contains('xolve.expr.Rounding.') }
 
     static void register(String name, int arity, String template) {
         REGISTRY[name] = [arity, template]

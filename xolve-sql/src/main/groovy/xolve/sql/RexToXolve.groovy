@@ -234,12 +234,26 @@ class RexToXolve {
             case SqlKind.CASE: return caseWhen(c, type)
         }
         if (c.operator.name.toUpperCase().startsWith('ST_')) return spatial(c)
+        // a REAL's function has no type of its own: in a kernel that is float, and after a GROUP BY, where the
+        // aggregates are DOUBLE, it is computed as they are (the cents of a large total don't fit a float)
+        String computed = type == 'float' ? null : type
+        if (c.operator.name.equalsIgnoreCase('ROUND')) return round(c, type, computed)
         String function = FUNCTIONS[c.operator.name.toUpperCase()]
         if (function != null) {
             approximate(type, c)
-            return new Typed(new Call(function, c.operands.collect { as(translate(it), type, c) }, type), type)
+            return new Typed(new Call(function, c.operands.collect { as(translate(it), type, c) }, computed), type)
         }
         throw new Refused("${c.operator.name} ($kind) has no Xolve kernel equivalent")
+    }
+
+    /** ROUND(x) and ROUND(x, d), d a constant; an integer with no decimals to lose is itself */
+    private Typed round(RexCall c, String type, String computed) {
+        Double places = c.operands.size() > 1 ? constant(c.operands[1]) : (Double) 0d
+        if (places == null || places != Math.rint(places) || Math.abs(places) > 300) throw new Refused("ROUND's number of places has to be a constant whole number: $c")
+        if (type in ['int', 'bigint'] && places >= 0) return translate(c.operands[0])
+        if (type == 'decimal' && c.operands[0] instanceof RexLiteral) type = computed = 'double'
+        approximate(type, c)
+        new Typed(new Call('round', [as(translate(c.operands[0]), type, c), new Lit(places, type)], computed), type)
     }
 
     // ---- spatial: a point of columns against a constant geometry (Calcite's ST_ functions, as Sedona names them)
@@ -357,7 +371,7 @@ class RexToXolve {
 
     /** the column, if n is a string column (or a cast of one to another string type) */
     private String stringColumn(RexNode n) {
-        if (n instanceof RexCall && ((RexCall) n).kind == SqlKind.CAST && kernelType(n.type) == 'string') n = ((RexCall) n).operands[0]
+        if (n instanceof RexCall && ((RexCall) n).kind == SqlKind.CAST && kernelType(n.type) == 'string' && !StringFunctions.cuts((RexCall) n)) n = ((RexCall) n).operands[0]
         n instanceof RexInputRef && kernelType(n.type) == 'string' ? names[((RexInputRef) n).index] : null
     }
 
@@ -400,6 +414,7 @@ class RexToXolve {
         if (type == 'timestamp' && from.type.sqlTypeName == SqlTypeName.TIMESTAMP && c.type.precision < Math.min(6, from.type.precision)) {
             throw new Refused("CAST to ${c.type}, which drops digits: XOLVE_DATE_TRUNC('second', t) says so: $c")
         }
+        if (StringFunctions.cuts(c)) throw new Refused("CAST to ${c.type}, which cuts a string or pads it, here: $c")
         def operand = translate(from)
         if (operand.type == type) return operand
         // an INTEGER widened to BIGINT is the same value (Calcite adds it to join an INT key to a BIGINT one);

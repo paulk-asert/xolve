@@ -292,7 +292,7 @@ $reduceBody    }
 ${gpuCapable ? hostPlanAggregate(className, groups, nAggs) : ''}}
 """
         int cost = (filter ? cost(filter) : 0) + (int) aggs.sum(0) { AggSpec a -> a.value ? cost(a.value) + 1 : 1 }
-        def kernel = new GeneratedKernel(className, source, params, gpuCapable, cost, [:], false)
+        def kernel = new GeneratedKernel(className, source, params, gpuCapable && !Functions.hostOnly(source), cost, [:], false)
         kernel.drift = (filter ? drift(filter) : null) ?: aggs.findResult { AggSpec a -> a.value ? drift(a.value) : null }
         kernel.rowsPerItem = rowsPerItem
         kernel.reduceSlots = slots
@@ -408,7 +408,7 @@ $hostPlan}
 """
         int cost = (filter ? cost(filter) : 0) + (int) outputs.values().sum(0) { Expr e -> cost(e) }
         boolean usesDouble = source.contains('double ') || source.contains('DoubleArray')
-        def kernel = new GeneratedKernel(className, source, params, params.size() <= MAX_GPU_PARAMS, cost, outputTypes, usesDouble)
+        def kernel = new GeneratedKernel(className, source, params, params.size() <= MAX_GPU_PARAMS && !Functions.hostOnly(source), cost, outputTypes, usesDouble)
         kernel.drift = (filter ? drift(filter) : null) ?: outputs.values().findResult { Expr e -> drift(e) }
         kernel
     }

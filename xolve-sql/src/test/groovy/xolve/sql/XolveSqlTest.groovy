@@ -105,6 +105,18 @@ class XolveSqlTest {
         "SELECT UPPER(r.name) AS u, COUNT(*) AS n FROM sales s JOIN regions r ON s.region = r.region WHERE LOWER(r.name) <> 'region 3' GROUP BY UPPER(r.name)",
         "SELECT id, LOWER(word) AS l, UPPER(word) AS u FROM words",
         "SELECT id FROM words WHERE LOWER(word) = 'straße' OR UPPER(word) = 'ÇA'",
+        // strings joined, and cut by a CAST
+        "SELECT id, word || '!' AS a, '<' || word || '>' AS b, word || word AS c, UPPER(word) || ' ' || LOWER(word) AS d FROM words",
+        "SELECT category || '/' || review AS k, COUNT(*) AS n FROM sales WHERE price > 60 GROUP BY category || '/' || review",
+        "SELECT COUNT(*) AS n FROM sales WHERE category || ' ' || review LIKE 'books %late%' OR review || 'x' = 'x'",
+        "SELECT s.id, r.name || ': ' || s.category AS t FROM sales s JOIN regions r ON s.region = r.region WHERE s.id < 2000",
+        "SELECT id FROM words WHERE word LIKE 'S' || '%' OR word = 'pl' || 'ain'",
+        "SELECT id, CAST(word AS VARCHAR(3)) AS a, CHAR_LENGTH(CAST(word AS VARCHAR(2)) || 'abc') AS n FROM words WHERE CAST(word AS VARCHAR(2)) <> 'ST'",
+        "SELECT CAST(category AS VARCHAR(1)) AS c, COUNT(*) AS n FROM sales GROUP BY CAST(category AS VARCHAR(1))",
+        "SELECT id FROM words WHERE CAST(word AS VARCHAR(2)) LIKE '%n' OR word = CAST('plainer' AS VARCHAR(5))",
+        // ROUND of what binary holds exactly, where Calcite's, which goes by the decimal text, agrees
+        'SELECT id, ROUND(amount / 8, 1) AS a, ROUND(amount / 8, 0) AS b, ROUND(0 - amount / 8, 1) AS c, ROUND(amount * 10, -2) AS d, ROUND(CAST(amount AS DOUBLE) / 16, 3) AS e, ROUND(id, 2) AS i FROM orders',
+        'SELECT sold_on, ROUND(SUM(amount) / 8, 2) AS s, ROUND(AVG(CAST(amount AS DOUBLE)), 1) AS a, ROUND(COUNT(*), 1) AS n FROM orders GROUP BY sold_on HAVING ROUND(SUM(amount) / 8, 0) > 20',
         // spreads (as DOUBLE, whatever they are of: Calcite's have the argument's type)
         'SELECT region, STDDEV(CAST(price AS DOUBLE)) AS a, STDDEV_POP(CAST(qty AS DOUBLE)) AS b, VAR_SAMP(CAST(price * qty AS DOUBLE)) AS c, VAR_POP(CAST(id AS DOUBLE)) AS d, COUNT(*) AS n FROM sales WHERE price > 20 GROUP BY region',
         'SELECT category, VARIANCE(CAST(price AS DOUBLE)) / AVG(CAST(price AS DOUBLE)) AS r FROM sales GROUP BY category HAVING STDDEV_SAMP(CAST(price AS DOUBLE)) > 1',
@@ -420,6 +432,24 @@ class XolveSqlTest {
         try { sql.execute('SELECT STDDEV(DISTINCT v) FROM far', new CpuBackend()); assert false } catch (RexToXolve.Refused e) { assert e.message.contains('DISTINCT') }
     }
 
+    @Test
+    void roundAndConcatWhereCalciteSaysNothingOrOtherwise() {
+        write(dir.resolve('cents.parquet'), 'message f { required int32 k; required float x; optional binary a (UTF8); optional binary b (UTF8); }',
+                [[k: 1, x: 1.005f, a: 'x', b: null], [k: 1, x: 12_345_678f, a: 'y', b: 'z'], [k: 1, x: 12_345_678f, a: null, b: 'w'], [k: 2, x: 0.375f, a: '日', b: '本']])
+        def sql = new XolveSql().table('cents', dir.resolve('cents.parquet'))
+        def one = { String q -> sql.execute(q.toString(), new CpuBackend()).rows }
+        // the value as stored: 1.005 is a little under
+        assert one('SELECT ROUND(x, 2) FROM cents')*.get(0) == [1.0f, 12_345_678f, 12_345_678f, 0.38f]
+        assert one('SELECT ROUND(CAST(x AS DOUBLE), 2) FROM cents WHERE k = 2') == [[0.38d]]
+        // a large total keeps its cents
+        def total = one('SELECT k, SUM(x) AS s, ROUND(SUM(x), 2) AS r, ROUND(SUM(CAST(x AS DOUBLE)), 1) AS d FROM cents GROUP BY k ORDER BY k')
+        assert total[0][2] == new BigDecimal(total[0][1] as double).setScale(2, java.math.RoundingMode.HALF_UP).doubleValue() && total[0][3] == 24_691_357.0d
+        // CONCAT is ||: NULL where a part is
+        assert one("SELECT CONCAT(a, b), CONCAT(a, '-', b), a || b, CONCAT('<', a, '>') FROM cents") == [[null, null, null, '<x>'], ['yz', 'y-z', 'yz', '<y>'], [null, null, null, null], ['日本', '日-本', '日本', '<日>']]
+        def said = sql.explain("SELECT a || ', ' || b || '!' || '?' AS t FROM cents")
+        assert said.contains("a || ', ' || b || '!?' AS")                        // one step, its constants together
+    }
+
     /** constants in any script: Calcite's own default is ISO-8859-1, so plain Groovy says what's right */
     @Test
     void constantsInAnyScript() {
@@ -452,6 +482,10 @@ class XolveSqlTest {
         ['SELECT COUNT(*) FROM sales WHERE category = review': 'string comparison',
          "SELECT COUNT(*) FROM sales WHERE INITCAP(category) = 'Books'": 'INITCAP',
          "SELECT category FROM sales GROUP BY category HAVING LOWER(category) = 'books'": 'group by it instead',
+         'SELECT ROUND(price, region) FROM sales': 'constant whole number',
+         'SELECT ROUND(region, -1) FROM sales': 'integer arithmetic',
+         "SELECT CONCAT(category, 'x') FROM sales GROUP BY category HAVING CONCAT(category, 'x') = 'a'": 'group by it instead',
+         'SELECT CAST(category AS CHAR(3)) FROM sales': 'padded with spaces',
          'SELECT SUBSTRING(category FROM region) FROM sales': 'constant whole numbers',
          'SELECT SUBSTRING(category FROM 1 FOR -1) FROM sales': 'a length of -1',
          "SELECT TRIM(BOTH 'ab' FROM category) FROM sales": "one character, not 'ab'",
