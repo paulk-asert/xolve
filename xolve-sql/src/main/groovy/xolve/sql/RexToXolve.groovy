@@ -19,6 +19,7 @@ import xolve.expr.*
  *   <li>REAL is float, DOUBLE and FLOAT are double (as in Calcite), INTEGER is int, BOOLEAN a predicate</li>
  *   <li>each call is computed in its Calcite result type: operands get explicit casts, and literals
  *   (DECIMAL ones included) become literals of that type</li>
+ *   <li>whole numbers, and decimal constants with them, are computed exactly in 64 bits ({@link Decimals})</li>
  *   <li>comparisons are exact for INTEGER with INTEGER, else in the wider of float and double; a
  *   DECIMAL or DOUBLE operand makes it double, so {@code price > 20.1} compares exactly</li>
  *   <li>division of floating point values is IEEE (x / 0 is Infinity or NaN), as Calcite computes it</li>
@@ -29,8 +30,7 @@ import xolve.expr.*
  * an IN list's literals to one length). DATE is a day count, an INT to the kernels, and a DATE
  * literal is its day count.
  * <p>
- * Refused, with the reason: arithmetic typed INTEGER, BIGINT or DECIMAL (Xolve computes in
- * floating point), casts to integers from floating point, strings beyond a bare column compared
+ * Refused, with the reason: whole numbers that might not fit 64 bits, casts to integers from floating point, strings beyond a bare column compared
  * with constants, and operators with no kernel equivalent.
  */
 @CompileStatic
@@ -39,11 +39,15 @@ class RexToXolve {
         Refused(String message) { super(message) }
     }
 
-    /** an expression and the type it computes in: int, float, double, bool, decimal (literals only) or string */
+    /**
+     * An expression and the type it computes in: int, bigint, float, double, bool, decimal, timestamp or string.
+     * A decimal is a constant, or a whole number of units of 10^-scale ({@link Decimals}).
+     */
     @TupleConstructor
     static class Typed {
         Expr expr
         String type
+        int scale
     }
 
     static final Map<String, String> FUNCTIONS = [SQRT: 'sqrt', ABS: 'abs', EXP: 'exp', LN: 'ln', POWER: 'pow',
@@ -58,6 +62,8 @@ class RexToXolve {
     java.util.function.Function<RexCall, float[]> embedder
     /** set by XolveSql for a projection that is an approximate similarity, which it may then probe an index for */
     boolean approximateAllowed
+    /** the columns that hold decimals as whole units, and their scales ({@link Decimals}); any other DECIMAL is in DOUBLE */
+    Map<String, Integer> scales = [:]
     /** the approximate search the last translation asked for, if any */
     VectorFunctions.Approximate approximate
 
@@ -92,11 +98,19 @@ class RexToXolve {
         switch (node) {
             case RexInputRef:
                 def ref = (RexInputRef) node
-                return new Typed(new Col(names[ref.index]), kernelType(ref.type))
+                String column = names[ref.index], type = kernelType(ref.type)
+                if (type != 'decimal') return new Typed(new Col(column), type)
+                return scales.containsKey(column) ? new Typed(new Col(column), type, scales[column]) : new Typed(new Col(column), 'double')
             case RexLiteral: return literal((RexLiteral) node)
             case RexCall: return call((RexCall) node)
         }
         throw new Refused("${node.class.simpleName} $node")
+    }
+
+    /** an expression whose value leaves Xolve SQL: a decimal is the nearest DOUBLE */
+    Expr output(RexNode node) {
+        def t = translate(node)
+        t.type == 'decimal' ? Decimals.toDouble(t) : t.expr
     }
 
     /** a similarity function: a vector column against a constant vector, in either order */
@@ -196,6 +210,11 @@ class RexToXolve {
         if (date != null) return new Typed(date, c.type.sqlTypeName == SqlTypeName.TIMESTAMP ? 'timestamp' : 'int')
         SqlKind kind = c.kind
         String type = kernelType(c.type)
+        if (type == 'decimal') {
+            def d = decimal(c)
+            if (d != null) return d
+            type = 'double'          // one of its operands is
+        }
         switch (kind) {
             case SqlKind.SEARCH: return translate(RexUtil.expandSearch(rexBuilder, null, c))
             case SqlKind.PLUS: return arith('+', c, type)
@@ -265,8 +284,42 @@ class RexToXolve {
         throw new Refused("${c.operator.name} ($kind) has no Xolve kernel equivalent")
     }
 
+    /** a call of type DECIMAL, exactly; null if an operand is a DOUBLE (a quotient, or an aggregate), as the result then is */
+    private Typed decimal(RexCall c) {
+        if (c.kind == SqlKind.CAST) return Decimals.cast(translate(c.operands[0]), c.operands[0].type, c.type, c)
+        int n = c.operands.size()
+        if (c.kind == SqlKind.CASE) {
+            List<Typed> values = (0..<n).findAll { int i -> i % 2 == 1 || i == n - 1 }.collect { int i -> translate(c.operands[i]) }
+            if (!values.every { Decimals.exact(it) }) return null
+            List<Expr> conditions = (0..<(n - 1)).findAll { int i -> i % 2 == 0 }.collect { int i -> predicate(c.operands[i]) }
+            return Decimals.choose(conditions, values.take(conditions.size()), n % 2 == 1 ? values.last() : null, c)
+        }
+        String name = c.operator.name.toUpperCase()
+        if (!(c.kind in [SqlKind.PLUS, SqlKind.MINUS, SqlKind.TIMES, SqlKind.DIVIDE, SqlKind.MINUS_PREFIX, SqlKind.PLUS_PREFIX]) &&
+                !(name in ['FLOOR', 'CEIL', 'CEILING', 'ABS', 'SIGN', 'MOD', 'ROUND', 'TRUNC', 'TRUNCATE'])) return null
+        def x = translate(c.operands[0]), y = n > 1 ? translate(c.operands[1]) : null
+        if (!Decimals.exact(x) || (y != null && !Decimals.exact(y))) return null
+        switch (c.kind) {
+            case SqlKind.PLUS: return Decimals.arith('+', x, y, c)
+            case SqlKind.MINUS: return Decimals.arith('-', x, y, c)
+            case SqlKind.TIMES: return Decimals.arith('*', x, y, c)
+            case SqlKind.DIVIDE: return Decimals.arith('/ieee', x, y, c)
+            case SqlKind.MINUS_PREFIX: return Decimals.negate(x, c)
+            case SqlKind.PLUS_PREFIX: return x
+        }
+        switch (name) {
+            case 'FLOOR': return Decimals.floor(x, c)
+            case 'ABS': return Decimals.abs(x, c)
+            case 'SIGN': return Decimals.sign(x, c)
+            case 'MOD': return Decimals.mod(x, y, c)
+            case 'ROUND': return Decimals.places('round', x, placesOf(c), c)
+            case 'TRUNC': case 'TRUNCATE': return Decimals.places('trunc', x, placesOf(c), c)
+            default: return Decimals.ceil(x, c)
+        }
+    }
+
     /** a whole number as the 64-bit arithmetic takes it */
-    private static Expr whole(Typed t, RexCall where) {
+    static Expr whole(Typed t, Object where) {
         if (t.expr instanceof Lit && ((Lit) t.expr).value == null) return new Lit(null, 'long')
         if (!(t.type in ['int', 'bigint'])) throw new Refused("a ${t.type} in whole-number arithmetic: $where")
         t.expr instanceof Lit ? (Expr) WholeNumbers.whole(((Lit) t.expr).value.longValue()) : t.type == 'bigint' && t.expr instanceof Col ? t.expr : new Cast(t.expr, 'long')
@@ -281,15 +334,19 @@ class RexToXolve {
 
     /** ROUND and TRUNC, (x) and (x, d), d a constant; an integer with no decimals to lose is itself */
     private Typed places(String function, RexCall c, String type, String computed) {
-        Double places = c.operands.size() > 1 ? constant(c.operands[1]) : (Double) 0d
-        if (places == null || places != Math.rint(places) || Math.abs(places) > 300) throw new Refused("${c.operator.name}'s number of places has to be a constant whole number: $c")
+        int places = placesOf(c)
         if (type in ['int', 'bigint']) {
             def x = translate(c.operands[0])
-            return places >= 0 ? x : new Typed(new Call(function, [whole(x, c), (Expr) WholeNumbers.whole(places.longValue())], 'long'), type)
+            return places >= 0 ? x : new Typed(new Call(function, [whole(x, c), (Expr) WholeNumbers.whole(places)], 'long'), type)
         }
-        if (type == 'decimal' && c.operands[0] instanceof RexLiteral) type = computed = 'double'
         approximate(type, c)
         new Typed(new Call(function, [as(translate(c.operands[0]), type, c), new Lit(places, type)], computed), type)
+    }
+
+    private static int placesOf(RexCall c) {
+        Double places = c.operands.size() > 1 ? constant(c.operands[1]) : (Double) 0d
+        if (places == null || places != Math.rint(places) || Math.abs(places) > 300) throw new Refused("${c.operator.name}'s number of places has to be a constant whole number: $c")
+        places.intValue()
     }
 
     // ---- spatial: a point of columns against a constant geometry (Calcite's ST_ functions, as Sedona names them)
@@ -405,6 +462,10 @@ class RexToXolve {
             if (l.type != r.type) throw new Refused("a ${l.type == 'timestamp' ? r.type : l.type} compared with a TIMESTAMP: $c")
             return new Typed(new Cmp(op, l.expr, r.expr), 'bool')
         }
+        // decimals, and a BIGINT with one: exactly (an INTEGER and a constant are exact in DOUBLE too)
+        if (Decimals.exact(l) && Decimals.exact(r) && 'decimal' in [l.type, r.type] && ('bigint' in [l.type, r.type] || [l, r].any { it.type == 'decimal' && !(it.expr instanceof Lit) })) {
+            return new Typed(Decimals.compare(op, l, r, c), 'bool')
+        }
         // whole numbers as they are: a BIGINT in 64 bits
         if ('bigint' in [l.type, r.type] && l.type in ['int', 'bigint'] && r.type in ['int', 'bigint']) return new Typed(new Cmp(op, l.expr, r.expr), 'bool')
         String type = l.type == 'int' && r.type == 'int' ? 'int'
@@ -463,6 +524,7 @@ class RexToXolve {
         // an INTEGER widened to BIGINT is the same value (Calcite adds it to join an INT key to a BIGINT one);
         // it stays an int column here, and only a join key or the output reads it
         if (type == 'bigint' && operand.type == 'int') return new Typed(operand.expr, 'int')
+        if (type == 'bigint' && operand.type == 'decimal' && operand.scale == 0 && !(operand.expr instanceof Lit)) return new Typed(operand.expr, type)
         if (type == 'int' && operand.type != 'int') throw new Refused("CAST to an integer from ${operand.type}: $c")
         if (!(type in ['float', 'double', 'int'])) throw new Refused("CAST to ${c.type}: $c")
         new Typed(as(operand, type, c), type)
@@ -495,7 +557,7 @@ class RexToXolve {
 
     private static void approximate(String type, RexCall c) {
         if (type in ['int', 'bigint']) throw new Refused("a ${c.type} function Xolve has no whole-number form of: $c")
-        if (type == 'decimal') throw new Refused("DECIMAL arithmetic: $c")
+        if (type == 'decimal') throw new Refused("a DECIMAL function Xolve has no exact form of: $c")
         if (!numeric(type)) throw new Refused("$type arithmetic: $c")
     }
 
@@ -514,7 +576,11 @@ class RexToXolve {
             return new Lit(l.value, type)
         }
         if (t.type == type) return t.expr
-        if (t.type == 'decimal') throw new Refused("DECIMAL operand in $where")
+        if (t.type == 'decimal') {
+            if (!(type in ['float', 'double'])) throw new Refused("a DECIMAL as a $type in $where")
+            def d = Decimals.toDouble(t)
+            return type == 'double' ? d : new Cast(d, type)
+        }
         new Cast(t.expr, type)
     }
 }

@@ -189,7 +189,7 @@ class SqlToWayang {
     /** a map evaluating expressions with the kernels' semantics, plus its select list as SQL */
     private static MapOperator<Record, Record> map(List<RexNode> exprs, List<String> names, List<String> columns,
                                                    RexToXolve rex, RexBuilder rexBuilder) {
-        List<Expr> translated = exprs.collect { rex.translate(it).expr }
+        List<Expr> translated = exprs.collect { rex.output(it) }
         Map<String, Integer> index = indexOf(columns)
         def fn = new TransformationDescriptor<Record, Record>({ Record r ->
             def row = row(r, index)

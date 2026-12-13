@@ -555,7 +555,6 @@ class XolveSqlTest {
          'SELECT SUBSTRING(category FROM 1 FOR -1) FROM sales': 'a length of -1',
          "SELECT TRIM(BOTH 'ab' FROM category) FROM sales": "one character, not 'ab'",
          'SELECT TRIM(BOTH review FROM category) FROM sales': 'has to be a constant',
-         'SELECT id * 1.5 FROM sales': 'DECIMAL arithmetic',
          'SELECT a.id FROM sales a FULL JOIN regions b ON a.region = b.region': 'FULL join',
          'SELECT a.id FROM sales a JOIN regions b ON a.price = b.weight': 'integer and string keys',
          'SELECT a.id FROM sales a JOIN regions b ON a.price > b.weight': 'without an equality',

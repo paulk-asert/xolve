@@ -42,7 +42,7 @@ class Combine {
                 return
             }
             def p = project(computed, m, now)
-            expressions << new RexToXolve(this.parts, p.cluster.rexBuilder).translate(p.projects[0]).expr
+            expressions << new RexToXolve(this.parts, p.cluster.rexBuilder).output(p.projects[0])
             types << project(parts, m, now).rowType.fieldList[0].type.sqlTypeName
         }
         this.metrics = metrics

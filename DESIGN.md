@@ -595,8 +595,8 @@ count come from the footers). A few rules line the logical plan up for fusion (f
 projections, merged projections). Then:
 * `RexToXolve` translates Calcite's expressions (`RexNode`) into Xolve's IR, **typed as Calcite
   types them**. REAL is float; DOUBLE and FLOAT are double. Each call is computed in its Calcite
-  result type, with explicit casts. A comparison involving a DECIMAL or DOUBLE is done in double,
-  so `price > 20.1` is exact. Division of floating point values is IEEE, as Calcite's own runtime
+  result type, with explicit casts. A floating-point column is compared with a DECIMAL or DOUBLE in double,
+  so `price > 20.1` is exact; whole numbers with decimal constants are exact (§5zm). Division of floating point values is IEEE, as Calcite's own runtime
   does it. SEARCH (`IN`, `BETWEEN`) is expanded;
 * the plan translator makes scan, filters, projections and one GROUP BY into one Xolve `Query`,
   which fuses them (the fused GPU/CPU aggregate when the key and types allow). What follows the
@@ -608,8 +608,8 @@ projections, merged projections). Then:
   for an INTEGER. `SpreadTest` compares them with exact decimal arithmetic, to 12 digits. By region over 4M rows: 34 ms, against 19 ms for a fused SUM;
 * joins become `Query.join` (§5u; below, "Joins");
 * refused, with the reason: joins other than equi-joins on integer and string keys, correlated subqueries
-  Calcite can't decorrelate, strings in expressions (string columns can pass through and be grouped on), `IS NULL` on a string column, DECIMAL arithmetic (Xolve's
-  kernels compute in floating point and whole numbers), and casts from floating point to integers.
+  Calcite can't decorrelate, strings in expressions (string columns can pass through and be grouped on), `IS NULL` on a string column, arithmetic
+  that might not fit 64 bits, DECIMAL columns (the scan leaves them out; decimal constants are fine, below), and casts from floating point to integers.
 
 **Spatial.** Calcite's `ST_` functions are on: a point of columns against a constant geometry
 runs as a kernel (§5y).
@@ -3144,6 +3144,23 @@ as the aggregates are: `ROUND(SUM(x), 2)` keeps the cents of a large total.
 
 `BigintTest` and `XolveSqlTest` check this against Java's `BigDecimal`, `long` and Calcite, and `testBigintGpu` on the device.
 
+**Decimal constants with whole numbers** (`cents * 0.01`, `id * 1.5`, `qty * 0.1 > 2.55`) are exact too, where binary floating point has no 0.01
+(`Decimals`). Inside an expression a decimal is a 64-bit whole number and a scale known before the query runs, so `cents * 0.01` is the column itself,
+read with two places, and costs nothing until it is written out.
+* **Sums** are of those whole numbers: `SUM(cents * 0.01)` adds cents, and divides once. Adding a thousand 0.1s gives 100, not 99.9999999999986.
+* **Comparisons** move the constant to the column's scale, not the column to the constant's: `cents * 0.01 < 2.555` is `cents <= 255`, which
+  can't overflow, and skips files and row groups by their statistics.
+* **`+`, `-`, `*`, `MOD`, `ROUND`, `TRUNC`, `FLOOR`, `CEIL`, `ABS`, `SIGN` and `CASE`** are exact, with the overflow rule above: up to 18 digits, shown to
+  fit or refused. `ROUND(1.255, 2)` is 1.26, as a decimal, while a DOUBLE column's 1.255 is a little less, and rounds to 1.25.
+* **A quotient** (`cents / 100.0`) isn't a decimal in general, so it is the nearest DOUBLE. Dividing by a 0 gives NULL, as for whole numbers.
+* **`CAST(x AS DECIMAL(10, 2))`** rounds a half away from zero. A value with too many digits for the type gives NULL: the standard has an error, but a kernel
+  can't stop for one row.
+* **The result column** is typed DECIMAL but holds the nearest DOUBLE, as before. It has the 15 digits a DOUBLE has; a larger decimal is rounded to it.
+
+`DecimalsTest` checks 42 expressions and 21 filters over 5,000 rows against `BigDecimal`, and `:xolve-sql:testDecimalsGpu` runs them with the device:
+filters and whole-number results there, and what needs a DOUBLE on the CPU if the device has no fp64. On the way, a `COUNT` or a BIGINT's `MAX` in a
+grouped subquery can now be computed with when that subquery is the side of a join built into a table; before, the query failed.
+
 **More functions of numbers.** `TRUNC(x, d)` cuts towards zero, but goes by the number as it is written, not as stored: 0.29 is stored as a little
 less, and cut to 0.28 it would lose a cent, and another each time. `MOD` takes any numbers, and has the sign of the first. `GREATEST` and `LEAST`
 are NULL if an argument is, as SQL:2023 has them (PostgreSQL and DuckDB leave NULLs out), and take dates, timestamps and, in a filter, strings too. `XOLVE_LOG(base, x)` gives a whole
@@ -3224,7 +3241,7 @@ stdio client, and checks:
 * the table listing, including a DATE column;
 * that a string-filtered GROUP BY gives the rows Xolve gives directly, with dates as ISO strings;
 * the limits and the note that rows were held back;
-* that refusals, unknown columns and DECIMAL arithmetic are tool errors with the reason, and that
+* that refusals (from `query` and from `explain`) and unknown columns are tool errors with the reason, and that
   the server keeps serving after them.
 
 **What an agent sees** (`./gradlew :xolve-mcp:mcpDemo`, over the 4M-row sales files):
@@ -4169,7 +4186,7 @@ most (q9), under 160,000 in every other query but q18 and q13, which at about 10
 is some 8 ms on four cores. Counting refusals overstated it; counting rows didn't.
 
 **Not yet:**
-* division and `ROUND`; DECIMAL in Xolve's own queries and scan.
+* division and `ROUND`; DECIMAL columns in Xolve's own queries and scan (decimal constants are done, §5zm).
 
 ## 5zza. Built (a spike): Apache Ignite 2, with Xolve and jitNN on its nodes (xolve-ignite)
 
@@ -4288,7 +4305,7 @@ values counted here, 0.0 and -0.0 as one. MEDIAN, `PERCENTILE_CONT` and `PERCENT
 of each value, read off in order. So they are all exact, and hold every distinct value in memory. `STDDEV` and `VARIANCE` are Xolve SQL's (§5h).
 
 **Dates and case.** `DATE_TRUNC`, `DATEADD`, `DATEDIFF` (boundaries crossed, not whole months elapsed), `EXTRACT`,
-Ossie's functions of numbers, `||`, `LOWER`, `UPPER`, `LENGTH`, `TRIM`, `LTRIM`, `RTRIM`, `LEFT` and `SUBSTRING` (from a constant position of 1 or more) are Xolve's own (§5zm), with Ossie's meaning: its weeks start on a Monday, day 1. Its grammar reads the
+Ossie's functions of numbers, `CAST(x AS DECIMAL(10, 2))`, `||`, `LOWER`, `UPPER`, `LENGTH`, `TRIM`, `LTRIM`, `RTRIM`, `LEFT` and `SUBSTRING` (from a constant position of 1 or more) are Xolve's own (§5zm), with Ossie's meaning: its weeks start on a Monday, day 1. Its grammar reads the
 `day` of `DATEADD(day, 7, d)` as a column's name, so that is left out when a model's names are resolved.
 Timestamps go with them: `HOUR`, `MINUTE` and `SECOND`, hours to seconds in `DATE_TRUNC`, `DATEADD` and `DATEDIFF`, literals, `CAST`,
 `TO_TIMESTAMP` of an ISO string, and `CURRENT_TIMESTAMP`. `TIMESTAMP` and `TIMESTAMP_NTZ` are the same, as the standard's `TIMESTAMP` has
@@ -4394,8 +4411,8 @@ builds on.
 4. **A Vector API CPU backend** for the generated kernels (jitNN's CPU backend is the model).
 5. **Types:** string predicates and DATE columns are built (§5zm), and under the Spark rule BIGINT, DATE,
    NULL tests of any type and Spark's string dictionaries (§5zy, with what TPC-H still asks for). Next:
-   * DECIMAL is built under the Spark rule (§5zz). Next for it: division and `ROUND`, and DECIMAL in
-     Xolve's own queries;
+   * DECIMAL is built under the Spark rule (§5zz). Next for it: division and `ROUND`, and DECIMAL columns in
+     Xolve's own queries, which have decimal constants (§5zm);
    * string-filtered GROUP BYs fused with the aggregate (§5d), with the codes' answers on the device;
    * more functions of strings (`REPLACE`, `POSITION`, `RIGHT`), and string-to-string comparisons;
    * TIMESTAMP is built in Xolve's own queries (§5zm). Next for it: TIMESTAMP WITH TIME ZONE, which is what Spark writes by

@@ -50,6 +50,15 @@ tasks.register('sqlDemo', JavaExec) {
     args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
 }
 
+tasks.register('testDecimalsGpu', JavaExec) {
+    group = 'verification'
+    description = 'Checks whole numbers with decimal constants on TornadoVM against BigDecimal (quotients and output in DOUBLE run on the CPU without fp64)'
+    mainClass = 'xolve.sql.DecimalsTest'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs(jvmFlags + ['-Dxolve.minGpuCost=0'])
+}
+
 // Xolve (core and SQL) for a Jupyter notebook on groovy-jupyter's Groovy kernel (Groovy 6, Java 25):
 // the jars a notebook adds to its session (notebooks/xolve-tour.ipynb). The kernel brings Groovy; Java 25 needs TornadoVM's jdk22plus API jar instead of the jdk21 one (compiled with Java 21's
 // preview features, which 25 won't load). SLF4J comes along too: the kernel has it, but doesn't share

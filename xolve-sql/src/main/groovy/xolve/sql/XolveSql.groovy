@@ -62,7 +62,7 @@ import java.util.function.Consumer
  * </ul>
  * A model's judgment comes in through {@code AI_FILTER} and {@code AI_CLASSIFY} ({@link AiFunctions}):
  * Xolve's semantic steps, after the cheap filters, with the models registered by {@link #model}.
- * Anything else (other joins, most functions of strings, DECIMAL arithmetic...) is refused
+ * Anything else (other joins, many functions of strings...) is refused
  * with the reason; there is no other engine underneath to fall back to.
  * <pre>
  *   def sql = new XolveSql().table('sales', Path.of('build/sales'))
@@ -204,8 +204,9 @@ class XolveSql {
     }
 
     /** an expression translator over these fields, with EMBED's models */
-    private RexToXolve rex(List<String> names, org.apache.calcite.rex.RexBuilder rb) {
+    private RexToXolve rex(List<String> names, org.apache.calcite.rex.RexBuilder rb, Plan plan) {
         def r = new RexToXolve(names, rb)
+        r.scales = plan.scales
         r.embedder = { RexCall c -> embedConstant(c) } as java.util.function.Function<RexCall, float[]>
         r
     }
@@ -358,6 +359,8 @@ class XolveSql {
         boolean buildSide
         /** true if the plan has a GROUP BY (or a global aggregate): its floating point results are double */
         boolean aggregated
+        /** the fields that hold decimals as whole units, and their scales ({@link Decimals}) */
+        final Map<String, Integer> scales = [:]
         /** approximate similarities by the field that holds them: the ORDER BY's top-k probes the index */
         final Map<String, VectorFunctions.Approximate> approximate = [:]
         /** output column names and SQL types, in order */
@@ -391,6 +394,17 @@ class XolveSql {
 
         @Override
         int getDefaultPrecision(SqlTypeName type) { type == SqlTypeName.TIMESTAMP ? 6 : super.getDefaultPrecision(type) }
+
+        // types wide enough that none loses a decimal's places; what is computed has to fit 64 bits besides
+        @Override
+        int getMaxNumericPrecision() { 38 }
+
+        @Override
+        int getMaxNumericScale() { 38 }
+
+        // a CAST to fewer places rounds, as in most engines, and as Xolve's does
+        @Override
+        java.math.RoundingMode roundingMode() { java.math.RoundingMode.HALF_UP }
     }
 
     /**
@@ -557,7 +571,7 @@ class XolveSql {
     Plan plan(String sql) {
         RelNode rel = rel(sql)
         def plan = new Plan(sql: sql, calcitePlan: Utf8Planner.describe(rel))
-        def frame = translate(rel, plan)
+        def frame = doubles(translate(rel, plan), rel.rowType, plan)
         if (memoryBudget != null) plan.query.memory(memoryBudget)   // a join's build side inherits it
         if (plan.fields == null) plan.fields = frame.fields
         plan.outputFields = frame.fields
@@ -584,7 +598,7 @@ class XolveSql {
 
     /** a filter's conditions without AI functions: in the query (pruning files first, straight over a table), or on the host after a GROUP BY */
     private void cheapFilter(Filter f, org.apache.calcite.rex.RexNode cond, Frame frame, Plan plan) {
-        def rex = rex(frame.fields, f.cluster.rexBuilder)
+        def rex = rex(frame.fields, f.cluster.rexBuilder, plan)
         Expr condition = rex.predicate(cond)
         if (f.input instanceof TableScan && plan.table != null) {
             // straight over the table: let it prune files (partitions, column statistics)
@@ -629,7 +643,7 @@ class XolveSql {
                 if (ofStrings) {
                     List<String> names = new ArrayList<>(frame.fields)
                     def rewritten = stringFunctions(ofStrings, names, frame, plan, rb)
-                    Expr condition = rex(names, rb).predicate(RexUtil.composeConjunction(rb, rewritten))
+                    Expr condition = rex(names, rb, plan).predicate(RexUtil.composeConjunction(rb, rewritten))
                     plan.query.filter(condition)
                     plan.describe << "filter $condition".toString()
                 }
@@ -637,7 +651,7 @@ class XolveSql {
                 if (classifying) {
                     List<String> names = new ArrayList<>(frame.fields)
                     def rewritten = aiClassify(classifying, names, plan, rb)
-                    Expr labelled = rex(names, rb).predicate(RexUtil.composeConjunction(rb, rewritten))
+                    Expr labelled = rex(names, rb, plan).predicate(RexUtil.composeConjunction(rb, rewritten))
                     plan.query.filter(labelled)
                     plan.describe << "filter $labelled".toString()
                 }
@@ -656,7 +670,7 @@ class XolveSql {
                     names = new ArrayList<>(names)
                     projects = stringFunctions(projects, names, frame, plan, rel.cluster.rexBuilder)
                 }
-                def rex = rex(names, rel.cluster.rexBuilder)
+                def rex = rex(names, rel.cluster.rexBuilder, plan)
                 List<String> fields = []
                 LinkedHashMap<String, Expr> outputs = [:]
                 projects.each { node ->
@@ -665,7 +679,8 @@ class XolveSql {
                     rex.approximate = null
                     def t = rex.translate(node)
                     def approximate = rex.approximate
-                    if (t.expr instanceof Col) {
+                    // cents * 0.01 is the column cents, but at another scale: it needs a name of its own
+                    if (t.expr instanceof Col && (t.type != 'decimal' || plan.scales[((Col) t.expr).name] == t.scale)) {
                         // a column passes through under its own name (strings can only pass through)
                         String c = ((Col) t.expr).name
                         outputs[c] = t.expr
@@ -676,16 +691,11 @@ class XolveSql {
                         // a CASE of TIMESTAMPs, say, is one
                         outputs[name] = t.type == 'timestamp' && !(t.expr instanceof Cast) ? new Cast(t.expr, 'timestamp') : t.expr
                         fields << name
+                        if (t.type == 'decimal' && !(t.expr instanceof Lit)) plan.scales[name] = t.scale
                         if (approximate != null) plan.approximate[name] = approximate
                     }
                 }
-                if (!frame.host || plan.buildSide) {
-                    plan.query.project(outputs as Map<String, Object>)
-                    plan.describe << "project ${outputs.collect { k, v -> v instanceof Col && ((Col) v).name == k ? k : "$k = $v" }.join(', ')}".toString()
-                } else {
-                    plan.host << ([text: "host project".toString(), outputs: outputs] as ProjectStep)
-                    plan.describe << "host: project ${outputs.collect { k, v -> "$k = $v" }.join(', ')}".toString()
-                }
+                project(outputs, frame.host, plan)
                 return new Frame(fields: fields, host: frame.host)
             case Aggregate:
                 def a = (Aggregate) rel
@@ -701,7 +711,7 @@ class XolveSql {
                 plan.describe << "group by ${keys}: ${aggs.collect { "${it.fn}(${it.column ?: '*'}) AS ${it.alias}" }.join(', ')}".toString()
                 plan.fields = fields       // the device part ends here
                 plan.aggregated = true
-                return new Frame(fields: fields, host: true)
+                return totals(a, frame.fields, new Frame(fields: fields, host: true), plan)
             case Join:
                 return join((Join) rel, plan)
             case Values:
@@ -716,6 +726,50 @@ class XolveSql {
                 return new Frame(fields: frame.fields, host: true)
         }
         throw new RexToXolve.Refused("${rel.relTypeName}: not supported by Xolve's SQL front end yet")
+    }
+
+    private static void project(LinkedHashMap<String, Expr> outputs, boolean host, Plan plan) {
+        if (!host || plan.buildSide) {
+            plan.query.project(outputs as Map<String, Object>)
+            plan.describe << "project ${outputs.collect { k, v -> v instanceof Col && ((Col) v).name == k ? k : "$k = $v" }.join(', ')}".toString()
+        } else {
+            plan.host << ([text: "host project".toString(), outputs: outputs] as ProjectStep)
+            plan.describe << "host: project ${outputs.collect { k, v -> "$k = $v" }.join(', ')}".toString()
+        }
+    }
+
+    /** the fields, those that are decimals in whole units (by the type they should have) as the nearest DOUBLE */
+    private Frame doubles(Frame frame, RelDataType type, Plan plan) {
+        convert(frame, plan) { int i ->
+            def scale = type.fieldList[i].type.sqlTypeName == SqlTypeName.DECIMAL ? plan.scales[frame.fields[i]] : null
+            scale == null ? null : Decimals.over(new Col(frame.fields[i]), scale)
+        }
+    }
+
+    /** a decimal's aggregates are of its units: they were added exactly, and become the DOUBLE they stand for here */
+    private Frame totals(Aggregate a, List<String> input, Frame frame, Plan plan) {
+        int keys = a.groupSet.cardinality()
+        convert(frame, plan) { int i ->
+            if (i < keys) return null
+            def call = a.aggCallList[i - keys]
+            if (call.argList.isEmpty() || call.aggregation.kind == SqlKind.COUNT || a.input.rowType.fieldList[call.argList[0]].type.sqlTypeName != SqlTypeName.DECIMAL) return null
+            def scale = plan.scales[input[call.argList[0]]]
+            scale == null ? null : Decimals.over(new Col(frame.fields[i]), call.aggregation.kind in [SqlKind.VAR_SAMP, SqlKind.VAR_POP] ? 2 * scale : scale)
+        }
+    }
+
+    private Frame convert(Frame frame, Plan plan, Closure<Expr> value) {
+        List<Expr> to = (0..<frame.fields.size()).collect { int i -> value.call(i) }
+        if (to.every { it == null }) return frame
+        LinkedHashMap<String, Expr> outputs = [:]
+        List<String> fields = []
+        to.eachWithIndex { Expr e, int i ->
+            String name = e == null ? frame.fields[i] : fresh('d')
+            outputs[name] = e ?: (Expr) new Col(name)
+            fields << name
+        }
+        project(outputs, frame.host, plan)
+        new Frame(fields: fields, host: frame.host)
     }
 
     /**
@@ -819,7 +873,7 @@ class XolveSql {
         def probe = translate(probeRel, plan)
         if (probe.host) throw new RexToXolve.Refused('a join after a GROUP BY, ORDER BY or LIMIT')
         def sub = new Plan(sql: plan.sql, buildSide: true)
-        def build = translate(buildRel, sub)
+        def build = doubles(translate(buildRel, sub), buildRel.rowType, sub)
         if (sub.host) throw new RexToXolve.Refused('ORDER BY or LIMIT on the side of a join that is built into a table')
         List<String> probeKeys = pks.collect { int i -> probe.fields[i] }, buildKeys = bks.collect { int i -> build.fields[i] }
 
@@ -846,7 +900,7 @@ class XolveSql {
         sub.describe.each { plan.describe << ('    ' + it).toString() }
         List<String> fields = !adds ? probe.fields : probeLeft ? probe.fields + buildFields : buildFields + probe.fields
         if (extra) {
-            Expr condition = rex(fields, j.cluster.rexBuilder).predicate(remaining)
+            Expr condition = rex(fields, j.cluster.rexBuilder, plan).predicate(remaining)
             plan.query.filter(condition)
             plan.describe << "filter $condition".toString()
         }

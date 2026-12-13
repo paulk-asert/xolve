@@ -165,8 +165,8 @@ typed as Calcite types it. Equi-joins on integer and string keys, one column or 
 LEFT, RIGHT, `IN`, `EXISTS`, one-to-many)
 run as Xolve's fused broadcast hash joins: `FROM sales s JOIN regions r ON s.region = r.region ...
 GROUP BY s.region` is a single fused kernel on the CPU or the GPU. What Xolve can't run exactly
-(other joins, most functions of strings beyond `||`, `LOWER`, `SUBSTRING`, `TRIM` and `LENGTH`, DECIMAL arithmetic) is **refused with the reason**, never
-approximated. `STDDEV` and `VARIANCE` are exact to about 12 digits, however far from zero the values are. Calcite's own row-at-a-time engine
+(other joins, most functions of strings beyond `||`, `LOWER`, `SUBSTRING`, `TRIM` and `LENGTH`, whole numbers that might not fit 64 bits) is **refused with the reason**, never
+approximated. `cents * 0.01` is exact, and so is its sum. `STDDEV` and `VARIANCE` are exact to about 12 digits, however far from zero the values are. Calcite's own row-at-a-time engine
 runs every test query too, and the answers agree.
 [§5h](DESIGN.md#5h-built-sql-through-apache-calcite-xolve-sql)
 

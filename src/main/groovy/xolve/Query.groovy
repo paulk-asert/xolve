@@ -952,7 +952,7 @@ class Query {
         // the fused aggregate takes a filter and a projection of the scan's columns
         for (int k = 0; k < Math.min(2, steps.size()) && steps[k].kind in ['filter', 'project', 'extend'] && (k == 0 || steps[0].kind == 'filter'); k++) fits(steps[k], scan.outputFields, scanned, scan)
         def fused = fuse && scan instanceof Scan ? tryFuse(steps, (Scan) scan, backend, newAllocator('aggregate')) : null
-        if (fused != null) { op = attach(fused[0] as Operator); i = fused[1] as int }
+        if (fused != null) { op = attach(fused[0] as Operator); i = fused[1] as int; computeWith(op, steps, i) }
         for (; i < steps.size(); i++) {
             def step = steps[i]
             newAllocator((String) step.kind)
@@ -1032,10 +1032,23 @@ class Query {
                     break
                 case 'aggregate':
                     op = attach(new HashAggregate(op, (List<String>) step.keys, (List<HashAggregate.Agg>) step.aggs, allocator))
+                    computeWith(op, steps, i + 1)
                     break
             }
         }
         op
+    }
+
+    /** the BIGINTs of an aggregate's result (a COUNT, a MAX) that the steps straight after it compute with, as kernels read them */
+    private static void computeWith(Operator aggregate, List<Map<String, Object>> steps, int next) {
+        for (int k = next; k < steps.size() && steps[k].kind in ['filter', 'project', 'extend']; k++) {
+            stepExprs(steps[k]).findAll { !(it instanceof Col) }.each { Expr e ->
+                e.columns.each { String c ->
+                    def f = aggregate.outputFields[c]
+                    if (f != null && xolve.expr.WholeNumbers.isBigint(f)) aggregate.outputFields[c] = xolve.memory.DeviceColumn.int64(c, f.nullable)
+                }
+            }
+        }
     }
 
     /**

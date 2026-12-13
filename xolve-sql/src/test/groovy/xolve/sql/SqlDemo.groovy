@@ -56,8 +56,10 @@ class SqlDemo {
         'strings in a predicate: tested on the host once per distinct string, combined in the kernel': '''
             SELECT region, COUNT(*) AS n, SUM(price * qty) AS revenue FROM sales
             WHERE category IN ('books', 'toys') AND review IS NULL AND price > 20 GROUP BY region''',
-        'refused: DECIMAL arithmetic': '''
-            SELECT id * 1.5 AS more FROM sales WHERE region = 3''',
+        'whole numbers with decimal constants: exactly, and no DOUBLE until the end': '''
+            SELECT region, SUM(qty * 0.1) AS tenths FROM sales WHERE qty * 0.1 > 0.25 GROUP BY region ORDER BY region''',
+        'refused: it might not fit 64 bits': '''
+            SELECT id * 12345678901234567.5 AS more FROM sales WHERE region = 3''',
     ]
 
     static void main(String[] argv) {
