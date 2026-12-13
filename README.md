@@ -174,11 +174,11 @@ are in its header comment).
 | `.../expr` | IR, Groovy DSL, Groovy-syntax parser, simplifier, function registry |
 | `.../codegen` | kernel generator (Groovy source with `@GpuKernel`), runtime compiler and class loader |
 | `.../exec` | CPU (fork/join) and TornadoVM backends, cost-based placement, fallback |
-| `.../ops` | ParquetScan, ValuesScan, fused FilterProject, HashAggregate, Enrich |
+| `.../ops` | Parquet scan, fused filter and projection, hash aggregate, broadcast hash joins, top-k, string predicates, model steps |
 | `.../ai` | `BatchModel` SPI for in-process models; `FraudModel`: a trained network compiled into Xolve expressions and SQL (DESIGN.md §5o) |
 | `Query`, `Result`, `XolveDemo`, `KernelBench` | fluent API, demo, benchmark |
 | `gpukernel/` | the `@GpuKernel` AST transform from github.com/paulk-asert/groovy-tornadovm |
-| `xolve-jitllm/` | `JitLlmModel`: jitLLM behind the `BatchModel` SPI |
+| `xolve-jitllm/` | jitLLM in the query's own JVM: yes/no judgements (DESIGN.md §5za), embeddings (§5zo) and, untested, free text (`JitLlmModel`) |
 | `xolve-flink/` | Xolve as a Flink `AcceleratorProvider` (needs the gpu-offload Flink fork, see DESIGN.md §5b) |
 | `notebooks/` | Xolve in Jupyter on the groovy-jupyter Groovy kernel, saved with their outputs: `xolve-tour.ipynb` (CPU) and `xolve-tour-gpu.ipynb` (TornadoVM; `./gradlew :xolve-sql:notebookLibGpu` first), see DESIGN.md §5t |
 | `xolve-flight/` (Flight SQL) | Arrow Flight SQL (`XolveFlightSqlServer`), a SQLAlchemy dialect over ADBC (`python/xolve-sqlalchemy`), and an Apache Superset dashboard over Xolve, see DESIGN.md §5s |

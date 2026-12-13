@@ -79,7 +79,7 @@ class XolveDialect(default.DefaultDialect):
         pass
 
     def do_ping(self, dbapi_connection):
-        """a metadata call, not SELECT 1: Xolve's SQL front end runs queries over tables"""
+        """a metadata call, so a ping runs no query"""
         dbapi_connection.adbc_get_info()
         return True
 

@@ -62,19 +62,19 @@ Query.parquet('build/sales')
      .execute()
 ```
 
-| Velox component       | Xolve today                                                                                   | Status |
-|-----------------------|-----------------------------------------------------------------------------------------------|--------|
-| Type                  | Arrow types; float4 and int32 computable, utf8 carried                                       | partial |
-| Vector                | Arrow vectors whose buffers are also TornadoVM arrays (`DeviceColumn`, `DeviceBatch`)          | done |
-| SelectivityVector     | selection bitmap written by the kernel, honoured downstream, never compacted                  | done |
-| Expression eval       | IR + Groovy DSL + Groovy-syntax parser → simplifier → generated `@GpuKernel` Groovy class     | done |
-| Functions             | registry of scalar functions mapped to `TornadoMath`                                          | small set |
-| Operators             | ParquetScan, ValuesScan, fused FilterProject, HashAggregate, Enrich                            | core set |
-| I/O                   | local Parquet: own page decoder into the shared buffers, row-group prefetch, parallel columns, projection pushdown (§5f) | partial |
-| Serializers           | `DeviceBatch.toArrow()`: Arrow IPC/Flight/C Data come for free                                | not wired |
-| Resource management   | Arrow allocators (accounting, leak detection), recycled batches, bound TornadoVM plans       | basic |
-| GPU path (cuDF in Velox) | TornadoVM: one source of kernels for every vendor                                          | done |
-| AI operators          | `BatchModel` SPI, `JitLlmModel` adapter                                                       | compiles; not run (no GGUF here) |
+| Velox component | Xolve today | Status |
+|---|---|---|
+| Type | Arrow types. Kernels compute INT and FLOAT, DATE and TIMESTAMP (as whole numbers, §5zm), and DOUBLE (on a GPU with fp64, else on the CPU); strings by code on the host (§5zm); BIGINT and DECIMAL under the Spark rule (§5zy, §5zz) | partial |
+| Vector | Arrow vectors whose buffers are also TornadoVM arrays (`DeviceColumn`, `DeviceBatch`) | done |
+| SelectivityVector | selection bitmap written by the kernel, honoured downstream; rows aren't moved after a filter | done |
+| Expression eval | IR + Groovy DSL + Groovy-syntax parser → simplifier → generated `@GpuKernel` Groovy class | done |
+| Functions | registry of scalar functions mapped to `TornadoMath`; parts, truncation and differences of dates and times (§5zm); spatial (§5y) and vector (§5z) functions | small set |
+| Operators | scans, fused filter and projection, hash aggregate (fused too, §5d), broadcast hash joins (§5u), top-k, model steps (§5za, §5zo) | core set |
+| I/O | Parquet: own page decoder into the shared buffers, row-group prefetch and pruning, parallel columns (§5f, §5w); ORC (§5q); Iceberg, Paimon and Fluss tables (§5m, §5zc, §5zi); object stores (§5p); writing Parquet and ORC (§5v) | partial |
+| Serializers | Arrow over Flight and Flight SQL (§5j, §5s), and the C Data Interface (§5l) | done |
+| Resource management | Arrow allocators (accounting, leak detection), a memory budget per query (§5x), recycled batches, bound TornadoVM plans | no spilling |
+| GPU path (cuDF in Velox) | TornadoVM: one source of kernels for every vendor | done |
+| AI operators | trained networks in the kernel (§5o), jitNN (§5c), a model's yes/no and classes (§5za), embeddings (§5zo); jitLLM judges and embeds in-process. Free text from jitLLM (`JitLlmModel`) compiles, but has no test | partial |
 
 ### Results
 
@@ -1344,7 +1344,7 @@ tables, the fraud model (`FraudModel.byRegionQueryOver(OrcFormat.query(dir))`).
 
 **`OrcScan`** reads only the requested columns (ORC's include list) and only the selected stripes
 (runs of consecutive stripes as ORC byte ranges), decodes with ORC's `RecordReader` into a
-`VectorizedRowBatch`, and copies each batch into Xolve's device-visible columns: INT, FLOAT (ORC
+`VectorizedRowBatch`, and copies each batch into Xolve's device-visible columns: INT, BIGINT, FLOAT (ORC
 keeps floats as doubles in its vectors; narrowing them back is exact), DOUBLE and STRING, with NULLs
 and repeated values. That is one copy more than the Parquet scan, which decodes pages straight into
 those columns. `intRange` comes from the stripes' statistics.
@@ -1393,7 +1393,7 @@ its five groups only the one without NaN could be skipped (`x < -100` decoded 40
 `-Dxolve.orc.sarg=false` turns it off.
 
 **Not done:** ORC on object stores (ORC reads through Hadoop's FileSystem, so OpenDAL paths would need a
-Hadoop FileSystem adapter), timing against Parquet, and a decoder writing straight into Xolve's
+Hadoop FileSystem adapter), DATE and timestamp columns (refused, reading or writing), timing against Parquet, and a decoder writing straight into Xolve's
 columns.
 
 ## 5r. Built: Apache DolphinScheduler runs Xolve workflows (`xolve-dolphinscheduler/`)
@@ -1475,8 +1475,7 @@ tables with schemas and filters, catalogs, SQL info, a refusal with its reason).
 `xolve-sqlalchemy` (in `xolve-flight/python/`) is a small SQLAlchemy dialect over ADBC's Flight SQL
 driver: `xolve://host:32010`, tables and columns from Flight SQL's metadata, no transactions, every
 identifier quoted (Calcite reserves more words than SQLAlchemy knows, and Superset labels a
-COUNT(*) metric `count`), a ping through ADBC's `get_info` rather than `SELECT 1` (Xolve SQL runs
-queries over tables, and refuses a table-less SELECT, with its reason), and a Superset engine spec
+COUNT(*) metric `count`), a ping through ADBC's `get_info`, which runs no query, and a Superset engine spec
 that names Xolve and its limits (equi-joins on integer and string keys) and writes its time grains, from a second to a year, as `XOLVE_DATE_TRUNC` (§5zm). `./gradlew
 :xolve-flight:flightSqlPythonCheck` runs ADBC, SQLAlchemy's inspection and a Superset-shaped query
 (a GROUP BY over a virtual dataset's subquery, quoted aliases, ORDER BY, LIMIT), and timestamps by the hour from a
@@ -1696,7 +1695,7 @@ query.write('out/revenue', format: OrcFormat.INSTANCE)
 
 `Query.write` pulls the query's batches and hands each to a `WriteFormat.BatchWriter`, which writes
 the batch's selected rows: the rows are never collected. Both formats write INT, BIGINT, FLOAT,
-DOUBLE, BOOLEAN and strings; a nullable column becomes an optional (Parquet) or nullable field.
+DOUBLE, BOOLEAN and strings, and Parquet DATE and TIMESTAMP too (§5zm); a nullable column becomes an optional (Parquet) or nullable field.
 * **Parquet** (core, `ParquetBatchWriter`) goes through parquet-java's `ParquetWriter` with its own
   `WriteSupport`: a record is a row index into the bound batch, and values go from the Arrow vectors
   straight to the column writers, with no record objects. No Hadoop `Configuration` or file system:
@@ -2565,7 +2564,7 @@ would have produced from the same rows. The planner refuses, with the reason, an
 * other functions (STDDEV, say);
 * a buffer laid out differently from what it expects.
 
-`SparkPartialAggTest` (6 tests) runs each query three ways over Spark's scan and as the scan:
+`SparkPartialAggTest` runs each query three ways over Spark's scan and as the scan:
 Xolve's partial aggregate, Spark's over the same Xolve node, and Spark alone. Its data has NULL
 keys, empty strings and strings longer than 8 bytes, NaN and -0.0, global aggregates, and a filter
 that leaves no rows. Xolve's results equal Spark's over the same input, to the bit, every time;
@@ -3106,8 +3105,7 @@ them, so `LOWER('İ')` is two characters and `UPPER('ß')` is `SS`.
 * `XolveSqlTest`: 13 new SQL queries (strings, IN, LIKE and NOT LIKE, NULLs, CASE, HAVING on a
   string key, DATE ranges and keys) against Calcite's own execution.
 * `OrcSqlTest`: a string filter over ORC (row by row), against Calcite.
-* Every module's tests pass: 237 tests in 43 modules. The tests that pinned the old refusals now
-  pin what is still refused.
+* The tests that pinned the old refusals now pin what is still refused.
 
 **Measured** (4M rows, M-series Mac, indicative):
 * **Two predicates by code.** `category IN ('books', 'toys') AND review IS NULL AND price > 20`
@@ -4320,7 +4318,7 @@ runs of one small model on questions that use the example model's synonyms: they
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zz; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zzb; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -4339,9 +4337,9 @@ builds on.
    * string-filtered GROUP BYs fused with the aggregate (§5d), with the codes' answers on the device;
    * functions of strings beyond `LOWER` and `UPPER` (`SUBSTRING`, `LENGTH`) and string-to-string comparisons;
    * TIMESTAMP is built in Xolve's own queries (§5zm). Next for it: TIMESTAMP WITH TIME ZONE, which is what Spark writes by
-     default, ORC's timestamps, and TIMESTAMP and the parts of dates under the Spark rule;
-   * int64 in Xolve's own queries (the Spark rule has its comparisons), and double on the device (with
-     the fp64 check).
+     default, ORC's DATEs and timestamps, and TIMESTAMP and the parts of dates under the Spark rule;
+   * BIGINT arithmetic in Xolve's own queries (the Spark rule has its comparisons, and TIMESTAMP the int64
+     kernels), and aggregates of DOUBLE fused into the kernel (§5d; filters and projections in double run on GPUs with fp64).
 6. **Drift-aware placement** is built (§4): drift-sensitive functions stay off the GPU unless drift
    is allowed, except in a model's expressions. Still to do: a way to mark a model that arrives as
    SQL (a hint or a registered function, so the Beam demo needn't allow all drift), and `EXPLAIN`
@@ -4452,7 +4450,8 @@ builds on.
 23. **Superset:** a chart over a time column, now that the grains are there (§5s, §5zm), and joins.
 24. **Apache Ossie (incubating)** (§5zzb passes Ossie's wide table suite and offers the metrics to agents through MCP, a
     spike): enough to follow the specification until it settles. Left of the required language: STDDEV and
-    VARIANCE, the other string functions, `ROUND` and window functions. The fraud
+    VARIANCE, the other string functions, `ROUND`, times and timestamps (the kernels have them now,
+    §5zm), and window functions. The fraud
     demo's outputs (expected frauds, amount at risk) would make a model to show it with. Superset
     needs a design of its own: in Ossie a model isn't a SQL table. Ossie has no release yet, so each
     step follows a pinned commit; and Xolve's results on its suite are worth taking to the podling.

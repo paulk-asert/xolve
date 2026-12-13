@@ -189,7 +189,7 @@ Xolve is the engine they call for the work in the middle.
 - **It doesn't win everywhere on CPU.** DataFusion alone is faster on plain scans (10 ms vs
   22–29 ms, with Xolve's scan split into parallel partitions). Through Gluten, Spark plus Xolve was slower
   than Spark alone (376 ms vs 257 ms) because rows cross back and forth.
-- **The GPU wins only on arithmetic-heavy work, and depend on batch size.** On a query with heavy
+- **The GPU wins only on arithmetic-heavy work, and depends on batch size.** On a query with heavy
   math, DataFusion over Xolve is about 2× faster than DataFusion alone, but only with 1M-row batches.
 - **Precision:** on Metal the GPU computes in float, so sums differ from double results around the
   1e-6 relative level. With fp64 (Intel, NVIDIA), doubles run on the device, but SIN, EXP and the
