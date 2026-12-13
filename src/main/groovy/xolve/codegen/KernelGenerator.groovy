@@ -829,6 +829,9 @@ $hostPlan}
             case 'quarter': return quarter(days)
             case 'dayofyear': return intLine("$days - ${firstOfMonth(calendar(days).year, '1')} + 1")
             case 'isodow': return intLine("$days + 4 - ${monday(days)} * 7")
+            case 'week': case 'isoyear':                        // of the week's Thursday
+                String thursday = intLine("${monday(days)} * 7"), isoyear = calendar(thursday).year
+                return f.function == 'isoyear' ? isoyear : intLine("${floorDiv(intLine("$thursday - ${firstOfMonth(isoyear, '1')}"), 7)} + 1")
             case 'trunc_year': return firstOfMonth(calendar(days).year, '1')
             case 'trunc_quarter': return firstOfMonth(calendar(days).year, "${quarter(days)} * 3 - 2")
             case 'trunc_month': return intLine("$days - ${calendar(days).day} + 1")

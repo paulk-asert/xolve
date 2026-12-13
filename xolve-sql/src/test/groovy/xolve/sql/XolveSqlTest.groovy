@@ -90,6 +90,8 @@ class XolveSqlTest {
         'SELECT COUNT(*) AS n FROM orders WHERE sold_on IS NULL',
         // parts of dates, and dates truncated: in SELECT, WHERE, GROUP BY, CASE, aggregated, and after a GROUP BY
         'SELECT id, EXTRACT(YEAR FROM sold_on) AS y, EXTRACT(QUARTER FROM sold_on) AS q, MONTH(sold_on) AS m, EXTRACT(DAY FROM sold_on) AS d, EXTRACT(DOY FROM sold_on) AS n, EXTRACT(ISODOW FROM sold_on) AS w FROM orders',
+        'SELECT id, EXTRACT(WEEK FROM sold_on) AS w, EXTRACT(ISOYEAR FROM sold_on) AS y FROM orders WHERE WEEK(sold_on) < 10',
+        'SELECT EXTRACT(ISOYEAR FROM sold_on) AS y, EXTRACT(WEEK FROM sold_on) AS w, COUNT(*) AS n FROM orders GROUP BY EXTRACT(ISOYEAR FROM sold_on), EXTRACT(WEEK FROM sold_on)',
         'SELECT EXTRACT(MONTH FROM sold_on) AS m, SUM(amount) AS s, COUNT(*) AS n FROM orders GROUP BY EXTRACT(MONTH FROM sold_on)',
         'SELECT FLOOR(sold_on TO MONTH) AS m, COUNT(*) AS n FROM orders WHERE YEAR(sold_on) = 2026 AND MONTH(sold_on) IN (1, 3) GROUP BY FLOOR(sold_on TO MONTH) ORDER BY m DESC',
         'SELECT id, FLOOR(sold_on TO YEAR) AS y, FLOOR(sold_on TO QUARTER) AS q FROM orders WHERE id < 400',
@@ -162,7 +164,8 @@ class XolveSqlTest {
         def refused = { String e -> org.junit.jupiter.api.Assertions.assertThrows(RexToXolve.Refused) { engine.execute("SELECT $e AS v FROM orders", new CpuBackend()) }.message }
         assert refused("XOLVE_DATE_TRUNC('hour', sold_on)").contains('truncated to hour')
         assert refused("XOLVE_DATEADD('day', id, sold_on)").contains("isn't a constant")
-        assert refused('EXTRACT(WEEK FROM sold_on)').contains('EXTRACT(WEEK FROM a DATE)')
+        assert refused('EXTRACT(CENTURY FROM sold_on)').contains('EXTRACT(CENTURY FROM a DATE)')
+        assert refused('FLOOR(sold_on TO WEEK)').contains("XOLVE_DATE_TRUNC('week', d)")
     }
 
     @Test

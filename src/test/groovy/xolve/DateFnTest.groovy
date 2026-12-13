@@ -80,7 +80,7 @@ class DateFnTest {
 
     @Test
     void everyDayOfTheCalendar() {
-        assert FUNCTIONS.size() == 20
+        assert FUNCTIONS.size() == 22
         assert check(new CpuBackend(), everyDay(), FUNCTIONS) == LAST - FIRST + 1
         check(new CpuBackend(), farOff(), FUNCTIONS)
     }

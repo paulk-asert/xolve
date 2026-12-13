@@ -20,7 +20,8 @@ import xolve.expr.Lit
 
 /**
  * Dates in SQL. The standard's: {@code EXTRACT(YEAR FROM d)}, {@code YEAR(d)} and the like, and
- * {@code FLOOR(d TO MONTH)}. And three functions engines have under these names but not with one
+ * {@code FLOOR(d TO MONTH)}; and {@code EXTRACT(WEEK FROM d)} and {@code ISOYEAR}, which aren't the
+ * standard's, as ISO 8601 and Calcite number weeks. And three functions engines have under these names but not with one
  * meaning, defined here: {@code XOLVE_DATE_TRUNC('month', d)}, the first day of the month (a week's is its
  * Monday); {@code XOLVE_DATEDIFF('month', a, b)}, the month boundaries from a to b; and
  * {@code XOLVE_DATEADD('month', n, d)}, n a constant, a shorter month giving its last day. The units are
@@ -40,7 +41,8 @@ class DateFunctions {
 
     private static final Map<TimeUnitRange, String> PARTS = [
             (TimeUnitRange.YEAR): 'year', (TimeUnitRange.QUARTER): 'quarter', (TimeUnitRange.MONTH): 'month', (TimeUnitRange.DAY): 'day',
-            (TimeUnitRange.DOY) : 'dayofyear', (TimeUnitRange.ISODOW): 'isodow'] as Map<TimeUnitRange, String>
+            (TimeUnitRange.DOY) : 'dayofyear', (TimeUnitRange.ISODOW): 'isodow',
+            (TimeUnitRange.WEEK): 'week', (TimeUnitRange.ISOYEAR): 'isoyear'] as Map<TimeUnitRange, String>
 
     /** the call as an expression on day counts, or null if it isn't one of dates */
     static Expr translate(RexCall c, java.util.function.Function<RexNode, Expr> operand) {
@@ -59,7 +61,9 @@ class DateFunctions {
                 return DateFn.part(part, operand.apply(date(c, 1)))
             }
             if (c.kind == SqlKind.FLOOR && c.operands.size() == 2) {
-                return DateFn.trunc(((RexLiteral) c.operands[1]).getValueAs(TimeUnitRange).name().toLowerCase(Locale.ROOT), operand.apply(date(c, 0)))
+                def to = ((RexLiteral) c.operands[1]).getValueAs(TimeUnitRange)
+                if (to == TimeUnitRange.WEEK) throw new RexToXolve.Refused("FLOOR(... TO WEEK): engines start the week on different days, Calcite on Sunday; XOLVE_DATE_TRUNC('week', d) is its Monday")
+                return DateFn.trunc(to.name().toLowerCase(Locale.ROOT), operand.apply(date(c, 0)))
             }
         } catch (UnsupportedOperationException | ArithmeticException e) {
             throw new RexToXolve.Refused("$c: ${e.message}")

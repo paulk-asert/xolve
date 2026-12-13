@@ -3035,11 +3035,15 @@ the host and its answer handed to the kernel as a number:
   are dates, and results give `java.time.LocalDate`.
 * **Literals:** SQL's `DATE '2026-02-01'`, the DSL's `date('2026-02-01')`, and a closure's
   `LocalDate` locals.
-* **Parts of dates, and dates worked out** (`DateFn`): year, quarter, month, day, day of the year and ISO
-  weekday; the first day of the year, quarter, month or week; days and months added; and the boundaries
+* **Parts of dates, and dates worked out** (`DateFn`): year, quarter, month, day, day of the year, ISO
+  weekday, ISO week and the year that week belongs to; the first day of the year, quarter, month or week; days and months added; and the boundaries
   between two dates. In SQL they are `EXTRACT`, `YEAR(d)` and its like, and `FLOOR(d TO MONTH)`, plus
   `XOLVE_DATE_TRUNC`, `XOLVE_DATEADD` and `XOLVE_DATEDIFF`, named so because engines disagree on what the plain
   names mean. In the DSL: `year(day) == 2024`, `trunc(day, 'month')`.
+* **Weeks.** The SQL standard has no week. `EXTRACT(WEEK ...)` is ISO 8601's, as Calcite, PostgreSQL, DuckDB and
+  Spark have it, and goes with `EXTRACT(ISOYEAR ...)`, not `YEAR`: 1 January 2027 is in week 53 of 2026, so a
+  GROUP BY year and week would file it at the end of 2027. `FLOOR(d TO WEEK)` is refused: Calcite's own runtime
+  gives the Sunday, where Xolve gave the Monday; `XOLVE_DATE_TRUNC('week', d)` says which.
 * **`CURRENT_DATE`** in SQL is today in the session's time zone, as the standard has it:
   `XolveSql.timeZone('Australia/Brisbane')`, or the JVM's zone. It is read once for a statement and becomes a
   literal before planning, so it prunes row groups (§5w) as a date written out would.
@@ -3047,7 +3051,7 @@ the host and its answer handed to the kernel as a number:
   reports as of another day. `CURRENT_TIMESTAMP` waits for the TIMESTAMP type.
 * **How:** whole-number arithmetic on the day count, in the kernel. Groovy's `/` isn't a device's integer
   division, so each is done in float and then put right in ints, which makes the result exact however a
-  GPU rounds. `DateFnTest` checks all 20 functions against `java.time` for every day from year 1 to year 9999, and
+  GPU rounds. `DateFnTest` checks all 22 functions against `java.time` for every day from year 1 to year 9999, and
   `testGpu` does the same on Metal. Over 4M rows on the CPU, `WHERE YEAR(d) = 2022` took 38 ms, a comparison with
   a date 24 ms, and a GROUP BY month 102 ms against 93 by the date itself.
 * **Not yet:** TIMESTAMP (64-bit, so it waits for int64 on the device), and a filter on a part of a date
@@ -4194,7 +4198,8 @@ of each value, read off in order. So they are all exact, and hold every distinct
 `day` of `DATEADD(day, 7, d)` as a column's name, so that is left out when a model's names are resolved.
 `CURRENT_DATE` is SQL's (§5zm): Ossie's language builds on the SQL standard, and what its specification leaves out, the
 standard says. A question is one statement, so all the SQL queries it takes have the same date. `EXTRACT(WEEK ...)` is
-declined: it isn't one of the standard's fields, and Ossie doesn't say how its weeks are numbered.
+declined, though Xolve SQL has it: it isn't one of the standard's fields, and Ossie doesn't say yet how its weeks are
+numbered (ISO's way is favoured on its list).
 
 A relationship's cardinality is only the model's claim. If the customers table has a key twice, a plain join
 counts that customer's orders twice. So each joined dataset's keys are checked first, at the cost of a GROUP

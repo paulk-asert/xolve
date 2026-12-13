@@ -110,6 +110,8 @@ new XolveSql().table('orders', orders).execute('''
     WHERE LOWER(category) = 'books' AND EXTRACT(ISODOW FROM sold_on) > 5 GROUP BY FLOOR(sold_on TO MONTH)''')
 ```
 
+ISO weeks go with their own year: `GROUP BY EXTRACT(ISOYEAR FROM sold_on), EXTRACT(WEEK FROM sold_on)`.
+
 The date arithmetic is in the kernel, and gives what `java.time` gives for every day from year 1 to year 9999, on the CPU
 and on a Metal GPU. [§5zm](DESIGN.md#5zm-built-string-predicates-and-date-columns)
 

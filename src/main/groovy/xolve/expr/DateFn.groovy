@@ -6,6 +6,7 @@ import groovy.transform.TupleConstructor
 
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
+import java.time.temporal.IsoFields
 
 /**
  * Calendar arithmetic on DATEs, which are day counts since 1970-01-01, INTs to the kernels. Every
@@ -14,6 +15,8 @@ import java.time.temporal.ChronoUnit
  * <ul>
  *   <li>{@code year}, {@code quarter}, {@code month}, {@code day}, {@code dayofyear}, and {@code isodow}
  *   (Monday 1 to Sunday 7): a part;</li>
+ *   <li>{@code week} and {@code isoyear}: the ISO 8601 week, 1 to 53, and the year it belongs to, which
+ *   are those of the week's Thursday. 2027-01-01 is in week 53 of 2026;</li>
  *   <li>{@code trunc_year}, {@code trunc_quarter}, {@code trunc_month}, {@code trunc_week} (its Monday):
  *   the first day of the one the date is in;</li>
  *   <li>{@code add_months}: the date so many months on (a constant), or the last day of a shorter month;</li>
@@ -26,7 +29,7 @@ import java.time.temporal.ChronoUnit
 @TupleConstructor
 @EqualsAndHashCode
 class DateFn extends Expr {
-    static final List<String> PARTS = ['year', 'quarter', 'month', 'day', 'dayofyear', 'isodow']
+    static final List<String> PARTS = ['year', 'quarter', 'month', 'day', 'dayofyear', 'isodow', 'week', 'isoyear']
     static final List<String> UNITS = ['year', 'quarter', 'month', 'week', 'day']
 
     String function
@@ -77,6 +80,8 @@ class DateFn extends Expr {
             case 'day': return d.dayOfMonth
             case 'dayofyear': return d.dayOfYear
             case 'isodow': return d.dayOfWeek.value
+            case 'week': return d.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR)
+            case 'isoyear': return d.get(IsoFields.WEEK_BASED_YEAR)
             case 'trunc_year': return (int) d.withDayOfYear(1).toEpochDay()
             case 'trunc_quarter': return (int) d.withDayOfMonth(1).withMonth(d.month.firstMonthOfQuarter().value).toEpochDay()
             case 'trunc_month': return (int) d.withDayOfMonth(1).toEpochDay()
