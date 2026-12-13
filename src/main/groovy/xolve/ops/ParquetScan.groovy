@@ -14,6 +14,7 @@ import org.apache.parquet.column.impl.ColumnReadStoreImpl
 import org.apache.parquet.column.page.PageReadStore
 import org.apache.parquet.hadoop.metadata.BlockMetaData
 import xolve.io.ColumnChunkDecoder
+import xolve.io.FieldIdFormat
 import xolve.io.ThreadLocalCodecs
 import org.apache.parquet.example.data.simple.convert.GroupRecordConverter
 import org.apache.parquet.hadoop.ParquetFileReader
@@ -55,8 +56,12 @@ class ParquetScan implements Scan, FilterableScan {
     final int batchSize
     private final BufferAllocator allocator
     private final Map<String, Field> fields = [:]
-    private final Map<String, ColumnDescriptor> descriptors = [:]
-    private final MessageType projection
+    /** the table the files belong to, when its columns are found by field id; null: by name, as the first file has them */
+    private final FieldIdFormat table
+    /** how every file holds the columns, when they are found by name */
+    private final Layout byName
+    /** how the file of the current row group holds the columns */
+    private Layout layout
     private final Stats stats
 
     static final boolean FAST_DECODER = System.getProperty('xolve.scan.decoder', 'fast') == 'fast'
@@ -90,6 +95,7 @@ class ParquetScan implements Scan, FilterableScan {
     private int fromCache, groupsRead
     private String currentKey
     private int groupCount
+    private Layout fileLayout
     private boolean inFile
     private long[] groupRowCounts
 
@@ -108,9 +114,29 @@ class ParquetScan implements Scan, FilterableScan {
     /** how the current row group's columns are decoded, for the profile */
     final Map<String, String> decodedBy = [:]
 
+    /** where a file has the scan's columns: the columns to read from it, and those it doesn't have */
+    @CompileStatic
+    private static class Layout {
+        final Map<String, FieldIdFormat.Source> sources
+        /** the file's columns to read, as the file declares them */
+        final MessageType projection
+        final Map<String, ColumnDescriptor> descriptors = [:]
+        /** the scan's columns that are read from the file (the rest are constants), and what the cache knows each by */
+        final List<String> stored = []
+        final List<String> keys = []
+
+        Layout(MessageType schema, Map<String, FieldIdFormat.Source> sources) {
+            this.sources = sources
+            sources.each { String c, FieldIdFormat.Source s -> if (!s.constant) { stored << c; keys << s.key } }
+            projection = new MessageType(schema.name, stored.collect { String c -> schema.getType(sources[c].fileColumn) })
+            stored.each { String c -> descriptors[c] = projection.getColumnDescription([sources[c].fileColumn] as String[]) }
+        }
+    }
+
     /** one row group's pages, already read from storage */
     @CompileStatic
     private static class RowGroup {
+        Layout layout
         PageReadStore pages
         BlockMetaData block
         String createdBy
@@ -122,19 +148,23 @@ class ParquetScan implements Scan, FilterableScan {
     }
 
     ParquetScan(List<Path> files, List<String> columns, BufferAllocator allocator, int batchSize = 64 * 1024,
-                Map<Path, List<Integer>> rowGroups = null) {
+                Map<Path, List<Integer>> rowGroups = null, FieldIdFormat table = null) {
         if (batchSize % 8 != 0) throw new IllegalArgumentException('batchSize must be a multiple of 8')
         this.files = files
         this.rowGroups = rowGroups
         this.batchSize = batchSize
         this.allocator = allocator
-        def schema = footer(files[0]).fileMetaData.schema
-        this.columns = columns ?: schema.fields*.name
-        this.projection = new MessageType(schema.name, this.columns.collect { schema.getType(it) })
-        this.columns.each { String c ->
-            def t = schema.getType(c)
-            fields[c] = arrowField(c, t)
-            descriptors[c] = projection.getColumnDescription([c] as String[])
+        this.table = table
+        if (table != null) {
+            // null is every column; none (a COUNT(*)) is any one the scan can decode
+            this.columns = columns == null ? table.columns*.name : columns ?: table.columns.findAll { it.type != null }.take(1)*.name
+            this.columns.each { String c -> fields[c] = table.column(c).arrowField() }
+            byName = null
+        } else {
+            def schema = footer(files[0]).fileMetaData.schema
+            this.columns = columns ?: schema.fields*.name
+            this.columns.each { String c -> fields[c] = arrowField(c, schema.getType(c)) }
+            byName = new Layout(schema, this.columns.collectEntries { String c -> [c, new FieldIdFormat.Source(c, null, null)] } as Map<String, FieldIdFormat.Source>)
         }
         int groups = rowGroups == null ? 0 : rowGroups.values().sum(0) { List<Integer> l -> l == null ? 0 : l.size() } as int
         stats = new Stats("ParquetScan[${files.size()} file(s)${groups ? ", $groups row group(s)" : ''}]")
@@ -167,10 +197,17 @@ class ParquetScan implements Scan, FilterableScan {
         for (Path f : files) {
             def footer = footer(f)
             List<Integer> selected = selectedGroups(f)
+            def source = sources(f, footer)?.get(column)
+            if (source?.widenedTo != null || (source != null && source.constant && !(source.value instanceof Integer))) return null
             for (int bi = 0; bi < footer.blocks.size(); bi++) {
                 if (selected != null && !selected.contains(bi)) continue
+                if (source != null && source.constant) {
+                    lo = Math.min(lo, (Integer) source.value)
+                    hi = Math.max(hi, (Integer) source.value)
+                    continue
+                }
                 def block = footer.blocks[bi]
-                def chunk = block.columns.find { it.path.toDotString() == column }
+                def chunk = block.columns.find { it.path.toDotString() == (source == null ? column : source.fileColumn) }
                 def stats = chunk?.statistics
                 if (stats == null || stats.empty || !stats.hasNonNullValue()) return null
                 lo = Math.min(lo, ((Number) stats.genericGetMin()).intValue())
@@ -178,6 +215,11 @@ class ParquetScan implements Scan, FilterableScan {
             }
         }
         lo > hi ? null : [lo, hi] as int[]   // nothing to read: no range
+    }
+
+    /** where a file has each of the scan's columns, when the table finds them by field id; null: by name */
+    private Map<String, FieldIdFormat.Source> sources(Path f, org.apache.parquet.hadoop.metadata.ParquetMetadata footer) {
+        table == null ? null : table.sources(f, footer.fileMetaData.schema, columns)
     }
 
     /** the row groups to read of a file: those asked for, less those the filter ruled out (null: all) */
@@ -195,13 +237,15 @@ class ParquetScan implements Scan, FilterableScan {
         Map<Path, List<Integer>> keep = [:]
         int total = 0, left = 0
         for (Path f : files) {
-            def blocks = footer(f).blocks
+            def footer = footer(f)
+            def blocks = footer.blocks
+            def sources = sources(f, footer)
             List<Integer> asked = rowGroups == null ? null : rowGroups[f]
             List<Integer> groups = []
             for (int i = 0; i < blocks.size(); i++) {
                 if (asked != null && !asked.contains(i)) continue
                 total++
-                if (xolve.io.ParquetPruning.mayMatch(filter, blocks[i])) { groups << i; left++ }
+                if (xolve.io.ParquetPruning.mayMatch(filter, blocks[i], sources)) { groups << i; left++ }
             }
             keep[f] = groups
         }
@@ -335,21 +379,24 @@ class ParquetScan implements Scan, FilterableScan {
         decoders = [:]
         readers = [:]
         groupsRead++
+        layout = g.layout
+        layout.sources.each { String c, FieldIdFormat.Source s -> if (s.constant) decodedBy[c] = 'constant' }
         if (g.cached != null) {
             current = g.cached
             rowsLeftInGroup = groupRows = g.rows
             fromCache++
             cache.served(g.rows)
-            columns.each { decodedBy[it] = 'cache' }
+            layout.stored.each { decodedBy[it] = 'cache' }
             stats.detail = "$fromCache of $groupsRead row group(s) from the cache" + (prefetch ? ', prefetch' : '') + (parallel ? ', parallel' : '') + pruned
             return true
         }
         current = null
         ColumnReadStoreImpl store = null
-        for (String c : columns) {
-            def d = descriptors[c]
+        def projection = layout.projection
+        for (String c : layout.stored) {
+            def d = layout.descriptors[c]
             def meta = g.block.columns.find { Arrays.equals(it.path.toArray(), d.path) }
-            if (fastDecoder && meta != null && ColumnChunkDecoder.canDecode(d, meta)) {
+            if (fastDecoder && layout.sources[c].widenedTo == null && meta != null && ColumnChunkDecoder.canDecode(d, meta)) {
                 decoders[c] = new ColumnChunkDecoder(d, g.pages.getPageReader(d))
                 decodedBy[c] = 'pages'
             } else {
@@ -358,7 +405,7 @@ class ParquetScan implements Scan, FilterableScan {
                 decodedBy[c] = 'ColumnReader'
             }
         }
-        rowsLeftInGroup = groupRows = g.pages.rowCount
+        rowsLeftInGroup = groupRows = g.rows
         if (cache != null && g.fileKey != null) startCapture(g)
         def counts = decodedBy.values().countBy { it }
         stats.detail = counts.collect { k, v -> "$v col(s) by $k" }.join(', ') + (fromCache ? ", $fromCache of $groupsRead row group(s) from the cache" : '') +
@@ -377,15 +424,18 @@ class ParquetScan implements Scan, FilterableScan {
                 while (selected != null && groupIndex < groupCount && !selected.contains(groupIndex)) groupIndex++
                 if (groupIndex < groupCount) {
                     int i = groupIndex++
+                    def held = fileLayout
                     if (cache != null && currentKey != null) {
-                        def hit = cache.row(currentKey, i, columns)
-                        if (hit != null) return new RowGroup(cached: hit, rows: groupRowCounts[i], fileKey: currentKey, index: i)
+                        def hit = cache.row(currentKey, i, held.keys)
+                        if (hit != null) return new RowGroup(layout: held, cached: byColumn(held, hit), rows: groupRowCounts[i], fileKey: currentKey, index: i)
                     }
+                    // a file with none of the columns: its rows are counted, and nothing is read
+                    if (held.stored.isEmpty()) return new RowGroup(layout: held, rows: groupRowCounts[i], index: i)
                     if (reader == null) {
                         reader = open(files[fileIndex], codecs)
-                        reader.requestedSchema = projection
+                        reader.requestedSchema = held.projection
                     }
-                    return new RowGroup(pages: reader.readRowGroup(i), block: reader.rowGroups[i],
+                    return new RowGroup(layout: held, pages: reader.readRowGroup(i), block: reader.rowGroups[i],
                             createdBy: reader.footer.fileMetaData.createdBy, rows: groupRowCounts[i], fileKey: currentKey, index: i)
                 }
                 // the decoders may still be reading this file's pages: they are in memory already
@@ -397,12 +447,21 @@ class ParquetScan implements Scan, FilterableScan {
             List<Integer> wanted = selectedGroups(files[fileIndex])
             if (wanted != null && wanted.isEmpty()) continue   // every row group pruned: don't open it
             currentKey = cache != null ? xolve.io.TableCache.fileKey(files[fileIndex]) : null
-            def blocks = footer(files[fileIndex]).blocks
+            def footer = footer(files[fileIndex])
+            fileLayout = byName ?: new Layout(footer.fileMetaData.schema, sources(files[fileIndex], footer))
+            def blocks = footer.blocks
             groupCount = blocks.size()
             groupRowCounts = blocks.collect { it.rowCount } as long[]
             groupIndex = 0
             inFile = true
         }
+    }
+
+    /** the cache's chunks by the scan's column names */
+    private static Map<String, xolve.io.TableCache.Chunk> byColumn(Layout layout, Map<String, xolve.io.TableCache.Chunk> chunks) {
+        Map<String, xolve.io.TableCache.Chunk> named = [:]
+        for (int i = 0; i < layout.stored.size(); i++) named[layout.stored[i]] = chunks[layout.keys[i]]
+        named
     }
 
     // ---- the cache: a decoded row group captured as it is decoded, published when it is complete
@@ -412,7 +471,7 @@ class ParquetScan implements Scan, FilterableScan {
         if (g.rows > Integer.MAX_VALUE) return
         int rows = (int) g.rows
         Map<String, Object> c = [:]
-        for (String col : columns) {
+        for (String col : layout.stored) {
             if (batch.device(col) == null && batch.vector(col) instanceof VarCharVector) {
                 c[col] = new xolve.io.TableCache.StringBuilder2(rows)
             } else {
@@ -444,7 +503,7 @@ class ParquetScan implements Scan, FilterableScan {
             def chunk = into instanceof xolve.io.TableCache.StringBuilder2 ? ((xolve.io.TableCache.StringBuilder2) into).build()
                     : new xolve.io.TableCache.FixedChunk(rows, (int) ((Object[]) into)[2], (byte[]) ((Object[]) into)[0], (long[]) ((Object[]) into)[1],
                             anyNull((long[]) ((Object[]) into)[1], rows))
-            cache.put(captureKey, captureGroup, c, chunk)
+            cache.put(captureKey, captureGroup, layout.sources[c].key, chunk)
         }
         capture = null
     }
@@ -465,12 +524,41 @@ class ParquetScan implements Scan, FilterableScan {
 
     /** rows [pos, pos + count) of the row group into the batch at {@code offset}: from the cache, or decoded (and captured) */
     private void decodeColumn(String c, int offset, int count, int pos) {
+        def source = layout.sources[c]
+        if (source.constant) {
+            fill(c, source.value, offset, count)
+            return
+        }
         if (current != null) {
             current[c].copyTo(batch.vector(c), batch.device(c), pos, offset, count, batch.stringCodes[c])
             return
         }
         decodePages(c, offset, count)
         if (capture != null) captureColumn(c, offset, count, pos)
+    }
+
+    /** a column the file doesn't have: the same value, or NULL, in each of its rows */
+    private void fill(String c, Object value, int offset, int count) {
+        DeviceColumn dc = batch.device(c)
+        def v = batch.vector(c)
+        int end = offset + count
+        if (dc != null) {
+            Number n = (Number) value
+            if (n == null) for (int i = offset; i < end; i++) dc.setNull(i)
+            else for (int i = offset; i < end; i++) dc.setNumber(i, n)
+        } else if (v instanceof org.apache.arrow.vector.BigIntVector) {
+            if (value == null) for (int i = offset; i < end; i++) v.setNull(i)
+            else { long n = ((Number) value).longValue(); for (int i = offset; i < end; i++) v.set(i, n) }
+        } else {
+            def s = (VarCharVector) v
+            def sc = batch.stringCodes[c]
+            byte[] b = value == null ? null : value.toString().getBytes('UTF-8')
+            int code = sc == null || b == null ? -1 : sc.code(b)
+            for (int i = offset; i < end; i++) {
+                if (b == null) s.setNull(i) else s.setSafe(i, b)
+                if (sc != null) sc.codes[i] = code
+            }
+        }
     }
 
     private void decodePages(String c, int offset, int count) {
@@ -481,7 +569,8 @@ class ParquetScan implements Scan, FilterableScan {
             return
         }
         ColumnReader r = readers[c]
-        int maxDef = descriptors[c].maxDefinitionLevel
+        int maxDef = layout.descriptors[c].maxDefinitionLevel
+        boolean widened = layout.sources[c].widenedTo != null
         if (dc != null && dc.vectorColumn) {
             for (int i = offset; i < offset + count; i++) {
                 if (r.currentDefinitionLevel == maxDef) dc.setVectorBytes(i, r.binary.bytesUnsafe) else dc.setNull(i)
@@ -494,7 +583,7 @@ class ParquetScan implements Scan, FilterableScan {
             }
         } else if (dc != null && dc.double) {
             for (int i = offset; i < offset + count; i++) {
-                if (r.currentDefinitionLevel == maxDef) dc.setDouble(i, r.double) else dc.setNull(i)
+                if (r.currentDefinitionLevel == maxDef) dc.setDouble(i, widened ? (double) r.float : r.double) else dc.setNull(i)
                 r.consume()
             }
         } else if (dc != null) {
@@ -505,7 +594,7 @@ class ParquetScan implements Scan, FilterableScan {
         } else if (batch.vector(c) instanceof org.apache.arrow.vector.BigIntVector) {
             def v = (org.apache.arrow.vector.BigIntVector) batch.vector(c)
             for (int i = offset; i < offset + count; i++) {
-                if (r.currentDefinitionLevel == maxDef) v.set(i, r.long) else v.setNull(i)
+                if (r.currentDefinitionLevel == maxDef) v.set(i, widened ? (long) r.integer : r.long) else v.setNull(i)
                 r.consume()
             }
         } else {

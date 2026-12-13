@@ -77,6 +77,8 @@ class Lit extends Expr {
     /** 'int', 'long', 'float' or 'double'; null means float */
     String type
     boolean isPredicate() { false }
+    /** the value the kernels compute with (0.1 as a FLOAT isn't 0.1), in a double: what pruning must compare with */
+    double inDouble() { type == null || type == 'float' ? (double) value.floatValue() : value.doubleValue() }
     void collectColumns(Set<String> into) {}
     String toString() { value == null ? 'null' : value.toString() + (type && type != 'float' ? ":$type" : '') }
 }

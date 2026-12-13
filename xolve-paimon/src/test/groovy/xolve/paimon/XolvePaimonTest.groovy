@@ -5,6 +5,7 @@ import org.apache.paimon.catalog.Identifier
 import org.apache.paimon.data.InternalRow
 import org.apache.paimon.schema.SchemaChange
 import org.apache.paimon.table.Table
+import org.apache.paimon.types.DataTypes
 import xolve.exec.CpuBackend
 import xolve.expr.ExprParser
 import xolve.sql.RexToXolve
@@ -119,11 +120,84 @@ class XolvePaimonTest {
         assert e.message.contains('deletion vectors'), e.message
     }
 
+    static Object plain(Object v) { v instanceof CharSequence || v instanceof org.apache.arrow.vector.util.Text ? v.toString() : v }
+
+    /** every cell as Paimon's own reader gives it */
+    static void same(Table t) {
+        def expected = paimonRows(t).sort { it.id }
+        def actual = new XolvePaimon(t).query().execute(new CpuBackend()).rows.collect { Map r -> r.collectEntries { k, v -> [k, plain(v)] } }.sort { it.id }
+        assert expected && actual.size() == expected.size()
+        expected.eachWithIndex { e, int i -> assert actual[i] == e }
+    }
+
+    static Table alter(Table t, SchemaChange... changes) {
+        def id = Identifier.create(PaimonSales.DATABASE, t.name())
+        catalog.alterTable(id, changes.toList(), false)
+        catalog.getTable(id)
+    }
+
     @Test
-    void renamedColumnsAreRefused() {
-        def t = PaimonSales.appendTable(catalog, 'renamed', 2_000, 1)
-        catalog.alterTable(Identifier.create(PaimonSales.DATABASE, 'renamed'), SchemaChange.renameColumn('qty', 'quantity'), false)
-        def e = assertThrows(RexToXolve.Refused) { XolvePaimon.load(catalog, PaimonSales.DATABASE, 'renamed').plan() }
-        assert e.message.contains('quantity') && e.message.contains('field id'), e.message
+    void columnsAreReadByFieldIdAfterTheSchemaChanges() {
+        def t = PaimonSales.appendTable(catalog, 'evolving', 2_000, 1)
+        same(t)
+        t = alter(t, SchemaChange.renameColumn('qty', 'quantity'))
+        same(t)
+        // the dropped column's values must not come back under its name
+        t = alter(t, SchemaChange.dropColumn('quantity'))
+        t = alter(t, SchemaChange.addColumn('quantity', DataTypes.FLOAT()))
+        assert paimonRows(t).every { it.quantity == null }
+        same(t)
+        // two columns swap names, and two are widened
+        t = alter(t, SchemaChange.renameColumn('price', 'p'))
+        t = alter(t, SchemaChange.renameColumn('tax', 'price'))
+        t = alter(t, SchemaChange.renameColumn('p', 'tax'))
+        t = alter(t, SchemaChange.updateColumnType('tax', DataTypes.DOUBLE().notNull()), SchemaChange.updateColumnType('id', DataTypes.BIGINT().notNull()))
+        same(t)
+        def rows = new XolveSql().table('t', new XolvePaimon(t).sqlTable())
+                .execute('SELECT COUNT(*), SUM(tax) FROM t WHERE tax > 20.5 AND quantity IS NULL', new CpuBackend()).rows[0]
+        def expected = paimonRows(t).findAll { it.tax > 20.5d }
+        assert rows[0] == expected.size()
+        close(rows[1] as double, expected.sum { it.tax } as double)
+    }
+
+    @Test
+    void aTypeChangeThatIsntAWideningIsRefused() {
+        def t = PaimonSales.appendTable(catalog, 'retyped', 1_000, 1)
+        t = alter(t, SchemaChange.updateColumnType('tax', DataTypes.STRING().notNull()))
+        def e = assertThrows(RexToXolve.Refused) { new XolvePaimon(t).plan() }
+        assert e.message.contains("'tax'") && e.message.contains('in the table but'), e.message
+    }
+
+    @Test
+    void aNarrowedStringIsRefusedAndAWidenedOneRead() {
+        def t = PaimonSales.appendTable(catalog, 'narrowed', 200, 1)
+        t = alter(t, SchemaChange.updateColumnType('category', DataTypes.VARCHAR(2).notNull()))
+        assert paimonRows(t).every { it.category.size() == 2 }
+        ['narrowed', 'narrowed$ro'].each { String name ->
+            def e = assertThrows(RexToXolve.Refused) { XolvePaimon.load(catalog, PaimonSales.DATABASE, name).plan() }
+            assert e.message.contains("'category' was narrowed to VARCHAR(2)"), e.message
+        }
+        // and back: every file's values fit again, whatever came between
+        same(alter(t, SchemaChange.updateColumnType('category', DataTypes.STRING().notNull())))
+        t = alter(PaimonSales.appendTable(catalog, 'limited', 200, 1), SchemaChange.addColumn('note', DataTypes.VARCHAR(5)))
+        same(t)
+        same(alter(t, SchemaChange.updateColumnType('note', DataTypes.VARCHAR(9))))
+    }
+
+    @Test
+    void aFileWithoutFieldIdsIsReadByNameOnlyInItsOwnSchema() {
+        def t = PaimonSales.appendTable(catalog, 'noids', 1_000, 1)
+        def expected = new XolvePaimon(t).query().aggregate([], count(), sum('price')).execute(new CpuBackend()).rows
+        // the same rows in the same files, as a writer that gives columns no ids would have left them
+        new XolvePaimon(t).plan().files.eachWithIndex { Path f, int i ->
+            def copy = xolve.Query.parquet(f).write(dir.resolve("noids-${i}.parquet"), new CpuBackend()).files[0]
+            java.nio.file.Files.move(copy, f, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        }
+        def actual = new XolvePaimon(t).query().aggregate([], count(), sum('price')).execute(new CpuBackend()).rows
+        assert actual[0].count == expected[0].count
+        close(actual[0].sum_price as double, expected[0].sum_price as double)
+        t = alter(t, SchemaChange.renameColumn('qty', 'quantity'))
+        def e = assertThrows(RexToXolve.Refused) { new XolvePaimon(t).plan() }
+        assert e.message.contains('no field ids') && e.message.contains('older schema'), e.message
     }
 }

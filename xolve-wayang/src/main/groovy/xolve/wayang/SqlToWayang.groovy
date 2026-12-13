@@ -31,6 +31,7 @@ import org.apache.wayang.core.plan.wayangplan.Operator
 import org.apache.wayang.core.plan.wayangplan.WayangPlan
 import org.apache.wayang.core.types.DataSetType
 import xolve.expr.*
+import xolve.io.ParquetFormat
 import xolve.sql.ParquetTable
 import xolve.sql.RexToXolve
 import xolve.sql.XolveSql
@@ -86,6 +87,8 @@ class SqlToWayang {
         // Wayang reads the table with its own Parquet source
         if (!(any instanceof ParquetTable)) throw new RexToXolve.Refused("Wayang's ParquetSource reads Parquet; $tableName is ${any?.format?.name}")
         ParquetTable table = (ParquetTable) any
+        // a table format's files are read by field id, which Wayang's source doesn't do
+        if (!(table.format instanceof ParquetFormat)) throw new RexToXolve.Refused("Wayang's ParquetSource reads columns by name; $tableName needs them by field id")
         if (table.files.size() != 1) throw new RexToXolve.Refused("Wayang's ParquetSource reads one file; $tableName has ${table.files.size()}")
         List<String> columns = scan.rowType.fieldNames
         RexBuilder rexBuilder = scan.cluster.rexBuilder

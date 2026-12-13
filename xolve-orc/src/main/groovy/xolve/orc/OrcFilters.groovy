@@ -113,7 +113,7 @@ class OrcFilters {
             if (c.totalOrder) return null
             // as Xolve compares: in float unless the column or the literal is double
             boolean inDouble = category == TypeDescription.Category.DOUBLE || lit.type == 'double'
-            double v = inDouble ? lit.value.doubleValue() : (double) lit.value.floatValue()
+            double v = inDouble ? lit.inDouble() : (double) lit.value.floatValue()
             if (Double.isNaN(v)) return null
             value = (Double) v
             exact = false

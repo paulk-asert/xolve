@@ -1,0 +1,300 @@
+package xolve.iceberg
+
+import org.apache.hadoop.conf.Configuration
+import org.apache.iceberg.DataFiles
+import org.apache.iceberg.PartitionKey
+import org.apache.iceberg.PartitionSpec
+import org.apache.iceberg.Schema
+import org.apache.iceberg.Table
+import org.apache.iceberg.TableProperties
+import org.apache.iceberg.data.GenericRecord
+import org.apache.iceberg.data.IcebergGenerics
+import org.apache.iceberg.data.parquet.GenericParquetWriter
+import org.apache.iceberg.expressions.Literal
+import org.apache.iceberg.hadoop.HadoopTables
+import org.apache.iceberg.mapping.MappingUtil
+import org.apache.iceberg.mapping.NameMappingParser
+import org.apache.iceberg.parquet.Parquet
+import org.apache.iceberg.types.Types
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import xolve.Query
+import xolve.exec.CpuBackend
+import xolve.io.TableCache
+import xolve.sql.RexToXolve
+import xolve.sql.XolveSql
+
+import java.nio.file.Path
+import java.time.LocalDate
+
+import static org.junit.jupiter.api.Assertions.assertThrows
+import static xolve.ops.HashAggregate.count
+import static xolve.ops.HashAggregate.sum
+
+/**
+ * Tables whose schema changed between appends, every cell against Iceberg's own generic reader: what
+ * reading columns by field id, rather than by name, is for.
+ */
+class SchemaEvolutionTest {
+    @TempDir
+    Path dir
+
+    static final Schema START = new Schema(
+            Types.NestedField.required(1, 'id', Types.IntegerType.get()),
+            Types.NestedField.optional(2, 'a', Types.IntegerType.get()),
+            Types.NestedField.optional(3, 'b', Types.IntegerType.get()),
+            Types.NestedField.optional(4, 'x', Types.FloatType.get()),
+            Types.NestedField.optional(5, 's', Types.StringType.get()),
+            Types.NestedField.optional(6, 'd', Types.DateType.get()))
+
+    @AfterEach
+    void noCache() { TableCache.disable() }
+
+    Table create(String name, int version = 2, Schema schema = START, PartitionSpec spec = PartitionSpec.unpartitioned()) {
+        new HadoopTables(new Configuration()).create(schema, spec, [(TableProperties.FORMAT_VERSION): "$version".toString()], dir.resolve(name).toString())
+    }
+
+    /** one data file of n rows in the table's current schema, every third value NULL where it may be; only {@code written}'s columns in the file */
+    static void append(Table t, int from, int n, Schema written = t.schema(), Map<String, Object> fixed = [:]) {
+        def random = new Random(from)
+        def records = (0..<n).collect { int i ->
+            def r = GenericRecord.create(t.schema())
+            t.schema().columns().each { f -> r.setField(f.name(), fixed.containsKey(f.name()) ? fixed[f.name()] : value(f, from + i, random)) }
+            r
+        }
+        def out = t.io().newOutputFile("${t.location()}/data/${UUID.randomUUID()}.parquet")
+        def key = new PartitionKey(t.spec(), t.schema())
+        if (t.spec().partitioned) key.partition(records[0])
+        def writer = Parquet.writeData(out).schema(written).withSpec(t.spec()).withPartition(t.spec().partitioned ? key : null)
+                .createWriterFunc { Schema s, type -> GenericParquetWriter.create(s, type) }.overwrite().build()
+        writer.withCloseable { w ->
+            records.each { r ->
+                def row = GenericRecord.create(written)
+                written.columns().each { f -> row.setField(f.name(), r.getField(f.name())) }
+                w.write(row)
+            }
+        }
+        t.newAppend().appendFile(writer.toDataFile()).commit()
+    }
+
+    static Object value(Types.NestedField f, int i, Random random) {
+        if (f.name() == 'id') return i
+        if (f.optional && random.nextInt(3) == 0) return null
+        switch (f.type().typeId().name()) {
+            case 'INTEGER': return random.nextInt(50) + f.fieldId() * 1000
+            case 'LONG': return random.nextInt(50) + (1L << 40)
+            case 'FLOAT': return (float) (random.nextInt(1000) / 8f + f.fieldId())
+            case 'DOUBLE': return random.nextDouble() * 1000
+            case 'STRING': return "s${f.fieldId()}-${random.nextInt(6)}".toString()
+            case 'DATE': return LocalDate.of(2026, 1, 1).plusDays(random.nextInt(300))
+            case 'TIMESTAMP': return java.time.LocalDateTime.of(2026, 1, 1, 0, 0)
+        }
+    }
+
+    static Object plain(Object v) {
+        v instanceof org.apache.arrow.vector.util.Text || v instanceof CharSequence ? v.toString()
+                : v instanceof LocalDate ? (int) v.toEpochDay() : v
+    }
+
+    static List<Map<String, Object>> iceberg(Table t, Long snapshot = null) {
+        def read = IcebergGenerics.read(t)
+        if (snapshot != null) read = read.useSnapshot(snapshot)
+        read.build().withCloseable { rows -> rows.collect { r -> r.struct().fields().collectEntries { f -> [f.name(), plain(r.getField(f.name()))] } } }.sort { it.id }
+    }
+
+    static List<Map<String, Object>> xolve(Query q) {
+        q.execute(new CpuBackend()).rows.collect { Map r -> r.collectEntries { k, v -> [k, plain(v)] } }.sort { it.id }
+    }
+
+    /** every cell of the table, as Iceberg reads it; and again twice with a cache, filled then used */
+    static void same(Table t, Long snapshot = null) {
+        def expected = iceberg(t, snapshot)
+        assert expected
+        def check = {
+            def actual = xolve(XolveIceberg.load(t.location()).query(null, snapshot))
+            assert actual.size() == expected.size()
+            expected.eachWithIndex { e, int i -> assert actual[i] == e }
+        }
+        check()
+        TableCache.shared() ?: TableCache.enable('200MB')
+        check()
+        long hits = TableCache.shared().hits, misses = TableCache.shared().misses
+        check()
+        assert TableCache.shared().hits > hits && TableCache.shared().misses == misses    // all of it from the cache
+    }
+
+    /** the changes a table sees in its life, rows appended after each, and all of it read after each */
+    @Test
+    void everyCellAsIcebergReadsItThroughEveryChange() {
+        def t = create('evolving')
+        int n = 0
+        def step = { Closure change ->
+            if (change) { def u = t.updateSchema(); change(u); u.commit() }
+            append(t, n, 5_000)
+            n += 5_000
+            same(t)
+        }
+        step(null)
+        step { it.renameColumn('a', 'alpha') }
+        step { it.deleteColumn('b') }
+        step { it.addColumn('b', Types.IntegerType.get()) }                  // a new column under an old one's name
+        step { it.renameColumn('alpha', 'b2').moveFirst('s') }
+        step { it.renameColumn('b', 'b2').renameColumn('b2', 'b') }          // two columns swap names
+        step { it.updateColumn('b', Types.LongType.get()).updateColumn('x', Types.DoubleType.get()) }
+        step { it.deleteColumn('s').addColumn('s', Types.IntegerType.get()) }   // and in another type
+        assert XolveIceberg.load(t.location()).plan().files.size() == 8
+    }
+
+    @Test
+    void aDroppedColumnsValuesDontComeBackUnderItsName() {
+        def t = create('readded')
+        append(t, 0, 2_000)
+        t.updateSchema().deleteColumn('x').commit()
+        t.updateSchema().addColumn('x', Types.FloatType.get()).commit()
+        def table = XolveIceberg.load(t.location())
+        assert table.query('x >= 0').aggregate([], count()).execute(new CpuBackend()).rows[0]?.count in [null, 0L, 0]
+        assert table.query().aggregate([], count()).execute(new CpuBackend()).rows[0].count == 2_000
+        append(t, 2_000, 2_000)
+        same(t)
+    }
+
+    @Test
+    void anOlderSnapshotIsReadInItsOwnSchema() {
+        def t = create('travel')
+        append(t, 0, 3_000)
+        long first = t.currentSnapshot().snapshotId()
+        t.updateSchema().renameColumn('a', 'alpha').deleteColumn('b').commit()
+        append(t, 3_000, 3_000)
+        same(t)
+        same(t, first)
+        // a filter names the snapshot's columns, for pruning too
+        def got = xolve(XolveIceberg.load(t.location()).query('b > 3020', first))
+        assert got && got == iceberg(t, first).findAll { it.b != null && it.b > 3020 }
+    }
+
+    @Test
+    void filtersAndGroupsOverColumnsSomeFilesDontHave() {
+        def t = create('queries')
+        append(t, 0, 4_000)
+        t.updateSchema().renameColumn('a', 'alpha').addColumn('tag', Types.StringType.get()).addColumn('k', Types.IntegerType.get())
+                .updateColumn('x', Types.DoubleType.get()).updateColumn('b', Types.LongType.get()).commit()
+        append(t, 4_000, 4_000)
+        def rows = iceberg(t)
+        def sql = new XolveSql().table('t', XolveIceberg.load(t.location()).sqlTable())
+        def run = { String q -> sql.execute(q, new CpuBackend()).rows.collect { r -> r.collect { plain(it) } } }
+
+        def groups = { String c -> rows.groupBy { it[c] }.collectEntries { k, v -> [k, v.size() as long] } }
+        ['tag', 'k', 'alpha'].each { String c ->
+            assert run("SELECT $c, COUNT(*) FROM t GROUP BY $c").collectEntries { [it[0], it[1] as long] } == groups(c), c
+        }
+        assert run('SELECT COUNT(*) FROM t')[0][0] == 8_000
+        assert run("SELECT COUNT(*) FROM t WHERE tag = 's8-1'")[0][0] == rows.count { it.tag == 's8-1' }
+        def tagId = t.schema().findField('tag').fieldId()
+        assert rows.count { it.tag == "s$tagId-1" } > 0
+        assert run("SELECT COUNT(*) FROM t WHERE tag = 's$tagId-1'")[0][0] == rows.count { it.tag == "s$tagId-1" }
+        assert run('SELECT COUNT(*) FROM t WHERE tag IS NULL')[0][0] == rows.count { it.tag == null }
+        assert run('SELECT COUNT(*) FROM t WHERE k IS NOT NULL AND alpha > 2020')[0][0] == rows.count { it.k != null && it.alpha != null && it.alpha > 2020 }
+        // 4.1 isn't a FLOAT: a widened column is compared as a DOUBLE
+        assert run('SELECT COUNT(*) FROM t WHERE x > 4.1')[0][0] == rows.count { it.x != null && it.x > 4.1d }
+        double total = rows.sum { it.x ?: 0d }
+        assert Math.abs((double) run('SELECT SUM(x) FROM t')[0][0] - total) <= 1e-9 * total
+    }
+
+    @Test
+    void statisticsPruneRowGroupsByTheRightColumn() {
+        def t = create('pruned')
+        append(t, 0, 2_000, t.schema(), [a: 1, b: 100])
+        t.updateSchema().renameColumn('a', 'c').commit()
+        t.updateSchema().renameColumn('b', 'a').commit()
+        t.updateSchema().renameColumn('c', 'b').commit()
+        // by the old names' statistics, a = 100 would rule the file out
+        def q = { String f -> xolve(XolveIceberg.load(t.location()).query(f)).size() }
+        assert q('a == 100') == 2_000 && q('a == 1') == 0 && q('b == 1') == 2_000
+        // and a GROUP BY takes its slots from the right column's range
+        def groups = { String k -> XolveIceberg.load(t.location()).query().aggregate([k], count()).execute(new CpuBackend()).rows }
+        assert groups('a').collect { [it.a, it.count as int] } == [[100, 2_000]] && groups('b').collect { [it.b, it.count as int] } == [[1, 2_000]]
+        // x is FLOAT 0.1 in the file and DOUBLE in the table: 0.1f is more than 0.1
+        def w = create('widened')
+        append(w, 0, 100, w.schema(), [x: 0.1f])
+        w.updateSchema().updateColumn('x', Types.DoubleType.get()).commit()
+        def sql = new XolveSql().table('w', XolveIceberg.load(w.location()).sqlTable())
+        assert sql.execute('SELECT COUNT(*) FROM w WHERE x > CAST(0.1 AS DOUBLE)', new CpuBackend()).rows[0][0] == 100
+        // an untyped 0.1 is a FLOAT in Xolve's own syntax, for the statistics as for the kernels
+        def n = { String f -> xolve(XolveIceberg.load(w.location()).query(f)).size() }
+        assert n('x == 0.1') == 100 && n('x <= 0.1') == 100 && n('x > 0.1') == 0 && n('x > 0.09') == 100
+    }
+
+    @Test
+    void oldRowsHaveAColumnsInitialDefault() {
+        def t = create('defaults', 3)
+        append(t, 0, 3_000)
+        t.updateSchema()
+                .addColumn('di', Types.IntegerType.get(), Literal.of(7))
+                .addColumn('dl', Types.LongType.get(), Literal.of(1L << 40))
+                .addColumn('df', Types.FloatType.get(), Literal.of(1.5f))
+                .addColumn('dd', Types.DoubleType.get(), Literal.of(2.25d))
+                .addColumn('ds', Types.StringType.get(), Literal.of('none'))
+                .addRequiredColumn('dt', Types.DateType.get(), Literal.of('2026-12-13').to(Types.DateType.get()))
+                .commit()
+        append(t, 3_000, 3_000)
+        assert iceberg(t)[0].subMap(['di', 'dl', 'ds']) == [di: 7, dl: 1L << 40, ds: 'none']
+        same(t)
+        def rows = iceberg(t)
+        def grouped = XolveIceberg.load(t.location()).query().aggregate(['di'], count()).execute(new CpuBackend()).rows
+        assert grouped.collectEntries { [it.di, it.count as long] } == rows.groupBy { it.di }.collectEntries { k, v -> [k, v.size() as long] }
+        assert xolve(XolveIceberg.load(t.location()).query("ds == 'none'")).size() == rows.count { it.ds == 'none' }
+    }
+
+    @Test
+    void aPartitionColumnLeftOutOfTheFileComesFromTheMetadata() {
+        def spec = PartitionSpec.builderFor(START).identity('a').identity('s').bucket('b', 4).build()
+        def t = create('partitioned', 2, START, spec)
+        def without = new Schema(START.columns().findAll { !(it.name() in ['a', 's']) })
+        append(t, 0, 1_000, without, [a: 5, s: 'five', b: 1])
+        append(t, 1_000, 1_000, without, [a: null, s: null, b: 1])
+        append(t, 2_000, 1_000, t.schema(), [a: 6, s: 'six', b: 1])
+        def rows = xolve(XolveIceberg.load(t.location()).query())
+        assert rows.collect { [it.a, it.s] }.countBy { it } == [([5, 'five']): 1_000, ([null, null]): 1_000, ([6, 'six']): 1_000]
+        same(t)
+        // a bucket is not the column's value: a file without the column has NULL, not the bucket
+        def noB = new Schema(START.columns().findAll { it.name() != 'b' })
+        append(t, 3_000, 10, noB, [a: 7, s: 'seven', b: 1])
+        assert xolve(XolveIceberg.load(t.location()).query('a == 7'))*.b == [null] * 10
+        same(t)
+    }
+
+    @Test
+    void filesWithoutFieldIdsNeedANameMapping() {
+        def schema = new Schema(START.columns().findAll { it.name() != 'd' })     // Xolve doesn't write DATE columns
+        def t = create('imported', 2, schema)
+        append(t, 0, 1_000)
+        def source = XolveIceberg.load(t.location()).query()
+        // Xolve's own writer, like any writer that knows nothing of Iceberg, gives its columns no ids
+        def file = source.write(dir.resolve('plain.parquet'), new CpuBackend()).files[0]
+        def imported = create('imported2', 2, schema)
+        imported.newAppend().appendFile(DataFiles.builder(PartitionSpec.unpartitioned()).withPath(file.toString())
+                .withFileSizeInBytes(java.nio.file.Files.size(file)).withRecordCount(1_000).build()).commit()
+        def e = assertThrows(RexToXolve.Refused) { XolveIceberg.load(imported.location()).plan() }
+        assert e.message.contains('no field ids') && e.message.contains('name mapping'), e.message
+
+        imported.updateProperties().set(TableProperties.DEFAULT_NAME_MAPPING, NameMappingParser.toJson(MappingUtil.create(imported.schema()))).commit()
+        same(imported)
+        imported.updateSchema().renameColumn('a', 'alpha').commit()              // Iceberg keeps the old name in the mapping
+        append(imported, 1_000, 1_000)
+        same(imported)
+    }
+
+    @Test
+    void aColumnXolveCantDecodeIsRefusedOnlyIfItIsRead() {
+        def t = create('timestamps')
+        append(t, 0, 500)
+        t.updateSchema().addColumn('at', Types.TimestampType.withoutZone()).commit()
+        append(t, 500, 500)
+        def table = XolveIceberg.load(t.location())
+        assert table.query().aggregate([], count(), sum('x')).execute(new CpuBackend()).rows[0].count == 1_000
+        assert table.query().aggregate([], count()).execute(new CpuBackend()).rows[0].count == 1_000
+        def e = assertThrows(UnsupportedOperationException) { table.query().execute(new CpuBackend()) }
+        assert e.message.contains("'at'") && e.message.contains('timestamp'), e.message
+    }
+}

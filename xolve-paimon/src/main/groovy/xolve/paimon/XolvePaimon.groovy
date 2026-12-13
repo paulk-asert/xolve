@@ -8,6 +8,7 @@ import org.apache.paimon.catalog.Catalog
 import org.apache.paimon.catalog.Identifier
 import org.apache.paimon.predicate.Predicate
 import org.apache.paimon.predicate.PredicateBuilder
+import org.apache.paimon.table.FileStoreTable
 import org.apache.paimon.table.Table
 import org.apache.paimon.table.source.DataSplit
 import org.apache.paimon.table.source.DeletionFile
@@ -17,11 +18,15 @@ import org.apache.paimon.types.DataField
 import org.apache.paimon.types.DataType
 import org.apache.paimon.types.DataTypeRoot
 import org.apache.paimon.types.RowType
+import org.apache.paimon.types.VarCharType
 import org.apache.parquet.ParquetReadOptions
 import org.apache.parquet.conf.PlainParquetConfiguration
 import org.apache.parquet.hadoop.ParquetFileReader
 import xolve.Query
 import xolve.expr.*
+import xolve.io.FieldIdFormat
+import xolve.io.ParquetFormat
+import xolve.io.ScanFormat
 import xolve.sql.ParquetTable
 import xolve.sql.RexToXolve
 
@@ -41,18 +46,30 @@ import java.nio.file.Path
  * A split is read only when Paimon says its files can be read as they are
  * ({@link DataSplit#convertToRawFiles}): an append table's, or a primary-key table's bucket after a
  * full compaction. Refused, with the reason, rather than read wrongly: splits that need a merge on
- * read (a primary-key bucket with more than one sorted run), splits with deletion vectors, files that
- * aren't Parquet or are read in part, and files whose columns don't carry the current schema's names
- * (after a rename, Paimon matches columns by field id; this reader matches by name).
+ * read (a primary-key bucket with more than one sorted run), splits with deletion vectors, and files
+ * that aren't Parquet or are read in part.
+ * <p>
+ * Columns are found by field id, as Paimon finds them ({@link FieldIdFormat}): renamed, reordered,
+ * dropped and added columns (NULL in older files), INT widened to BIGINT and FLOAT to DOUBLE. Paimon
+ * allows other type changes too; files written before one of those are refused.
  */
 @CompileStatic
 class XolvePaimon {
     final Table table
 
-    XolvePaimon(Table table) { this.table = table }
+    /** the table itself when {@code table} is a view of it (t$ro), for the schemas its files were written with; null if not known */
+    private final FileStoreTable base
+
+    XolvePaimon(Table table, FileStoreTable base = null) {
+        this.table = table
+        this.base = table instanceof FileStoreTable ? (FileStoreTable) table : base
+    }
 
     static XolvePaimon load(Catalog catalog, String database, String name) {
-        new XolvePaimon(catalog.getTable(Identifier.create(database, name)))
+        def table = catalog.getTable(Identifier.create(database, name))
+        int view = name.indexOf('$')
+        def base = view > 0 ? catalog.getTable(Identifier.create(database, name.substring(0, view))) : null
+        new XolvePaimon(table, base instanceof FileStoreTable ? (FileStoreTable) base : null)
     }
 
     /** a scan's plan: the files, how many the table had, and what pruned them */
@@ -61,6 +78,9 @@ class XolvePaimon {
         int total
         Predicate pruning
         Long snapshotId
+        RowType schema
+        /** how the files are read: by field id, in that schema */
+        FieldIdFormat format
         String toString() { "${files.size()} of $total data file(s)${pruning != null ? ", pruned by $pruning" : ''}${snapshotId != null ? " at snapshot $snapshotId" : ''}" }
     }
 
@@ -69,7 +89,7 @@ class XolvePaimon {
         Table t = snapshotId == null ? table : table.copy(['scan.snapshot-id': snapshotId.toString()])
         Predicate pruning = filter == null ? null : toPaimon(filter, t.rowType())
         int total = (int) splits(t, null).sum { Split s -> ((DataSplit) s).dataFiles().size() } ?: 0
-        List<Path> files = []
+        Map<Path, Long> files = [:]        // and the id of the schema each was written with
         for (Split s : splits(t, pruning)) {
             def split = (DataSplit) s
             String where = "bucket ${split.bucket()}${t.partitionKeys() ? " of partition ${partitionOf(t, split)}" : ''}"
@@ -85,11 +105,12 @@ class XolvePaimon {
             raw.each { RawFile f ->
                 if (f.format() != 'parquet') throw new RexToXolve.Refused("${f.path()} is ${f.format()}, not Parquet")
                 if (f.offset() != 0 || f.length() != f.fileSize()) throw new RexToXolve.Refused("${f.path()} is read in part (bytes ${f.offset()}+${f.length()})")
-                files << Path.of(URI.create(f.path().startsWith('/') ? 'file:' + f.path() : f.path()))
+                files[Path.of(URI.create(f.path().startsWith('/') ? 'file:' + f.path() : f.path()))] = f.schemaId()
             }
         }
-        checkColumns(t, files)
-        new Planned(files: files, total: total, pruning: pruning, snapshotId: snapshotId)
+        def format = format(t.rowType(), files.keySet())
+        checkColumns(t.rowType(), snapshotId == null ? base : base?.copy(['scan.snapshot-id': snapshotId.toString()]), files, format)
+        new Planned(files: files.keySet().toList(), total: total, pruning: pruning, snapshotId: snapshotId, schema: t.rowType(), format: format)
     }
 
     private static List<Split> splits(Table t, Predicate pruning) {
@@ -107,14 +128,62 @@ class XolvePaimon {
         }.join(', ')
     }
 
-    /** the schema's column names must be in each file: after a rename they aren't (Paimon reads by field id) */
-    private static void checkColumns(Table t, List<Path> files) {
-        Set<String> wanted = t.rowType().fieldNames as Set
-        files.each { Path f ->
-            def names = ParquetFileReader.open(xolve.io.PathInputFiles.inputFile(f), ParquetReadOptions.builder(new PlainParquetConfiguration()).build())
-                    .withCloseable { it.footer.fileMetaData.schema.fields*.name } as Set
-            def missing = wanted - names
-            if (missing) throw new RexToXolve.Refused("${f.fileName} has no column(s) $missing: renamed since it was written? (Paimon matches columns by field id; this reader by name)")
+    /** the schema's columns, in the types Xolve's scan decodes (a column of another type is refused if a query reads it) */
+    private static FieldIdFormat format(RowType schema, Collection<Path> files) {
+        def columns = schema.fields.collect { DataField f -> new FieldIdFormat.Column(f.id(), f.name(), scanType(f.type()), f.type().toString(), f.type().nullable) }
+        // names are only for files without ids: see checkColumns
+        new FieldIdFormat(columns, columns.collectEntries { [it.name, it.id] } as Map<String, Integer>,
+                files.collectEntries { [it, [:]] } as Map<Path, Map<Integer, Object>>)
+    }
+
+    private static String scanType(DataType t) {
+        switch (t.typeRoot) {
+            case DataTypeRoot.INTEGER: return 'int'
+            case DataTypeRoot.BIGINT: return 'bigint'
+            case DataTypeRoot.FLOAT: return 'float'
+            case DataTypeRoot.DOUBLE: return 'double'
+            case DataTypeRoot.DATE: return 'date'
+            case DataTypeRoot.VARCHAR: return 'string'
+            default: return null
+        }
+    }
+
+    /**
+     * Each file must have the schema's columns, by field id, in a type that can be read as the table's.
+     * A file without ids (Paimon's own writer gives them) has the names of the schema it was written
+     * with, so it is read by name only if that is the current one. A VARCHAR(n) that was longer when the
+     * file was written is refused: Paimon cuts the old values short.
+     */
+    private static void checkColumns(RowType type, FileStoreTable base, Map<Path, Long> files, FieldIdFormat format) {
+        def names = format.columns.findAll { it.type != null }*.name
+        long current = base == null ? -1 : base.schema().id()
+        def limited = type.fields.findAll { DataField f -> f.type() instanceof VarCharType && ((VarCharType) f.type()).length < VarCharType.MAX_LENGTH }
+        if (limited && base == null) throw new RexToXolve.Refused("${limited[0].name()} is ${limited[0].type()}, and a view doesn't say what it was in older files: use XolvePaimon.load")
+        // the columns, by the schema files were written with, that have been narrowed since
+        Map<Long, DataField> narrowed = [:]
+        if (limited) (files.values() as Set<Long>).each { Long id ->
+            if (id == current) return
+            def then = base.schemaManager().schema(id).fields()
+            def f = limited.find { DataField now ->
+                def old = then.find { it.id() == now.id() }?.type()
+                old instanceof VarCharType && ((VarCharType) old).length > ((VarCharType) now.type()).length
+            }
+            if (f != null) narrowed[id] = f
+        }
+        files.each { Path f, Long written ->
+            def schema = ParquetFileReader.open(xolve.io.PathInputFiles.inputFile(f), ParquetReadOptions.builder(new PlainParquetConfiguration()).build())
+                    .withCloseable { it.footer.fileMetaData.schema }
+            if (written != current && schema.fields.every { it.id == null }) {
+                throw new RexToXolve.Refused("${f.fileName} has no field ids, and was written with an older schema")
+            }
+            if (narrowed[written] != null) {
+                throw new RexToXolve.Refused("${f.fileName} was written before column '${narrowed[written].name()}' was narrowed to ${narrowed[written].type()}")
+            }
+            try {
+                format.sources(f, schema, names)
+            } catch (UnsupportedOperationException e) {
+                throw new RexToXolve.Refused(e.message)
+            }
         }
     }
 
@@ -122,7 +191,13 @@ class XolvePaimon {
     Query query(String filter = null, Long snapshotId = null) {
         Expr f = filter == null ? null : ExprParser.parse(filter)
         def planned = plan(f, snapshotId)
-        def q = Query.parquet((planned.files ?: plan(null, snapshotId).files.take(1)) as Object[])
+        // nothing can match: one file still gives the scan its rows, and the filter rejects them
+        def files = planned.files
+        if (!files) {
+            planned = plan(null, snapshotId)
+            files = planned.files.take(1)
+        }
+        def q = Query.files(planned.format, files as Object[])
         f == null ? q : q.filter(f)
     }
 
@@ -133,14 +208,21 @@ class XolvePaimon {
     static class PaimonSqlTable extends ParquetTable {
         final XolvePaimon paimon
 
-        PaimonSqlTable(XolvePaimon paimon) {
-            super(Path.of(paimon.table.name()), paimon.plan().files)
+        private final Planned planned
+
+        PaimonSqlTable(XolvePaimon paimon) { this(paimon, paimon.plan()) }
+
+        private PaimonSqlTable(XolvePaimon paimon, Planned planned) {
+            super(Path.of(paimon.table.name()), planned.files)
             this.paimon = paimon
+            this.planned = planned
         }
+
+        ScanFormat getFormat() { planned == null ? ParquetFormat.INSTANCE : planned.format }
 
         RelDataType getRowType(RelDataTypeFactory types) {
             def builder = types.builder()
-            paimon.table.rowType().fields.each { DataField f ->
+            planned.schema.fields.each { DataField f ->
                 def sql = sqlType(f.type())
                 if (sql != null) builder.add(f.name(), types.createTypeWithNullability(types.createSqlType(sql), f.type().nullable))
             }
@@ -151,6 +233,7 @@ class XolvePaimon {
             switch (t.typeRoot) {
                 case DataTypeRoot.INTEGER: return SqlTypeName.INTEGER
                 case DataTypeRoot.BIGINT: return SqlTypeName.BIGINT
+                case DataTypeRoot.DATE: return SqlTypeName.DATE
                 case DataTypeRoot.FLOAT: return SqlTypeName.REAL
                 case DataTypeRoot.DOUBLE: return SqlTypeName.DOUBLE
                 case DataTypeRoot.VARCHAR: return SqlTypeName.VARCHAR
@@ -213,7 +296,7 @@ class XolvePaimon {
                 if (lit.type != null && lit.type != 'float' && lit.type != 'int') return null
                 value = lit.value.floatValue(); break
             case DataTypeRoot.DOUBLE:
-                value = d; break
+                value = lit.inDouble(); break
             default:
                 return null
         }

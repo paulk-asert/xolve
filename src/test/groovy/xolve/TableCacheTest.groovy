@@ -78,6 +78,25 @@ class TableCacheTest {
         assert a*.emb == b*.emb && a.size() == 5000 && a.count { it.emb == null } == 455 && a.find { it.emb != null }.emb instanceof List
     }
 
+    /** a batch that starts with a decoded file whose last strings are NULL, and goes on with a cached one */
+    @Test
+    void aCachedRowGroupFollowsDecodedRowsThatEndInNull() {
+        def files = [[0, 'first'], [1000, 'second']].collect { List f ->
+            def file = dir.resolve("${f[1]}.parquet")
+            JoinTest.write(file, 'message m { required int32 id; optional binary tag (UTF8); }',
+                    (0..<1000).collect { int i -> [id: (int) f[0] + i, tag: i < 600 ? (Object) "${f[1]}-$i".toString() : null] as Map<String, Object> })
+            file
+        }
+        def q = { Query.parquet(files as Object[]).project(id: 'id', tag: 'tag') }
+        def without = run(q)
+        assert without[0].tag.toString() == 'first-0' && without[1000].tag.toString() == 'second-0'
+        def cache = TableCache.enable('64MB')
+        run { Query.parquet(files[1]).project(id: 'id', tag: 'tag') }
+        long hits = cache.hits
+        assert run(q)*.toString() == without*.toString()
+        assert cache.hits == hits + 1
+    }
+
     @Test
     void aPartlyCachedRowGroupIsReadFromTheFileAndCompletesTheCache() {
         def cache = TableCache.enable('512MB')

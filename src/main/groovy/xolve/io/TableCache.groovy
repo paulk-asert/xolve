@@ -222,14 +222,17 @@ final class TableCache {
                     }
                 }
             }
-            // the bytes in one copy, the offsets shifted, the validity bit by bit (Arrow's layout: rows
-            // are appended in order, so the target's offset at 'at' is where this run's bytes start)
-            int start = at == 0 ? 0 : v.offsetBuffer.getInt((long) at * 4)
+            // the bytes in one copy, the offsets shifted, the validity bit by bit. Rows are appended in
+            // order, so this run's bytes start where the last row set ends; Arrow leaves the offsets of
+            // NULLs after that row unset, so they are filled in here
+            int last = v.lastSet
+            int start = last < 0 ? 0 : v.offsetBuffer.getInt((long) (last + 1) * 4)
             int len = offsets[from + count] - offsets[from]
             while (v.dataBuffer.capacity() < (long) start + len) v.reallocDataBuffer()
             while (v.offsetBuffer.capacity() < (long) (at + count + 1) * 4 || v.validityBuffer.capacity() * 8 < at + count) v.reallocValidityAndOffsetBuffers()
             v.dataBuffer.setBytes(start, bytes, offsets[from], len)
             def ob = v.offsetBuffer
+            for (int i = last + 1; i < at; i++) ob.setInt((long) i * 4, start)
             int shift = start - offsets[from]
             for (int i = 0; i <= count; i++) ob.setInt((long) (at + i) * 4, offsets[from + i] + shift)
             def vb = v.validityBuffer

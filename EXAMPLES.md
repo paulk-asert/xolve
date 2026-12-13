@@ -650,8 +650,9 @@ new XolveSql().table('sales', sales.sqlTable())        // SQL; WHERE prunes file
 
 Iceberg plans and prunes the files; Xolve scans them. `./gradlew :xolve-iceberg:icebergDemo`, 4M
 rows in 16 data files: **64 ms** against 1,025 ms for Iceberg's generic reader; `region IN (2, 5)`
-reads 4 of 16 files, **16 ms**. Time travel too. Row-level deletes are refused, with the reason,
-rather than read wrongly. [§5m](DESIGN.md#5m-built-apache-iceberg-tables-xolve-iceberg)
+reads 4 of 16 files, **16 ms**. Time travel too. Columns are found by field id, so a table reads as
+Iceberg reads it after columns are renamed, dropped, added or widened. Row-level deletes are refused,
+with the reason, rather than read wrongly. [§5m](DESIGN.md#5m-built-apache-iceberg-tables-xolve-iceberg)
 
 ### Apache Kafka, through Iceberg
 
@@ -705,8 +706,8 @@ XolvePaimon.load(catalog, 'shop', 'orders$ro')          // a primary-key table's
 Paimon plans and prunes the splits; Xolve scans their files. `./gradlew :xolve-paimon:paimonDemo`,
 4M rows in 16 data files: **59 ms** against 374 ms for Paimon's own reader; `region IN (2, 5)` reads
 4 of 16 files, **21 ms**. Append tables, and primary-key tables once fully compacted or through
-their read-optimized view; a split that needs a merge on read, or has deletion vectors, is refused
-with the reason. [§5zc](DESIGN.md#5zc-built-apache-paimon-tables-xolve-paimon)
+their read-optimized view, with columns found by field id as for Iceberg; a split that needs a merge
+on read, or has deletion vectors, is refused with the reason. [§5zc](DESIGN.md#5zc-built-apache-paimon-tables-xolve-paimon)
 
 ### Apache Fluss
 

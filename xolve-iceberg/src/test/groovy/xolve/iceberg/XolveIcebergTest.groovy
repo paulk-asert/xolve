@@ -101,14 +101,12 @@ class XolveIcebergTest {
     }
 
     @Test
-    void renamedColumnsAreRefused() {
+    void renamedColumnsAreReadByFieldId() {
         def t = SalesTable.create(dir.resolve('renamed').toString(), 2_000, 1)
         t.updateSchema().renameColumn('qty', 'quantity').commit()
-        try {
-            XolveIceberg.load(t.location()).plan()
-            assert false, 'not refused'
-        } catch (RexToXolve.Refused e) {
-            assert e.message.contains('quantity') && e.message.contains('field id')
-        }
+        def got = XolveIceberg.load(t.location()).query('quantity >= 0').aggregate([], count(), sum('quantity')).execute(new CpuBackend()).rows[0]
+        def expected = IcebergGenerics.read(t).build().withCloseable { rows -> rows.collect { it.getField('quantity') }.findAll { it != null } }
+        assert expected && got.count == expected.size()
+        close((double) got.sum_quantity, expected.sum(0d) { (double) (float) it } as double)
     }
 }

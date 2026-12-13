@@ -109,6 +109,18 @@ class ParquetPruningTest {
         assertTrue(pruningFilters > 100, "only $pruningFilters of 400 filters pruned anything")
     }
 
+    /** 0.1 with no type is a FLOAT to the kernels, so also to the statistics of a DOUBLE column */
+    @Test
+    void anUntypedLiteralIsAFloatToTheStatisticsToo() {
+        def file = dir.resolve('tenth.parquet')
+        JoinTest.write(file, SCHEMA, (0..<100).collect { int i -> [id: i, n: i, x: 0.1f, d: (double) 0.1f] as Map<String, Object> })
+        ['d == 0.1': 100, 'd <= 0.1': 100, 'd >= 0.1': 100, 'd > 0.1': 0, 'd < 0.1': 0, 'd != 0.1': 0].each { String f, int n ->
+            def e = ExprParser.parse(f)
+            assertEquals(n, withoutPruning(file, e).size(), f)
+            assertEquals(n, withPruning(file, e).size(), f)
+        }
+    }
+
     @Test
     void theTrapsKeepTheirRows() {
         // NaN beside a constant 5: x != 5 is TRUE for NaN, so that file stays

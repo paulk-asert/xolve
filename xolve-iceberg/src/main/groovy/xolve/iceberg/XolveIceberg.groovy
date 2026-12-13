@@ -7,12 +7,16 @@ import org.apache.calcite.sql.type.SqlTypeName
 import org.apache.hadoop.conf.Configuration
 import org.apache.iceberg.FileFormat
 import org.apache.iceberg.FileScanTask
+import org.apache.iceberg.PartitionField
 import org.apache.iceberg.Schema
 import org.apache.iceberg.Table
+import org.apache.iceberg.TableProperties
 import org.apache.iceberg.TableScan
 import org.apache.iceberg.expressions.Expression
 import org.apache.iceberg.expressions.Expressions
 import org.apache.iceberg.hadoop.HadoopTables
+import org.apache.iceberg.mapping.MappedField
+import org.apache.iceberg.mapping.NameMappingParser
 import org.apache.iceberg.types.Type
 import org.apache.iceberg.types.Types
 import org.apache.parquet.ParquetReadOptions
@@ -20,6 +24,9 @@ import org.apache.parquet.conf.PlainParquetConfiguration
 import org.apache.parquet.hadoop.ParquetFileReader
 import xolve.Query
 import xolve.expr.*
+import xolve.io.FieldIdFormat
+import xolve.io.ParquetFormat
+import xolve.io.ScanFormat
 import xolve.sql.ParquetTable
 import xolve.sql.RexToXolve
 
@@ -37,9 +44,13 @@ import java.nio.file.Path
  *   new XolveSql().table('sales', sales.sqlTable())        // SQL, with pruning from WHERE
  * </pre>
  * Refused, with the reason, rather than read wrongly: data files with row-level deletes (format
- * v2 position or equality deletes), files that aren't Parquet, and files whose columns don't carry
- * the current schema's names (after a rename, Iceberg matches columns by field id; this reader
- * matches by name).
+ * v2 position or equality deletes), and files that aren't Parquet.
+ * <p>
+ * Columns are found by field id, as Iceberg's specification says ({@link FieldIdFormat}), so a table
+ * whose schema has changed reads as Iceberg reads it: renamed, reordered, dropped and added columns,
+ * INT widened to BIGINT and FLOAT to DOUBLE. A column a file doesn't have is the file's partition
+ * value if the table is partitioned by it, else the column's initial default (format v3), else NULL.
+ * Files without field ids (imported ones) need the table's name mapping.
  */
 @CompileStatic
 class XolveIceberg {
@@ -58,39 +69,93 @@ class XolveIceberg {
         int total
         Expression pruning
         Long snapshotId
+        /** the table's schema (the snapshot's own, for an older one) */
+        Schema schema
+        /** how the files are read: by field id, in that schema */
+        FieldIdFormat format
         String toString() { "${files.size()} of $total data file(s)${pruning != Expressions.alwaysTrue() ? ", pruned by $pruning" : ''}${snapshotId != null ? " at snapshot $snapshotId" : ''}" }
     }
 
     /** the data files of the current (or a given) snapshot a scan with this filter needs */
     Planned plan(Expr filter = null, Long snapshotId = null) {
-        Expression pruning = filter == null ? Expressions.alwaysTrue() : toIceberg(filter, table.schema())
         TableScan scan = table.newScan()
         if (snapshotId != null) scan = scan.useSnapshot(snapshotId)
+        Schema schema = scan.schema()
+        Expression pruning = filter == null ? Expressions.alwaysTrue() : toIceberg(filter, schema)
         int total = 0
         scan.planFiles().withCloseable { tasks -> tasks.each { total++ } }
-        List<Path> files = []
+        Map<Path, Map<Integer, Object>> files = [:]
         scan.filter(pruning).planFiles().withCloseable { tasks ->
             for (FileScanTask task : tasks) {
                 if (task.file().format() != FileFormat.PARQUET) throw new RexToXolve.Refused("${task.file().location()} is ${task.file().format()}, not Parquet")
                 if (!task.deletes().isEmpty()) {
                     throw new RexToXolve.Refused("${task.file().location()} has ${task.deletes().size()} delete file(s): row-level deletes aren't supported yet")
                 }
-                files << Path.of(URI.create(task.file().location().startsWith('/') ? 'file:' + task.file().location() : task.file().location()))
+                files[Path.of(URI.create(task.file().location().startsWith('/') ? 'file:' + task.file().location() : task.file().location()))] = partitionValues(task)
             }
         }
-        checkColumns(files, snapshotId)
-        new Planned(files: files, total: total, pruning: pruning, snapshotId: snapshotId)
+        def format = new FieldIdFormat(columns(schema), nameMapping(), files)
+        checkColumns(files.keySet(), format)
+        new Planned(files: files.keySet().toList(), total: total, pruning: pruning, snapshotId: snapshotId, schema: schema, format: format)
     }
 
-    /** the schema's column names must be in each file: after a rename they aren't (Iceberg reads by field id) */
-    private void checkColumns(List<Path> files, Long snapshotId) {
-        Schema schema = snapshotId == null ? table.schema() : table.schemas()[table.snapshot(snapshotId).schemaId()]
-        Set<String> wanted = schema.columns()*.name() as Set
+    /** the schema's columns, in the types Xolve's scan decodes (a column of another type is refused if a query reads it) */
+    private static List<FieldIdFormat.Column> columns(Schema schema) {
+        schema.columns().collect { Types.NestedField f ->
+            String type = scanType(f.type())
+            new FieldIdFormat.Column(f.fieldId(), f.name(), type, f.type().toString(), f.optional, type == null ? null : f.initialDefault(),
+                    type == 'vector' ? (int) ((Types.FixedType) f.type()).length().intdiv(4) : 0)
+        }
+    }
+
+    private static String scanType(Type t) {
+        switch (t.typeId()) {
+            case Type.TypeID.INTEGER: return 'int'
+            case Type.TypeID.LONG: return 'bigint'
+            case Type.TypeID.FLOAT: return 'float'
+            case Type.TypeID.DOUBLE: return 'double'
+            case Type.TypeID.DATE: return 'date'
+            case Type.TypeID.STRING: return 'string'
+            case Type.TypeID.FIXED: return ((Types.FixedType) t).length() % 4 == 0 ? 'vector' : null     // an embedding, as Xolve writes one
+            default: return null
+        }
+    }
+
+    /**
+     * The values a file's partition gives its rows, by field id: only for columns the file's own spec
+     * partitions by as they are (identity). Writers may leave such columns out of the data file.
+     */
+    private static Map<Integer, Object> partitionValues(FileScanTask task) {
+        Map<Integer, Object> values = [:]
+        task.spec().fields().eachWithIndex { PartitionField f, int i ->
+            if (f.transform().isIdentity()) {
+                def v = task.file().partition().get(i, Object)
+                values[f.sourceId()] = v instanceof CharSequence ? v.toString() : v
+            }
+        }
+        values
+    }
+
+    /** the table's mapping of column names to field ids, for files written without ids, or null */
+    private Map<String, Integer> nameMapping() {
+        String json = table.properties()[TableProperties.DEFAULT_NAME_MAPPING]
+        if (json == null) return null
+        Map<String, Integer> ids = [:]
+        NameMappingParser.fromJson(json).asMappedFields().fields().each { MappedField f -> f.names().each { String n -> if (f.id() != null) ids[n] = f.id() } }
+        ids
+    }
+
+    /** each file must have the schema's columns, by field id, in a type that can be read as the table's, or a value for them */
+    private static void checkColumns(Collection<Path> files, FieldIdFormat format) {
+        def names = format.columns.findAll { it.type != null }*.name
         files.each { Path f ->
-            def names = ParquetFileReader.open(xolve.io.PathInputFiles.inputFile(f), ParquetReadOptions.builder(new PlainParquetConfiguration()).build())
-                    .withCloseable { it.footer.fileMetaData.schema.fields*.name } as Set
-            def missing = wanted - names
-            if (missing) throw new RexToXolve.Refused("${f.fileName} has no column(s) $missing: renamed since it was written? (Iceberg matches columns by field id; this reader by name)")
+            def schema = ParquetFileReader.open(xolve.io.PathInputFiles.inputFile(f), ParquetReadOptions.builder(new PlainParquetConfiguration()).build())
+                    .withCloseable { it.footer.fileMetaData.schema }
+            try {
+                format.sources(f, schema, names)
+            } catch (UnsupportedOperationException e) {
+                throw new RexToXolve.Refused(e.message)
+            }
         }
     }
 
@@ -98,7 +163,13 @@ class XolveIceberg {
     Query query(String filter = null, Long snapshotId = null) {
         Expr f = filter == null ? null : ExprParser.parse(filter)
         def planned = plan(f, snapshotId)
-        def q = Query.parquet((planned.files ?: plan(null, snapshotId).files.take(1)) as Object[])
+        // nothing can match: one file still gives the scan its rows, and the filter rejects them
+        def files = planned.files
+        if (!files) {
+            planned = plan(null, snapshotId)
+            files = planned.files.take(1)
+        }
+        def q = Query.files(planned.format, files as Object[])
         f == null ? q : q.filter(f)
     }
 
@@ -108,15 +179,21 @@ class XolveIceberg {
     @CompileStatic
     static class IcebergSqlTable extends ParquetTable {
         final XolveIceberg iceberg
+        private final Planned planned
 
-        IcebergSqlTable(XolveIceberg iceberg) {
-            super(Path.of(iceberg.location), iceberg.plan().files)
+        IcebergSqlTable(XolveIceberg iceberg) { this(iceberg, iceberg.plan()) }
+
+        private IcebergSqlTable(XolveIceberg iceberg, Planned planned) {
+            super(Path.of(iceberg.location), planned.files)
             this.iceberg = iceberg
+            this.planned = planned
         }
+
+        ScanFormat getFormat() { planned == null ? ParquetFormat.INSTANCE : planned.format }
 
         RelDataType getRowType(RelDataTypeFactory types) {
             def builder = types.builder()
-            iceberg.table.schema().columns().each { Types.NestedField f ->
+            planned.schema.columns().each { Types.NestedField f ->
                 def sql = sqlType(f.type())
                 if (sql != null) builder.add(f.name(), types.createTypeWithNullability(types.createSqlType(sql), f.optional))
             }
@@ -126,6 +203,8 @@ class XolveIceberg {
         private static SqlTypeName sqlType(Type t) {
             switch (t.typeId()) {
                 case Type.TypeID.INTEGER: return SqlTypeName.INTEGER
+                case Type.TypeID.LONG: return SqlTypeName.BIGINT
+                case Type.TypeID.DATE: return SqlTypeName.DATE
                 case Type.TypeID.FLOAT: return SqlTypeName.REAL
                 case Type.TypeID.DOUBLE: return SqlTypeName.DOUBLE
                 case Type.TypeID.STRING: return SqlTypeName.VARCHAR
@@ -183,7 +262,7 @@ class XolveIceberg {
                 if (lit.type != null && lit.type != 'float' && lit.type != 'int') return Expressions.alwaysTrue()
                 value = lit.value.floatValue(); break
             case Type.TypeID.DOUBLE:
-                value = lit.value.doubleValue(); break
+                value = lit.inDouble(); break
             default:
                 return Expressions.alwaysTrue()
         }

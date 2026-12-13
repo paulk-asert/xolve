@@ -40,9 +40,23 @@ class ParquetPruning {
         long rows
     }
 
-    /** whether some row of this row group may make the filter TRUE */
-    static boolean mayMatch(Expr filter, BlockMetaData block) {
+    /**
+     * Whether some row of this row group may make the filter TRUE. The filter's columns are the file's,
+     * by name, unless {@code sources} says where the file has each (tables read by field id): then the
+     * statistics of a column the file doesn't have, or of an INT read as BIGINT, aren't used.
+     */
+    static boolean mayMatch(Expr filter, BlockMetaData block, Map<String, FieldIdFormat.Source> sources = null) {
         Map<String, ColumnStats> stats = [:]
+        if (sources != null) {
+            sources.each { String name, FieldIdFormat.Source source ->
+                def c = source.constant ? null : block.columns.find { it.path.size() == 1 && it.path.toDotString() == source.fileColumn }
+                def s = c == null || source.widenedTo == 'bigint' ? null : columnStats(c, block.rowCount)
+                if (s == null) return
+                if (source.widenedTo == 'double') s.type = 'double'    // compared as the widened values are
+                stats[name] = s
+            }
+            return analyse(filter, stats).isTrue
+        }
         for (ColumnChunkMetaData c : block.columns) {
             if (c.path.size() != 1) continue
             def s = columnStats(c, block.rowCount)
@@ -237,7 +251,7 @@ class ParquetPruning {
         String litType = lit.type ?: 'float'
         // the kernels' comparison type: INT with INT exactly, else the wider floating type
         String type = colType == 'int' && litType == 'int' ? 'long' : colType == 'double' || litType == 'double' ? 'double' : 'float'
-        double lo = conv(s.min, type), hi = conv(s.max, type), l = conv(lit.value, type)
+        double lo = conv(s.min, type), hi = conv(s.max, type), l = conv(lit.inDouble(), type)
         if (Double.isNaN(l)) return Maybe.EITHER
         boolean t, f
         switch (op) {

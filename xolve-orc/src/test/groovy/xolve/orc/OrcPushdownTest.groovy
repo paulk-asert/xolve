@@ -84,6 +84,18 @@ class OrcPushdownTest {
         println "ORC decoded ${run(tricky, 'x >= 2', true)[1]} rows for x >= 2: groups with NaN are not pruned"
     }
 
+    /** 0.1 with no type is a FLOAT to the kernels, so also to the statistics of a DOUBLE column */
+    @Test
+    void anUntypedLiteralIsAFloatToTheStatisticsToo() {
+        def tenth = dir.resolve('tenth')
+        java.nio.file.Files.createDirectories(tenth)
+        OrcData.write(tenth.resolve('t.orc'), 'struct<id:int,x:float,y:double>',
+                (0..<20_000).collect { int i -> [id: i, x: 0.1f, y: (Double) (double) 0.1f] as Map<String, Object> }.iterator())
+        ['y == 0.1': 20_000, 'y <= 0.1': 20_000, 'y > 0.1': 0].each { String filter, int n ->
+            assert run(tenth, filter, true)[0].size() == n && run(tenth, filter, false)[0].size() == n, filter
+        }
+    }
+
     @Test
     void sqlOverOrcTablesGetsItToo() {
         def sql = new XolveSql().table('sales', new OrcTable(sales))
