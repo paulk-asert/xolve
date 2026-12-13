@@ -18,6 +18,8 @@ class CpuBackend implements Backend {
 
     String getName() { 'cpu' }
 
+    Placement place(GeneratedKernel kernel) { Placement.CPU }
+
     BoundKernel bind(GeneratedKernel kernel, Class<?> kernelClass, Object[] args, int capacity) {
         def cpu = kernelClass.methods.find { it.name == 'cpu' }
         MethodHandle mh = MethodHandles.lookup().unreflect(cpu).asSpreader(Object[], cpu.parameterCount)

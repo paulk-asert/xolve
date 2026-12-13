@@ -87,7 +87,13 @@ class XolveFlightTest {
         }
         def explain = client.doAction(new Action('explain', 'SELECT region, COUNT(*) FROM sales GROUP BY region'.getBytes(StandardCharsets.UTF_8)))
         String text = new String(explain.next().body, StandardCharsets.UTF_8)
-        assert text.contains('LogicalAggregate') && text.contains('group by')
+        assert text.contains('LogicalAggregate') && text.contains('group by') && text.contains('Runs on ')
+        // and as a statement, for a client that only knows SQL
+        def info = client.getInfo(FlightDescriptor.command('EXPLAIN SELECT region FROM sales WHERE price > 20'.getBytes(StandardCharsets.UTF_8)))
+        client.getStream(info.endpoints[0].ticket).withCloseable { stream ->
+            assert stream.next() && stream.root.schema.fields*.name == ['PLAN']
+            assert (0..<stream.root.rowCount).collect { stream.root.getVector('PLAN').getObject(it).toString() }.any { it.contains('FilterProject[filter (price > 20.0)') }
+        }
         def tables = client.listFlights(Criteria.ALL).collect()
         assert tables.size() == 1 && tables[0].schema.fields*.name.contains('price')
     }

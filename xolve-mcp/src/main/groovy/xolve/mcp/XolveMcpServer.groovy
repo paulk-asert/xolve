@@ -115,7 +115,7 @@ class XolveMcpServer {
         [
             tool('list_tables', 'The tables Xolve can query: columns with their SQL types, and row counts',
                     [type: 'object', properties: [:]]) { Map args -> listTables() },
-            tool('explain', "Calcite's plan for a SQL query and the plan Xolve runs, or why Xolve can't run it",
+            tool('explain', "Calcite's plan for a SQL query and the plan Xolve runs, where each part of it runs (the GPU, the CPU) and why, or why Xolve can't run it. The query isn't run",
                     [type: 'object', properties: [sql: [type: 'string', description: 'the SQL query']], required: ['sql']]) { Map args ->
                 explain((String) args.sql)
             },
@@ -204,8 +204,8 @@ class XolveMcpServer {
 
     CallToolResult explain(String query) {
         def plan = sql.plan(query)
-        def text = plan.explain()
-        ok(text, [plan: text, xolve: plan.describe])
+        def text = plan.explain(backend)
+        ok(text, [plan: text, xolve: (plan.explained ?: plan).describe])
     }
 
     CallToolResult query(String query, int limit) {

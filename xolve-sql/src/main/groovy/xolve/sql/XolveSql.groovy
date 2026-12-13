@@ -414,10 +414,34 @@ class XolveSql {
         List<String> columns
         List<SqlTypeName> types
         List<String> describe = []
+        /** for an EXPLAIN: the plan its rows are the text of */
+        Plan explained
 
         String explain() {
             (["SQL: $sql".toString(), 'Calcite plan:', calcitePlan.readLines().collect { '  ' + it }.join('\n'),
               'Xolve:'] + describe.collect { '  ' + it }).join('\n')
+        }
+
+        /** the plan, and where each operator of it runs on a backend, and why; nothing is run (it is to be explained once) */
+        String explain(Backend backend) {
+            if (explained != null) return explained.explain(backend)
+            def host = this.host ? "\n  then, over the result's rows, on the JVM: ${this.host.collect { it.text.replaceFirst('^host ', '') }.join('; ')}" : ''
+            String runs
+            try {
+                runs = "Runs ${checked { query.explain(backend) }}$host"
+            } catch (RexToXolve.Refused e) {
+                runs = "Doesn't run: ${e.message}"
+            }
+            "${explain()}\n$runs"
+        }
+
+        /** what goes wrong as operators are built, as a query's refusals are reported */
+        static <T> T checked(Closure<T> build) {
+            try {
+                build()
+            } catch (xolve.expr.WholeNumbers.TooLarge e) {
+                throw new RexToXolve.Refused("whole-number arithmetic that might not fit: ${e.message}")
+            }
         }
     }
 
@@ -557,7 +581,7 @@ class XolveSql {
                 node.accept(collect)
                 super.visit(node, ordinal, parent)
             }
-        }.go(rel(sql))
+        }.go(rel(explainedBy(sql)))
         types.values().toList()
     }
 
@@ -615,7 +639,17 @@ class XolveSql {
         }
     }
 
+    private static final java.util.regex.Pattern EXPLAIN = ~/(?is)\s*EXPLAIN\s+(?:PLAN\s+FOR\s+)?(.+)/
+
+    /** the statement an EXPLAIN is of, or the statement itself */
+    private static String explainedBy(String sql) {
+        def m = EXPLAIN.matcher(sql)
+        m.matches() ? m.group(1) : sql
+    }
+
     Plan plan(String sql) {
+        String of = explainedBy(sql)
+        if (!of.is(sql)) return new Plan(sql: sql, explained: plan(of), columns: ['PLAN'], types: [SqlTypeName.VARCHAR])
         RelNode rel = rel(sql)
         def plan = new Plan(sql: sql, calcitePlan: Utf8Planner.describe(rel))
         def frame = doubles(translate(rel, plan), rel.rowType, plan)
@@ -1138,22 +1172,22 @@ class XolveSql {
                 backend: backend.name, profile: profile, plan: plan)
     }
 
-    String explain(String sql) { plan(sql).explain() }
+    /** Calcite's plan and Xolve's, where each operator runs, and why; the query isn't run. {@code EXPLAIN SELECT ...} gives the same as rows */
+    String explain(String sql, Backend backend = Query.backend('auto')) { plan(sql).explain(backend) }
 
     /**
      * Runs a plan, handing each output row (in the output columns' order and SQL types) to the
      * consumer as it comes out of the batches. Returns the operator profile.
      */
     static List<String> run(Plan plan, Backend backend, Consumer<Object[]> out) {
+        if (plan.explained != null) {
+            plan.explain(backend).readLines().each { String line -> out.accept([line] as Object[]) }
+            return []
+        }
         List<String> profile = null
         List<Map<String, Object>> collected = plan.host ? [] : null
         new RootAllocator().withCloseable { BufferAllocator allocator ->
-            Operator root
-            try {
-                root = plan.query.build(backend, allocator)
-            } catch (xolve.expr.WholeNumbers.TooLarge e) {
-                throw new RexToXolve.Refused("whole-number arithmetic that might not fit: ${e.message}")
-            }
+            Operator root = Plan.checked { plan.query.build(backend, allocator) }
             try {
                 DeviceBatch b
                 while ((b = root.next()) != null) {

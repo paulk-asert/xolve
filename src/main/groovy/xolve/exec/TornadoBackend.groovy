@@ -43,8 +43,8 @@ class TornadoBackend implements Backend {
 
     /** kernels (by class name) the device couldn't run: later binds go straight to the CPU */
     private static final Set<String> FAILED = java.util.concurrent.ConcurrentHashMap.newKeySet()
-    /** kernels kept on the CPU for drift, each logged once */
-    private static final Set<String> DRIFTING = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    /** kernels kept on the CPU, each logged once */
+    private static final Set<String> SAID = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private static volatile Boolean fp64
 
     /** whether the default device computes in double (Metal doesn't) */
@@ -78,22 +78,33 @@ class TornadoBackend implements Backend {
         }
     }
 
+    private static Backend.Placement kept(String brief, String reason) { new Backend.Placement(false, brief, reason) }
+
+    Backend.Placement place(GeneratedKernel kernel) {
+        if (!kernel.gpuCapable) {
+            return xolve.expr.Functions.hostOnly(kernel.source) ? kept('a function only the CPU has', 'it calls a function only the CPU has (ROUND, TRUNC, MOD, LOG10 or ATAN2)')
+                    : kept('too many parameters', 'it reads and writes more columns than one TornadoVM task takes')
+        }
+        if (kernel.costPerRow < minCostForGpu) {
+            return kept("cost ${kernel.costPerRow} < ${minCostForGpu}", "it is cheap, at a cost of ${kernel.costPerRow} a row: below ${minCostForGpu} (-Dxolve.minGpuCost), moving the columns costs more than the device saves")
+        }
+        if (FAILED.contains(kernel.className)) return kept('the device failed this kernel before', 'the device failed this kernel before')
+        if (kernel.drift && !allowDrift) {
+            return kept("${kernel.drift.toUpperCase()} may drift on the device", "it calls ${kernel.drift.toUpperCase()}, whose device result may differ from java.lang.Math in the last digits (-Dxolve.allowDrift=true accepts that)")
+        }
+        if (kernel.usesDouble && !fp64Supported()) return kept('double, no fp64 on the device', 'it computes in DOUBLE, and the device has no fp64')
+        Backend.Placement.DEVICE
+    }
+
     BoundKernel bind(GeneratedKernel kernel, Class<?> kernelClass, Object[] args, int capacity) {
         def cpu = fallback.bind(kernel, kernelClass, args, capacity)
-        if (!kernel.gpuCapable) {
-            String why = xolve.expr.Functions.hostOnly(kernel.source) ? 'it calls a function only the CPU has (ROUND, TRUNC, MOD, LOG10, ATAN2)' : 'too many parameters for a TornadoVM task'
-            System.err.println "[xolve] ${kernel.className}: $why, using the CPU"
-            return cpu
-        }
-        if (kernel.costPerRow < minCostForGpu) return onCpu(cpu, "cost ${kernel.costPerRow} < ${minCostForGpu}")
-        if (FAILED.contains(kernel.className)) return onCpu(cpu, 'the device failed this kernel before')
-        if (kernel.drift && !allowDrift) {
-            if (DRIFTING.add(kernel.className)) System.err.println "[xolve] ${kernel.className}: calls ${kernel.drift.toUpperCase()}, whose device result may differ from java.lang.Math, using the CPU (-Dxolve.allowDrift=true allows it)"
-            return onCpu(cpu, "${kernel.drift.toUpperCase()} may drift on the device")
-        }
-        if (kernel.usesDouble && !fp64Supported()) {
-            if (FAILED.add(kernel.className)) System.err.println "[xolve] ${kernel.className}: computes in double and the device has no fp64, using the CPU"
-            return onCpu(cpu, 'double, no fp64 on the device')
+        def placed = place(kernel)
+        if (!placed.onDevice) {
+            // a cheap kernel is as it should be; the rest are worth a line, once each
+            if (kernel.costPerRow >= minCostForGpu && !FAILED.contains(kernel.className) && SAID.add(kernel.className)) {
+                System.err.println "[xolve] ${kernel.className}: ${placed.reason}, using the CPU"
+            }
+            return onCpu(cpu, placed.brief)
         }
         int workItems = (capacity + kernel.rowsPerItem - 1).intdiv(kernel.rowsPerItem) as int   // rounded up, as FusedAggregate sizes its partials
         String name = "x${IDS.incrementAndGet()}"

@@ -108,6 +108,9 @@ class HashAggregate implements Operator {
         new Agg(Fn.HLL_SKETCH, c, as ?: "hll_$c".toString(), lgK)
     }
 
+    /** why it isn't a kernel fused with the filter and projection before it, if the planner knows */
+    String notFused
+
     private final Operator child
     private final List<String> keys
     private final List<Agg> aggs

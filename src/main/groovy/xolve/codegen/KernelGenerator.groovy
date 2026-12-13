@@ -112,9 +112,9 @@ class KernelGenerator {
         if (key != null && key.type != 'int') throw new UnsupportedOperationException("group key $keyColumn must be INT")
         Val sel = filter != null ? emit(filter) : null
         List<Val> vals = aggs.collect { AggSpec a -> a.value != null ? emit(a.value) : (Val) null }
-        if (vals.any { it != null && it.type == 'double' }) throw new UnsupportedOperationException('fused aggregation of DOUBLE values')
+        if (vals.any { it != null && it.type == 'double' }) throw new UnsupportedOperationException('a kernel adds up in float, and it aggregates DOUBLEs')
         // the kernel folds in float, which can't hold them
-        for (int k = 0; k < vals.size(); k++) if (vals[k]?.type == 'long' && aggs[k].fn != 'COUNT') throw new UnsupportedOperationException('fused aggregation of 64-bit values')
+        for (int k = 0; k < vals.size(); k++) if (vals[k]?.type == 'long' && aggs[k].fn != 'COUNT') throw new UnsupportedOperationException('a kernel adds up in float, and it aggregates 64-bit whole numbers')
         params << new GeneratedKernel.Param('pv', 'FloatArray', GeneratedKernel.Role.PARTIAL_VALUES, null)
         params << new GeneratedKernel.Param('pc', 'IntArray', GeneratedKernel.Role.PARTIAL_COUNTS, null)
         params << new GeneratedKernel.Param('rv', 'FloatArray', GeneratedKernel.Role.RESULT_VALUES, null)

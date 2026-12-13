@@ -474,7 +474,11 @@ class JoinTable {
         "$name:$mode:$minKey:$range:$mask:$maxProbe:${unique ? 1 : 'n'}:" + columns.collect { k, c -> "$k=${c.type}${c.valid != null ? '?' : ''}" }.join(',')
     }
 
+    /** it stands for a table that isn't built yet, in a plan being explained */
+    boolean planned
+
     String toString() {
+        if (planned) return name
         String size = unique ? "$rows rows" : "$rows rows, $keys keys"
         if (mapped) return "$name[$size, by ${keyColumns.join(', ')}]"
         mode == 'array' ? "$name[$size, array]" : "$name[$size, hash, ≤$maxProbe probes]"

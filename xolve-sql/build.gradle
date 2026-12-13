@@ -60,6 +60,15 @@ tasks.register('decimalColumnsBench', JavaExec) {
     args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
 }
 
+tasks.register('testExplainGpu', JavaExec) {
+    group = 'verification'
+    description = 'Checks that kernels run where EXPLAIN says they will, with TornadoVM'
+    mainClass = 'xolve.sql.ExplainTest'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags
+}
+
 tasks.register('testDecimalsGpu', JavaExec) {
     group = 'verification'
     description = 'Checks DECIMAL columns, and whole numbers with decimal constants, on TornadoVM against BigDecimal (quotients and output in DOUBLE run on the CPU without fp64)'

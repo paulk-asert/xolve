@@ -119,7 +119,7 @@ filters, on the CPU or the GPU. They aren't called per row over the network.
 - **Exact or refused.** Xolve answers exactly as the host engine would, or refuses with the
   reason, which an agent can read and act on. It never approximates silently.
 - **An MCP server.** Xolve's MCP server gives agents that discipline as tools: list the tables,
-  explain a query, run SQL. An agent gets the plan and the refusal reason as readily as the rows.
+  explain a query, run SQL. An agent gets the plan, where each part of it runs and why, and the refusal reason as readily as the rows.
   Claude Code or any other MCP client launches it with one command.
 - **Governed metrics (a spike),** through Apache Ossie (incubating), the semantic layer: ask for a metric by
   name, and Xolve answers it exactly, or declines. All 53 cases of Ossie's own wide table compliance

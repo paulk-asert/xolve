@@ -17,6 +17,24 @@ interface Backend {
      */
     BoundKernel bind(GeneratedKernel kernel, Class<?> kernelClass, Object[] args, int capacity)
 
+    /**
+     * Where it would run a kernel, and why if that is the CPU though there is a device: what {@link #bind}
+     * goes by, so that a plan can say it before anything runs.
+     */
+    Placement place(GeneratedKernel kernel)
+
+    @CompileStatic
+    static class Placement {
+        static final Placement CPU = new Placement(false, null, null), DEVICE = new Placement(true, null, null)
+        final boolean onDevice
+        /** the reason in a few words, for a profile, and in full, for a plan; null if there is nothing to say */
+        final String brief, reason
+
+        Placement(boolean onDevice, String brief, String reason) { this.onDevice = onDevice; this.brief = brief; this.reason = reason }
+
+        String toString() { onDevice ? 'on the device' : "on the CPU${reason ? ": $reason" : ''}" }
+    }
+
     @CompileStatic
     interface BoundKernel extends AutoCloseable {
         void run()

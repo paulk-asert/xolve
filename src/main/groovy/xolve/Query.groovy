@@ -42,7 +42,7 @@ import java.nio.file.Path
  * A filter followed by a projection is fused into one kernel.
  */
 @CompileStatic
-class Query {
+class Query implements Cloneable {
     private final List<Path> files
     /** the files' format: Parquet unless the query was made with {@link #files} */
     private xolve.io.ScanFormat format = xolve.io.ParquetFormat.INSTANCE
@@ -317,8 +317,62 @@ class Query {
         }
     }
 
+    /** while a plan is explained: what there is to say about its joins' build sides, which aren't run */
+    private List<String> explaining
+
+    /**
+     * Where each operator runs, and why a kernel stays on the CPU or a GROUP BY on the JVM, without running
+     * the query: a tree, the last operator first. Only files' footers are read. A join's build side isn't run
+     * either, and is taken to have one row for a key. (A query {@link #from} batches is used up by this.)
+     */
+    String explain(Backend backend = backend('auto')) {
+        String device = backend.name == 'cpu' ? (TornadoBackend.available() ? 'the CPU' : 'the CPU (no TornadoVM in this JVM)') : "${backend.name}${TornadoBackend.fp64Supported() ? '' : ' (its device has no fp64)'}"
+        (["on $device:".toString()] + explained(backend, null).collect { '  ' + it }).join('\n')
+    }
+
+    /** the operators' lines; {@code fields}, if given, gets the output columns */
+    private List<String> explained(Backend backend, Map<String, org.apache.arrow.vector.types.pojo.Field> fields) {
+        def q = (Query) clone()
+        q.explaining = []
+        new RootAllocator().withCloseable { BufferAllocator allocator ->
+            new QueryMemory(allocator, q.memoryBudget).withCloseable { QueryMemory memory ->
+                q.build(backend, memory).withCloseable { Operator root ->
+                    fields?.putAll(root.outputFields)
+                    List<String> lines = []
+                    describe(root, backend, 0, lines)
+                    lines + q.explaining
+                }
+            }
+        } as List<String>
+    }
+
+    private static void describe(Operator op, Backend backend, int depth, List<String> into) {
+        String where = 'on the JVM'
+        if (op instanceof FusedAggregate) where = backend.place(((FusedAggregate) op).kernel).toString()
+        else if (op instanceof ComputeOperator) where = ((ComputeOperator) op).kernel == null ? 'passes its columns through' : backend.place(((ComputeOperator) op).kernel).toString()
+        else if (op instanceof HashAggregate && ((HashAggregate) op).notFused) where += ", not fused into a kernel: ${((HashAggregate) op).notFused}"
+        else if (op instanceof StringPredicateOperator) where += ', as kernels read numbers: once for each distinct string where the file has a dictionary'
+        else if (op instanceof ParquetScan && ((ParquetScan) op).pruning) where += ", ${((ParquetScan) op).pruning} by statistics"
+        into << "${'  ' * depth}${op.stats.name}: $where".toString()
+        op.children.each { describe(it, backend, depth + 1, into) }
+    }
+
+    /** a join's build side as a plan needs it, without running it: its columns, and no rows */
+    private JoinTable plannedTable(Map<String, Object> step, Backend backend, boolean direct) {
+        Map<String, org.apache.arrow.vector.types.pojo.Field> fields = new LinkedHashMap<>()
+        def keys = (List<String>) step.buildKeys
+        def lines = ((Query) step.build).explained(backend, fields)
+        def wanted = step.type in ['semi', 'anti'] ? [:] as Map<String, String> : (Map<String, String>) step.columns ?: fields.keySet().findAll { !keys.contains(it) }.collectEntries { [it, it] } as Map<String, String>
+        explaining << "${step.name}, built into a table first (here taken to have one row for each ${keys.join(', ')}):".toString()
+        explaining.addAll(lines.collect { '  ' + it })
+        def table = JoinTable.fromRows((String) step.name, [], fields, keys, wanted, direct)
+        table.planned = true
+        table
+    }
+
     /** the build side of a join step, run and laid out once, and shared by every partition of the query */
     private JoinTable joinTable(Map<String, Object> step, Backend backend, boolean direct) {
+        if (explaining != null && step.table == null) return plannedTable(step, backend, direct)
         synchronized (step) {
             if (step.table == null) {
                 // the build side runs within the probe query's budget, unless it was given its own
@@ -455,7 +509,7 @@ class Query {
         }
     }
 
-    private List tryFuse(List<Map<String, Object>> steps, Scan scan, Backend backend, BufferAllocator allocator) {
+    private List tryFuse(List<Map<String, Object>> steps, Scan scan, Backend backend, BufferAllocator allocator, List<String> why) {
         int i = 0
         Expr filter = null
         Map<String, Expr> projections = null
@@ -468,17 +522,27 @@ class Query {
         if (i >= steps.size() || steps[i].kind != 'aggregate') return null
         def keys = (List<String>) steps[i].keys
         def aggs = (List<HashAggregate.Agg>) steps[i].aggs
-        if (keys.size() > 1) return null
-        if (keys.isEmpty()) return fused(scan, filter, null, null, aggs, projections, backend, allocator, i)
+        // strings are the JVM's, and the kernel is planned without them
+        Set<String> strings = new LinkedHashSet<>()
+        ([filter] + (projections == null ? [] : projections.values().toList())).each { Expr e -> if (e != null) stringColumns(e, scan.outputFields, strings) }
+        if (strings) return no(why, "the query tests ${strings.join(', ')}, a string, before it")
+        if (keys.size() > 1) return no(why, "${keys.size()} keys")
+        if (keys.isEmpty()) return fused(scan, filter, null, null, aggs, projections, backend, allocator, i, why)
         String key = keys[0]
         def keyExpr = projections == null ? new xolve.expr.Col(key)
                 : projections[key] ?: (passAll ? new xolve.expr.Col(key) : null)
-        if (!(keyExpr instanceof xolve.expr.Col) || ((xolve.expr.Col) keyExpr).name != key) return null
+        if (!(keyExpr instanceof xolve.expr.Col) || ((xolve.expr.Col) keyExpr).name != key) return no(why, 'the key is computed, or comes from a join')
         def field = scan.outputFields[key]
-        if (field == null || !xolve.memory.DeviceColumn.isInt32(field.type)) return null
+        if (field == null || !xolve.memory.DeviceColumn.isInt32(field.type)) return no(why, "the key $key isn't an INTEGER column")
         def range = scan.intRange(key)
-        if (range == null || range[1] - range[0] > 4096) return null
-        fused(scan, filter, key, range, aggs, projections, backend, allocator, i)
+        if (range == null) return no(why, "the files' statistics don't say between what values $key is")
+        if ((long) range[1] - range[0] > 4096) return no(why, "$key ranges over ${String.format('%,d', (long) range[1] - range[0] + 1)} values, and a kernel has a slot for each, up to 4,097")
+        fused(scan, filter, key, range, aggs, projections, backend, allocator, i, why)
+    }
+
+    private static List no(List<String> why, String reason) {
+        why << reason
+        null
     }
 
     /** how far from 0 an INTEGER expression's values can be, by the scan's statistics (infinite if they don't say); null if it isn't an INTEGER */
@@ -507,8 +571,9 @@ class Query {
 
     /** the fused operator, or null if the kernel can't do it (DOUBLE values, a non-device column...) */
     private List fused(Scan scan, Expr filter, String key, int[] range, List<HashAggregate.Agg> aggs,
-                       Map<String, Expr> projections, Backend backend, BufferAllocator allocator, int i) {
-        if (aggs.any { it.fn in HashAggregate.SKETCHES || it.fn in HashAggregate.SPREADS }) return null     // on the host: sketches, and variances, in double
+                       Map<String, Expr> projections, Backend backend, BufferAllocator allocator, int i, List<String> why) {
+        if (aggs.any { it.fn in HashAggregate.SKETCHES }) return no(why, 'a sketch is kept on the JVM')
+        if (aggs.any { it.fn in HashAggregate.SPREADS }) return no(why, 'a variance or standard deviation is worked out in double')
         List<Expr> values = aggs.collect { HashAggregate.Agg a ->
             a.column == null ? (Expr) null : projections != null && projections.containsKey(a.column) ? projections[a.column]
                     : (Expr) new xolve.expr.Col(a.column)
@@ -517,12 +582,14 @@ class Query {
         for (int k = 0; k < values.size(); k++) {
             if (aggs[k].fn == HashAggregate.Fn.COUNT) continue
             Double most = magnitude(values[k], scan)
-            if (most != null && most * (aggs[k].fn in [HashAggregate.Fn.SUM, HashAggregate.Fn.AVG] ? batchSize : 1) > (1 << 24)) return null
+            if (most != null && most * (aggs[k].fn in [HashAggregate.Fn.SUM, HashAggregate.Fn.AVG] ? batchSize : 1) > (1 << 24)) {
+                return no(why, "a kernel adds up in float, and ${aggs[k].fn}(${values[k]}) of whole numbers could pass the 2^24 it is exact to")
+            }
         }
         try {
             [new FusedAggregate(scan, filter, key, range, aggs, values, backend, allocator, batchSize), i + 1]
-        } catch (UnsupportedOperationException | IllegalArgumentException ignored) {
-            null   // plan it unfused
+        } catch (UnsupportedOperationException | IllegalArgumentException e) {
+            no(why, e.message)   // plan it unfused
         }
     }
 
@@ -545,12 +612,13 @@ class Query {
                     keys.each { String k ->
                         if (current != null && !current.contains(k)) throw new IllegalArgumentException("join: no column '$k' on this side, it has $current")
                     }
-                    def wanted = joinColumns(step)
+                    def planned = explaining != null && step.table == null ? joinTable(step, backend, keys.size() == 1 && scanInts.contains(keys[0])) : null
+                    def wanted = planned == null ? joinColumns(step) : planned.columns.keySet().collectEntries { [it, it] } as Map<String, String>
                     def clash = current == null ? [] : wanted.keySet().findAll { current.contains(it) }
                     if (clash) throw new IllegalArgumentException("join: ${clash} on both sides; rename with columns: [newName: 'buildColumn']")
                     // one INT key on this side (a scan's INT column, still itself) is probed as it is
                     boolean direct = keys.size() == 1 && scanInts.contains(keys[0])
-                    def table = joinTable(step, backend, direct)
+                    def table = planned ?: joinTable(step, backend, direct)
                     String key = keys[0]
                     if (table.mapped) {
                         // any other key: the build side's id for it, in a column of the planner's own
@@ -970,7 +1038,11 @@ class Query {
         int i = 0
         // the fused aggregate takes a filter and a projection of the scan's columns
         for (int k = 0; k < Math.min(2, steps.size()) && steps[k].kind in ['filter', 'project', 'extend'] && (k == 0 || steps[0].kind == 'filter'); k++) fits(steps[k], scan.outputFields, scanned, scan)
-        def fused = fuse && scan instanceof Scan ? tryFuse(steps, (Scan) scan, backend, newAllocator('aggregate')) : null
+        List<String> notFused = []
+        def fused = fuse && scan instanceof Scan ? tryFuse(steps, (Scan) scan, backend, newAllocator('aggregate'), notFused) : null
+        if (!fuse) notFused << 'fusing is turned off'
+        else if (!(scan instanceof Scan)) notFused << "its rows don't come from files"
+        else if (!notFused) notFused << 'other steps come between it and the scan'
         if (fused != null) { op = attach(fused[0] as Operator); i = fused[1] as int; computeWith(op, steps, i) }
         for (; i < steps.size(); i++) {
             def step = steps[i]
@@ -1051,7 +1123,9 @@ class Query {
                     op = attach(new TopKOperator(op, (String) step.column, (int) step.k, (boolean) step.descending, (String) step.nulls, allocator))
                     break
                 case 'aggregate':
-                    op = attach(new HashAggregate(op, (List<String>) step.keys, (List<HashAggregate.Agg>) step.aggs, allocator))
+                    def aggregate = new HashAggregate(op, (List<String>) step.keys, (List<HashAggregate.Agg>) step.aggs, allocator)
+                    aggregate.notFused = notFused[0]
+                    op = attach(aggregate)
                     computeWith(op, steps, i + 1)
                     break
             }

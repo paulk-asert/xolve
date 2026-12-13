@@ -168,6 +168,9 @@ GROUP BY s.region` is a single fused kernel on the CPU or the GPU. What Xolve ca
 (other joins, comparisons of two string columns, whole numbers that might not fit 64 bits) is **refused with the reason**, never
 approximated. `cents * 0.01` is exact, and so is its sum, as is arithmetic on DECIMAL columns. `STDDEV` and `VARIANCE` are exact to about 12 digits, however far from zero the values are. Calcite's own row-at-a-time engine
 runs every test query too, and the answers agree.
+
+`EXPLAIN SELECT ...` (or `sql.explain(query)`) says where each part would run, and why, without running it:
+`FilterProject[...]: on the CPU: it computes in DOUBLE, and the device has no fp64`.
 [§5h](DESIGN.md#5h-built-sql-through-apache-calcite-xolve-sql)
 
 ### Spatial, as Wayang and Sedona answer it

@@ -611,6 +611,26 @@ projections, merged projections). Then:
   Calcite can't decorrelate, strings in expressions (string columns can pass through and be grouped on), `IS NULL` on a string column, arithmetic
   that might not fit 64 bits, and casts of strings to numbers. (DECIMAL columns and constants are computed exactly: §5zm.)
 
+**EXPLAIN** gives Calcite's plan, Xolve's steps, and then where each operator would run and why, without running the query:
+`sql.explain(query)`, or `EXPLAIN SELECT ...` as a statement, for JDBC, Flight SQL and MCP clients. `Query.explain()` gives the last part for the
+DSL. On this Mac:
+
+```
+Runs on tornado (its device has no fp64):
+  HashAggregate[by [region]: [a2]]: on the JVM, not fused into a kernel: a kernel adds up in float, and it aggregates DOUBLEs
+    FilterProject[compute [e1]]: on the CPU: it computes in DOUBLE, and the device has no fp64
+      ParquetScan[1 file(s)]: on the JVM
+```
+
+* **A kernel on the CPU** is there because it is cheap, calls a function only the CPU has or one that may drift, computes in DOUBLE on a device without fp64, has
+  too many columns, or failed on the device before. `Backend.place` decides that, and running and explaining both ask it, so they can't disagree.
+* **A GROUP BY on the JVM** says what kept it from fusing with the kernel (§5d): its keys and their range, what it adds up, or a string tested before it.
+* **A join's build side isn't run**, so the plan takes it to have one row for each key, and says so. Keys that repeat, or a table in another layout, can change
+  the plan of the query itself.
+* **Arithmetic that might overflow** is found as the operators are built, so the plan ends with the refusal. Files' footers are read, and a text given to `EMBED` is embedded.
+
+`ExplainTest` checks 16 queries for the reason they should give, and `testExplainGpu` runs them on the device and compares each kernel's place with the profile's.
+
 **Spatial.** Calcite's `ST_` functions are on: a point of columns against a constant geometry
 runs as a kernel (§5y).
 
@@ -792,7 +812,7 @@ is Python.
   the outgoing batch, with no rows built. What follows a GROUP BY, HAVING or ORDER BY (a few rows)
   is written row by row. Xolve's aggregates are computed in double, so a SUM over REAL (which
   Calcite types REAL) is declared DOUBLE rather than rounded on the way out.
-* `ListFlights` lists the tables; `DoAction("explain", SQL)` returns Calcite's and Xolve's plans.
+* `ListFlights` lists the tables; `DoAction("explain", SQL)` returns Calcite's and Xolve's plans, and where each part runs (as does `EXPLAIN` as a statement, §5h).
 
 On the Python side (`xolve-flight/python/`):
 * `xolve_flight.Xolve`: `query(sql)` gives a `pyarrow.Table`, plus `explain` and `tables`;
@@ -3277,7 +3297,7 @@ It is the third of Xolve's roles in the AI stack ([PITCH](PITCH.md#xolve-in-the-
 **What it offers.** `XolveMcpServer` uses the MCP Java SDK 2.2.1 over stdio, as clients launch
 servers. It has three read-only tools, annotated read-only, idempotent and closed-world:
 * `list_tables`: each table's columns with SQL types and nullability, its row count and its files;
-* `explain`: Calcite's plan and the plan Xolve runs;
+* `explain`: Calcite's plan, the plan Xolve runs, and where each part of it runs and why (§5h);
 * `query`: SQL in, rows out. A `limit` (default 100, capped by the server's `maxRows`) bounds what
   reaches the agent's context, and the server says when rows were held back ("aggregate in SQL").
   The result also carries the column names, the row count, the time, the backend and Xolve's plan.
@@ -4489,9 +4509,9 @@ builds on.
      default, and TIMESTAMP and the parts of dates under the Spark rule;
    * whole-number arithmetic and BIGINT columns are built in Xolve's own queries (§5zm). Next: the Spark rule's, and aggregates of DOUBLE fused into the kernel (§5d; filters and projections in double run on GPUs with fp64).
 6. **Drift-aware placement** is built (§4): drift-sensitive functions stay off the GPU unless drift
-   is allowed, except in a model's expressions. Still to do: a way to mark a model that arrives as
-   SQL (a hint or a registered function, so the Beam demo needn't allow all drift), and `EXPLAIN`
-   with reasons.
+   is allowed, except in a model's expressions. `EXPLAIN` gives where
+   each kernel runs, and why (§5h). Still to do: a way to mark a model that arrives as SQL (a hint or a registered function, so
+   the Beam demo needn't allow all drift).
 
 7. **Joins beyond the broadcast hash join** (§5u): Flink's lookup joins and DataFusion's hash joins
    handed over (Spark's `BroadcastHashJoinExec` and Calcite's joins are done, §5e, §5h); for Spark,

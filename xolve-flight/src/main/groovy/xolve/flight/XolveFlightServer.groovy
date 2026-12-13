@@ -53,7 +53,7 @@ import java.util.function.Consumer
  *   <li>{@code DoGet(ticket)}: runs it. Rows that come straight out of the kernels are compacted
  *   column by column on Arrow memory into the outgoing batch (no rows built); what follows a GROUP BY
  *   (a few rows) is written row by row</li>
- *   <li>{@code ListFlights}: the tables; {@code DoAction("explain", SQL)}: Calcite's and Xolve's plans</li>
+ *   <li>{@code ListFlights}: the tables; {@code DoAction("explain", SQL)}: Calcite's and Xolve's plans, and where each part runs (as {@code EXPLAIN} gives in rows)</li>
  * </ul>
  * <pre>
  *   XolveFlightServer.start(8815, [sales: '/data/sales'])
@@ -122,7 +122,7 @@ class XolveFlightServer extends NoOpFlightProducer implements AutoCloseable {
         VectorSchemaRoot root = VectorSchemaRoot.create(schema, allocator)
         try {
             listener.start(root)
-            if (plan.host.isEmpty()) columnar(plan, root, listener)
+            if (plan.host.isEmpty() && plan.explained == null) columnar(plan, root, listener)
             else rows(plan, root, listener)
             listener.completed()
         } catch (Exception e) {
@@ -149,7 +149,7 @@ class XolveFlightServer extends NoOpFlightProducer implements AutoCloseable {
             return
         }
         try {
-            listener.onNext(new Result(planned(sqlOf(action.body)).explain().getBytes(StandardCharsets.UTF_8)))
+            listener.onNext(new Result(planned(sqlOf(action.body)).explain(Query.backend(backend)).getBytes(StandardCharsets.UTF_8)))
             listener.onCompleted()
         } catch (RuntimeException e) {
             listener.onError(e)
@@ -157,7 +157,7 @@ class XolveFlightServer extends NoOpFlightProducer implements AutoCloseable {
     }
 
     void listActions(FlightProducer.CallContext context, FlightProducer.StreamListener<ActionType> listener) {
-        listener.onNext(new ActionType('explain', "SQL in, Calcite's plan and Xolve's plan out"))
+        listener.onNext(new ActionType('explain', "SQL in, Calcite's plan and Xolve's out, with where each part runs and why"))
         listener.onCompleted()
     }
 

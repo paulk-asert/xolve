@@ -405,6 +405,9 @@ class ParquetScan implements Scan, FilterableScan, WholeNumberScan, DecimalScan 
 
     Stats getStats() { stats }
 
+    /** what the pushed filter's statistics ruled out, or null */
+    String getPruning() { pruned ? pruned.substring(2) : null }
+
     List<Operator> getChildren() { [] }
 
     DeviceBatch next() {

@@ -125,7 +125,8 @@ class XolveMcpServerTest {
         def unknown = call('query', [sql: 'SELECT nope FROM sales'])
         assert unknown.isError() && text(unknown).contains('nope')
         // and the server is still there
-        assert !call('explain', [sql: 'SELECT region, COUNT(*) FROM sales GROUP BY region']).isError()
+        def plan = call('explain', [sql: 'SELECT region, COUNT(*) FROM sales GROUP BY region'])
+        assert !plan.isError() && text(plan).contains('Runs on ') && text(plan).contains('on the CPU')
     }
 
     @Test
