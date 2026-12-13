@@ -166,6 +166,22 @@ and aggregation are one generated kernel per batch, on the CPU or the GPU. The s
 [animated-flow-gif](https://github.com/jamescarr/animated-flow-gif) skill's scripts (the commands
 are in its header comment).
 
+`EXPLAIN` tells the same story, and settles "the CPU or the GPU". For that query over 4M rows, on a Mac whose
+GPU is there to use (the part that says where things run, with its longest lines cut):
+
+```
+Runs on tornado (its device has no fp64):
+  FusedAggregate[filter ((qty > 3.0) AND match(regions on region)), by region: SUM((price * regions.weight[region])), ...]:
+      on the CPU: it is cheap, at a cost of 8 a row: below 40, moving the columns costs more than the device saves
+    ParquetScan[4 file(s)]: on the JVM
+  regions, built into a table first (here taken to have one row for each region):
+    FilterProject[filter (weight > 0.5)]: on the CPU: it is cheap, at a cost of 1 a row ...
+      ParquetScan[1 file(s)]: on the JVM
+```
+
+The regions are filtered and built into a table, and the filter, the probe and the sum are one kernel. There is more
+in [EXAMPLES.md](EXAMPLES.md#why-a-query-runs-where-it-does).
+
 ## Layout
 
 | Path | What |

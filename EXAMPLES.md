@@ -168,9 +168,47 @@ GROUP BY s.region` is a single fused kernel on the CPU or the GPU. What Xolve ca
 (other joins, comparisons of two string columns, whole numbers that might not fit 64 bits) is **refused with the reason**, never
 approximated. `cents * 0.01` is exact, and so is its sum, as is arithmetic on DECIMAL columns. `STDDEV` and `VARIANCE` are exact to about 12 digits, however far from zero the values are. Calcite's own row-at-a-time engine
 runs every test query too, and the answers agree.
+[§5h](DESIGN.md#5h-built-sql-through-apache-calcite-xolve-sql)
 
-`EXPLAIN SELECT ...` (or `sql.explain(query)`) says where each part would run, and why, without running it:
-`FilterProject[...]: on the CPU: it computes in DOUBLE, and the device has no fp64`.
+### Why a query runs where it does
+
+Put `EXPLAIN` before a query (or call `sql.explain(query)`, or `explain()` on a `Query`) and it says, without running it, where each part
+would run and why. This works from a JDBC, Flight SQL or MCP client too. A join that fuses, over 4M sales:
+
+```sql
+EXPLAIN SELECT s.region, SUM(s.price * r.weight) AS weighted, COUNT(*) AS n
+FROM sales s JOIN regions r ON s.region = r.region
+WHERE s.qty > 3 AND r.weight > 0.5 GROUP BY s.region
+```
+
+After Calcite's plan and Xolve's steps come the places (the longest lines are cut here):
+
+```
+Runs on tornado (its device has no fp64):
+  FusedAggregate[filter ((qty > 3.0) AND match(regions on region)), by region: SUM((price * regions.weight[region])), ...]:
+      on the CPU: it is cheap, at a cost of 8 a row: below 40 (-Dxolve.minGpuCost), moving the columns costs more than the device saves
+    ParquetScan[4 file(s)]: on the JVM
+  regions, built into a table first (here taken to have one row for each region):
+    FilterProject[filter (weight > 0.5)]: on the CPU: it is cheap, at a cost of 1 a row ...
+      ParquetScan[1 file(s)]: on the JVM
+```
+
+It is one kernel, the one drawn in the [README](README.md), and too cheap to be worth a trip to the GPU. This one doesn't fuse, because of a string:
+
+```sql
+EXPLAIN SELECT region, SUM(price * 1.1) AS marked_up FROM sales WHERE category = 'books' GROUP BY region
+```
+
+```
+Runs on tornado (its device has no fp64):
+  HashAggregate[by [region]: [a1]]: on the JVM, not fused into a kernel: the query tests category, a string, before it
+    FilterProject[filter (#str0 == 1:int), compute [e0]]: on the CPU: it is cheap, at a cost of 2 a row ...
+      StringPredicates[(category == 'books')]: on the JVM, as kernels read numbers: once for each distinct string where the file has a dictionary
+        ParquetScan[4 file(s)]: on the JVM
+```
+
+Other reasons it gives: the kernel computes in DOUBLE and the device can't, it calls a function whose last digits may differ there, or a GROUP BY
+has two keys, or one with too many values. The plan and the run ask the same code, so they agree.
 [§5h](DESIGN.md#5h-built-sql-through-apache-calcite-xolve-sql)
 
 ### Spatial, as Wayang and Sedona answer it
