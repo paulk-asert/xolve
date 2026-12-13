@@ -393,6 +393,32 @@ class XolveSqlTest {
         assert said.contains('SUBSTRING(s FROM 2) AS') && said.contains('CHAR_LENGTH(s) AS')
     }
 
+    /** constants in any script: Calcite's own default is ISO-8859-1, so plain Groovy says what's right */
+    @Test
+    void constantsInAnyScript() {
+        def words = ['日本', '日本語', 'Ελλάδα', 'ça', 'Œuvre', '😀', 'plain', null, "it's 日本", 'Straße', '日', 'ÿ', 'Ā']
+        write(dir.resolve('scripts.parquet'), 'message f { required int32 id; optional binary s (UTF8); }', words.withIndex().collect { w, int i -> [id: i, s: w] })
+        def sql = new XolveSql().table('scripts', dir.resolve('scripts.parquet'))
+        def ids = { String where -> sql.execute("SELECT id FROM scripts WHERE $where".toString(), new CpuBackend()).rows*.get(0) }
+        def utf8 = { String s -> s.getBytes('UTF-8').collect { it & 0xff } }
+        def below = { String a, String b -> def x = utf8(a), y = utf8(b); int i = 0; while (i < x.size() && i < y.size() && x[i] == y[i]) i++; i < x.size() && i < y.size() ? x[i] < y[i] : x.size() < y.size() }
+        Map<String, Closure> cases = ["s = '日本'": { it == '日本' }, "'日本' = s": { it == '日本' }, "s <> '日本'": { it != '日本' }, "s IN ('Ελλάδα', '😀', 'ça', 'x')": { it in ['Ελλάδα', '😀', 'ça'] },
+                 "s LIKE '日本%'": { it.startsWith('日本') }, "s NOT LIKE '%語'": { !it.endsWith('語') }, "s LIKE '日_'": { it == '日本' }, "s = 'it''s 日本'": { it == "it's 日本" },
+                 "s = _UTF8'日本'": { it == '日本' }, "s = U&'\\65E5\\672C'": { it == '日本' }, "s = 'plain' AND s <> '日'": { it == 'plain' }, "s = '日本' AND s = '日本語'": { false },
+                 "s < 'Ā'": { below(it, 'Ā') }, "s >= '日'": { !below(it, '日') }, "s BETWEEN 'ÿ' AND '日本'": { !below(it, 'ÿ') && !below('日本', it) },
+                 "LOWER(s) = 'œuvre'": { it == 'Œuvre' }, "SUBSTRING(s FROM 1 FOR 1) = '日'": { it.startsWith('日') }, "TRIM(TRAILING '語' FROM s) = '日本'": { it in ['日本', '日本語'] },
+                 "CASE WHEN s = '日本' THEN 1 ELSE 0 END = 1": { it == '日本' }, "'日本' = '日本'": { true }, "s = CAST('日本' AS VARCHAR(10))": { it == '日本' }]
+        cases.each { String where, Closure keep ->
+            assert ids(where) == words.findIndexValues { w -> w == null ? where == "'日本' = '日本'" : keep(w) }.collect { it as int }, where
+        }
+        assert sql.execute('SELECT s, COUNT(*) AS n FROM scripts GROUP BY s HAVING s = \'日本\'', new CpuBackend()).rows == [['日本', 1L]]
+        assert sql.execute(XolveSql.bind('SELECT id FROM scripts WHERE s = ?', ['Ελλάδα']), new CpuBackend()).rows == [[2]]
+        assert sql.execute("SELECT a.id, b.id FROM scripts a JOIN scripts b ON a.s = b.s WHERE b.s = '日本語'", new CpuBackend()).rows == [[1, 1]]
+        // and what is said about a plan is as it was
+        def said = sql.explain("SELECT s, CASE WHEN s = 'it''s _U' THEN 1 END AS c FROM scripts WHERE s = '日本' OR s LIKE 'ça%'")
+        assert said.contains(", '日本')") && said.contains("'it''s _U'") && !said.contains('CHARACTER SET') && !said.contains('UTF')
+    }
+
     @Test
     void refusalsSayWhy() {
         // strings beyond a column against constants: two string columns, a function of a string

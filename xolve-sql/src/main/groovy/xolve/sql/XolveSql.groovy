@@ -414,7 +414,7 @@ class XolveSql {
                         // dates truncated, added to and counted between, with one meaning each
                         DateFunctions.TABLE))
                 .build()
-        def planner = Frameworks.getPlanner(config)
+        def planner = new Utf8Planner(config)
         RelNode rel
         try {
             rel = planner.rel(planner.validate(times(planner.parse(sql)))).project()
@@ -530,7 +530,7 @@ class XolveSql {
 
     Plan plan(String sql) {
         RelNode rel = rel(sql)
-        def plan = new Plan(sql: sql, calcitePlan: RelOptUtil.toString(rel))
+        def plan = new Plan(sql: sql, calcitePlan: Utf8Planner.describe(rel))
         def frame = translate(rel, plan)
         if (memoryBudget != null) plan.query.memory(memoryBudget)   // a join's build side inherits it
         if (plan.fields == null) plan.fields = frame.fields

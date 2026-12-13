@@ -68,7 +68,7 @@ class Combine {
                 b.build()
             }
         })
-        def planner = Frameworks.getPlanner(Frameworks.newConfigBuilder().defaultSchema(schema)
+        def planner = new xolve.sql.Utf8Planner(Frameworks.newConfigBuilder().defaultSchema(schema)
                 .operatorTable(SqlOperatorTables.chain(SqlStdOperatorTable.instance(), DateFunctions.TABLE))
                 .parserConfig(SqlParser.config().withLex(Lex.JAVA).withQuoting(Quoting.DOUBLE_QUOTE).withCaseSensitive(false)).build())
         try {

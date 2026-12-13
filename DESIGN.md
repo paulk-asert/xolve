@@ -3104,6 +3104,9 @@ Over 4M rows on the CPU, best of 12: a range of timestamps 30 ms, `EXTRACT(HOUR 
 (12 ms for a filter on a float), a GROUP BY hour 124 ms, the latest ten rows 97 ms. That last one took 638 ms at
 first: in rows that are already in time order, each one enters the heap.
 
+**Constants in any script.** Calcite takes strings to be ISO-8859-1, and refused `WHERE name = '日本'`. Its setting for
+that belongs to the whole JVM, so Xolve leaves it alone, and its planner (`Utf8Planner`) has a type factory that says UTF-8.
+
 **Functions of strings** (`LOWER`, `UPPER`, `SUBSTRING`, `TRIM` and `CHAR_LENGTH`; `Query.lower(output, input)` and so on) add a column on the host (`StringFunctionOperator`), and what follows
 treats it as any other: filters, GROUP BY, joins, output. A length is an INT, which the kernels compute with. Where the scan has the strings' codes, each distinct one
 is converted once: about 40 ms more over 4M rows. The case rules are Java's for no particular locale, as Calcite has
