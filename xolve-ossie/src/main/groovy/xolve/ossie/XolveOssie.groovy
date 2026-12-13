@@ -105,6 +105,15 @@ class XolveOssie {
         lowered.parts.each { Part p ->
             if (!p.distinct) return
             def r = sql.execute(p.sql, backend)
+            if (p.distinct == 'PERCENTILE') {
+                Map<List<Object>, TreeMap<Object, Long>> counted = [:]
+                r.rows.each { List<Object> row ->
+                    if (row[n] != null) counted.computeIfAbsent(normal(row.take(n))) { new TreeMap<Object, Long>() }.merge(normal([row[n]])[0], ((Number) row[n + 1]).longValue()) { Long a, Long b -> a + b }
+                }
+                types[p.names[0]] = p.continuous ? SqlTypeName.DOUBLE : r.plan.types[n]
+                values[p.names[0]] = counted.collectEntries { List<Object> key, TreeMap<Object, Long> v -> [(key): percentile(v, p)] } as Map<List<Object>, Object>
+                return
+            }
             Map<List<Object>, Set<Object>> found = [:]
             r.rows.each { List<Object> row ->
                 if (row[n] != null) found.computeIfAbsent(normal(row.take(n))) { new HashSet<Object>() } << normal([row[n]])[0]
@@ -126,6 +135,25 @@ class XolveOssie {
         }
     }
 
+    /**
+     * A percentile of values, given how often each is there: the one at that place in order, or (continuous)
+     * between the two nearest. The fraction is kept as written, as 0.7 * 10 in binary is a little over 7.
+     */
+    private static Object percentile(TreeMap<Object, Long> counted, Part p) {
+        if (p.continuous && !(counted.firstKey() instanceof Number)) throw OssieException.declined('a median or PERCENTILE_CONT of something other than numbers')
+        long total = (long) counted.values().sum(0L)
+        def sorted = (p.descending ? counted.descendingMap() : counted).entrySet()
+        def at = { long place ->
+            long passed = 0
+            sorted.find { passed += it.value; passed > place }.key
+        }
+        if (!p.continuous) return at(Math.max(1L, (p.fraction * total).setScale(0, java.math.RoundingMode.CEILING).longValueExact()) - 1)
+        def place = p.fraction * (total - 1)
+        long below = place.longValue()
+        double low = ((Number) at(below)).doubleValue(), between = (place - below).doubleValue()
+        between == 0d ? low : low + between * (((Number) at(below + 1)).doubleValue() - low)
+    }
+
     /** values to compare as SQL does, NULLs equal and 0.0 the same as -0.0 */
     private static List<Object> normal(List<Object> values) {
         values.collect { Object v -> v instanceof Double ? (Object) ((double) v + 0d) : v instanceof Float ? (Object) (((Float) v).floatValue() + 0f) : v }
@@ -139,7 +167,7 @@ class XolveOssie {
             Map<String, SqlTypeName> types = [:]
             lowered.parts.each { Part p ->
                 def planned = sql.plan(p.sql).types
-                p.names.eachWithIndex { String n, int i -> types[n] = p.distinct == 'COUNT' ? SqlTypeName.BIGINT : planned[lowered.dimensions + i] }
+                p.names.eachWithIndex { String n, int i -> types[n] = p.distinct == 'COUNT' ? SqlTypeName.BIGINT : p.continuous ? SqlTypeName.DOUBLE : planned[lowered.dimensions + i] }
             }
             new Combine(types, lowered.metrics)
         }
@@ -241,10 +269,13 @@ class XolveOssie {
         int dimensions
     }
 
-    /** one of several queries: a row for each group, of the dimensions and then the parts named; or for a DISTINCT, of a value to count or sum */
+    /** one of several queries: a row for each group, of the dimensions and then the parts named; or for a DISTINCT or a PERCENTILE, of each value there, and how often */
     @CompileStatic
     static class Part {
         String home, sql, distinct
+        /** a percentile's */
+        BigDecimal fraction
+        boolean continuous, descending
         List<String> names = []
     }
 
@@ -353,9 +384,12 @@ class XolveOssie {
 
         // what is right, but more than this does
         wanted.each { if (!homes[it]) throw OssieException.declined(model.resolveMetric(it.ref).expression == null ? "metric ${it.text} has no portable expression" : "metric ${it.text} has no aggregate") }
-        def distinct = wanted.any { Entry e -> aggregates(e.ref).any { it.DISTINCT() } }
+        def distinct = wanted.any { Entry e -> aggregates(e.ref).any { byValue(it) } }
         from.size() == 1 && !distinct ? whole(dimensions, wanted, filter, from[0], joins[from[0]]) : parts(dimensions, wanted, filter, joins)
     }
+
+    /** whether an aggregate is worked out here, from each value there is, not by SQL */
+    private static boolean byValue(FunctionCallContext c) { c.DISTINCT() || Expression.isPercentile(c) }
 
     /** a metric's aggregates, those of the dataset's metrics it evaluates among them */
     private List<FunctionCallContext> aggregates(List<String> metric) {
@@ -451,6 +485,23 @@ class XolveOssie {
         { List<String> r -> field.call(set ? inDataset(set, r) : r) } as Function<List<String>, String>
     }
 
+    /** what a MEDIAN or a percentile is of, its fraction and order put in the part; null if it is written another way */
+    private static OssieExpressionParser.ExprContext percentileOf(FunctionCallContext c, String fn, Part part) {
+        part.distinct = 'PERCENTILE'
+        part.continuous = fn != 'PERCENTILE_DISC'
+        if (c.expr().size() != 1) return null
+        if (fn == 'MEDIAN') {
+            part.fraction = 0.5
+            return c.withinGroup() ? null : c.expr(0)
+        }
+        String p = c.expr(0).text
+        if (c.withinGroup()?.sortItem()?.size() != 1 || !(p ==~ /\d*\.?\d+/) || new BigDecimal(p) > 1) return null
+        part.fraction = new BigDecimal(p)
+        def order = c.withinGroup().sortItem(0)
+        part.descending = order.direction?.text?.equalsIgnoreCase('DESC')       // NULLs don't count, wherever they sort
+        order.expr()
+    }
+
     /** a query for each dataset aggregated, and one for each DISTINCT, which are grouped by the value too */
     private Lowered parts(List<Entry> dimensions, List<Entry> wanted, Expression filter, Map<String, List<Step>> joins) {
         Map<String, String> names = new LinkedHashMap<>()        // an aggregate, with its dataset, to its part's name
@@ -466,21 +517,24 @@ class XolveOssie {
             }
         }
         List<Part> parts = joins.collect { String home, List<Step> steps ->
-            def mine = found.findAll { it.value[0] == home && !((FunctionCallContext) it.value[1]).DISTINCT() }
+            def mine = found.findAll { it.value[0] == home && !byValue((FunctionCallContext) it.value[1]) }
             String text = select(dimensions, filter, home, steps, { Closure<String> field ->
                 // a DISTINCT's groups come from here too, so there is always something to select
                 (mine.collect { String name, List p -> "${Expression.toSql((FunctionCallContext) p[1], reading(field, (String) p[2]), null)} AS $name".toString() } ?: ['COUNT(*) AS n']) as List<String>
             })
             new Part(home: home, sql: text, names: mine.keySet().toList())
         }
-        found.findAll { ((FunctionCallContext) it.value[1]).DISTINCT() }.each { String name, List p ->
+        found.findAll { byValue((FunctionCallContext) it.value[1]) }.each { String name, List p ->
             def c = (FunctionCallContext) p[1]
             String fn = Expression.name(c)
-            if (!(fn in ['COUNT', 'SUM']) || c.expr().size() != 1) throw OssieException.declined("Xolve doesn't translate ${Expression.source(c)}")
-            def value = { Closure<String> field -> Expression.toSql(c.expr(0), reading(field, (String) p[2]), null) }
+            def part = new Part(home: (String) p[0], distinct: fn, names: [name])
+            def of = c.DISTINCT() ? (fn in ['COUNT', 'SUM'] && c.expr().size() == 1 ? c.expr(0) : null) : percentileOf(c, fn, part)
+            if (of == null) throw OssieException.declined("Xolve doesn't translate ${Expression.source(c)}")
+            def value = { Closure<String> field -> Expression.toSql(of, reading(field, (String) p[2]), null) }
             def keep = c.filterClause() ? { Closure<String> field -> Expression.toSql(c.filterClause().expr(), reading(field, (String) p[2]), null) } : null
-            parts << new Part(home: (String) p[0], distinct: fn, names: [name],
-                    sql: select(dimensions, filter, (String) p[0], joins[(String) p[0]], { Closure<String> field -> ["${value(field)} AS v".toString()] }, keep, value))
+            String count = part.distinct == 'PERCENTILE' ? ', COUNT(*) AS n' : ''
+            part.sql = select(dimensions, filter, part.home, joins[part.home], { Closure<String> field -> ["${value(field)} AS v$count".toString()] }, keep, value)
+            parts << part
         }
         new Lowered(columns: (dimensions + wanted).collect { Entry e -> e.column }, joins: joins.values().flatten().unique() as List<Step>, parts: parts, metrics: metrics, counts: counts,
                 dimensions: dimensions.size(), sql: (parts*.sql + ["-- then, for each group: ${metrics.join(', ')}".toString()]).join(';\n'))

@@ -116,8 +116,8 @@ class XolveMcpServerTest {
 
     @Test
     void refusalsAndErrorsAreToolErrorsWithTheReason() {
-        def refused = call('query', [sql: "SELECT COUNT(*) FROM sales WHERE UPPER(category) = 'BOOKS'"])
-        assert refused.isError() && text(refused).startsWith("Xolve can't run this:") && text(refused).contains('UPPER')
+        def refused = call('query', [sql: "SELECT COUNT(*) FROM sales WHERE INITCAP(category) = 'Books'"])
+        assert refused.isError() && text(refused).startsWith("Xolve can't run this:") && text(refused).contains('INITCAP')
         def explained = call('explain', [sql: 'SELECT id * 2 FROM sales'])
         assert explained.isError() && text(explained).contains('integer arithmetic')
         def unknown = call('query', [sql: 'SELECT nope FROM sales'])

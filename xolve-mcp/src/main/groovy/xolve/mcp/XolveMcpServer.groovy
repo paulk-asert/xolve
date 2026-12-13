@@ -71,7 +71,7 @@ class XolveMcpServer {
         Call list_tables first. Write standard SQL (Apache Calcite): identifiers as written, double quotes
         to quote them, string literals in single quotes, DATE '2026-01-31' for dates.
         If Xolve can't run a query exactly, the tool returns an error that starts "Xolve can't run this:"
-        and says why (for example a function of a string, or integer arithmetic): rephrase the query
+        and says why (for example a substring, or integer arithmetic): rephrase the query
         within what it accepts, or say so; never present a refused query's numbers.
         Use explain to see the plan Xolve would run. Results are limited (see the limit argument):
         aggregate in SQL rather than fetching rows.
@@ -140,7 +140,7 @@ class XolveMcpServer {
                     [type: 'object', properties: which + [
                             metrics   : names('metrics, such as orders.total_revenue'),
                             dimensions: names('fields to group by, such as customers.region; each metric must reach their datasets'),
-                            filters   : names("at most one condition on the fields of one dataset, such as customers.region = 'EAST' AND customers.age > 30"),
+                            filters   : names("at most one condition on the fields of one dataset, such as customers.region = 'EAST' AND customers.age > 30. A value that is missing is NULL: test for it with IS NULL or IS NOT NULL, not with = 'None' or = ''"),
                             limit     : [type: 'integer', description: "rows to return (default 100, at most $maxRows)".toString()]],
                      required: (which ? ['model'] : []) + ['metrics']]) { Map args ->
                 queryMetrics(pick(args), args.findAll { it.key != 'limit' && it.key != 'model' }, args.limit == null ? 100 : ((Number) args.limit).intValue())

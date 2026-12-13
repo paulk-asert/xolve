@@ -88,6 +88,20 @@ class XolveSqlTest {
         "SELECT id, sold_on FROM orders WHERE sold_on >= DATE '2026-02-01' AND sold_on < DATE '2026-03-01'",
         "SELECT sold_on, SUM(amount) AS s, COUNT(*) AS n FROM orders WHERE sold_on BETWEEN DATE '2026-01-10' AND DATE '2026-01-20' GROUP BY sold_on",
         'SELECT COUNT(*) AS n FROM orders WHERE sold_on IS NULL',
+        // parts of dates, and dates truncated: in SELECT, WHERE, GROUP BY, CASE, aggregated, and after a GROUP BY
+        'SELECT id, EXTRACT(YEAR FROM sold_on) AS y, EXTRACT(QUARTER FROM sold_on) AS q, MONTH(sold_on) AS m, EXTRACT(DAY FROM sold_on) AS d, EXTRACT(DOY FROM sold_on) AS n, EXTRACT(ISODOW FROM sold_on) AS w FROM orders',
+        'SELECT EXTRACT(MONTH FROM sold_on) AS m, SUM(amount) AS s, COUNT(*) AS n FROM orders GROUP BY EXTRACT(MONTH FROM sold_on)',
+        'SELECT FLOOR(sold_on TO MONTH) AS m, COUNT(*) AS n FROM orders WHERE YEAR(sold_on) = 2026 AND MONTH(sold_on) IN (1, 3) GROUP BY FLOOR(sold_on TO MONTH) ORDER BY m DESC',
+        'SELECT id, FLOOR(sold_on TO YEAR) AS y, FLOOR(sold_on TO QUARTER) AS q FROM orders WHERE id < 400',
+        'SELECT SUM(CASE WHEN EXTRACT(ISODOW FROM sold_on) > 5 THEN amount ELSE 0 END) AS weekend, MIN(sold_on) AS lo, MAX(sold_on) AS hi FROM orders',
+        'SELECT sold_on, EXTRACT(DAY FROM sold_on) AS d, COUNT(*) AS n FROM orders GROUP BY sold_on HAVING EXTRACT(MONTH FROM sold_on) = 2',
+        // strings in another case: filtered, grouped, returned, in a join's other side
+        "SELECT id, UPPER(category) AS u FROM sales WHERE LOWER(category) = 'books' AND id < 5000",
+        "SELECT LOWER(review) AS r, COUNT(*) AS n FROM sales GROUP BY LOWER(review)",
+        "SELECT COUNT(*) AS n FROM sales WHERE LOWER(review) LIKE '%late%' OR UPPER(category) IN ('TOYS', 'MUSIC') AND price > 100",
+        "SELECT UPPER(r.name) AS u, COUNT(*) AS n FROM sales s JOIN regions r ON s.region = r.region WHERE LOWER(r.name) <> 'region 3' GROUP BY UPPER(r.name)",
+        "SELECT id, LOWER(word) AS l, UPPER(word) AS u FROM words",
+        "SELECT id FROM words WHERE LOWER(word) = 'straße' OR UPPER(word) = 'ÇA'",
     ]
 
     @BeforeAll
@@ -113,13 +127,42 @@ class XolveSqlTest {
         def start = java.time.LocalDate.of(2026, 1, 1)
         write(dir.resolve('orders.parquet'), 'message orders { required int32 id; optional int32 sold_on (DATE); required float amount; }',
                 (0..<2000).collect { int i -> [id: i, sold_on: i % 13 == 0 ? null : (Object) (int) start.plusDays(i % 75).toEpochDay(), amount: (Object) (float) (i % 40)] })
+        // cases that differ from a byte at a time: ß has no one-letter capital, İ lowers to two characters, Σ depends on where it is
+        write(dir.resolve('words.parquet'), 'message words { required int32 id; optional binary word (UTF8); }',
+                ['Straße', 'STRASSE', 'straße', 'ça', 'ÇA', 'İstanbul', 'ΣΊΣΥΦΟΣ', 'plain', 'MiXeD 42', '', null, 'ǅ', '日本'].withIndex().collect { w, int i -> [id: i, word: w] })
         engine = tables(new XolveSql())
     }
 
     static XolveSql tables(XolveSql sql) {
         sql.table('sales', dir.resolve('sales')).table('regions', dir.resolve('regions.parquet')).table('targets', dir.resolve('targets.parquet'))
                 .table('promos', dir.resolve('promos.parquet')).table('cats', dir.resolve('cats.parquet')).table('ids64', dir.resolve('ids64.parquet'))
-                .table('places', dir.resolve('places.parquet')).table('orders', dir.resolve('orders.parquet'))
+                .table('places', dir.resolve('places.parquet')).table('orders', dir.resolve('orders.parquet')).table('words', dir.resolve('words.parquet'))
+    }
+
+    @Test
+    void nothingOfAnyType() {
+        assert engine.execute('SELECT MIN(sold_on) AS lo, COUNT(*) AS n FROM orders WHERE FALSE', new CpuBackend()).rows == [[null, 0L]]
+        assert engine.execute('SELECT sold_on, COUNT(*) AS n FROM orders WHERE FALSE GROUP BY sold_on', new CpuBackend()).rows == []
+        assert engine.execute('SELECT SUM(id) AS s, MAX(id) AS hi FROM ids64 WHERE FALSE', new CpuBackend()).rows == [[null, null]]
+        assert engine.execute("SELECT DATE '2026-02-01' AS d", new CpuBackend()).rows == [[java.time.LocalDate.of(2026, 2, 1)]]
+    }
+
+    @Test
+    void xolvesOwnDateFunctions() {
+        def days = (0..<2000).findAll { it % 13 != 0 }.collect { java.time.LocalDate.of(2026, 1, 1).plusDays(it % 75) }
+        def one = { String e -> engine.execute("SELECT $e AS v, COUNT(*) AS n FROM orders WHERE sold_on IS NOT NULL GROUP BY $e", new CpuBackend()).rows.collectEntries { [it[0], it[1]] } }
+        def by = { Closure c -> days.groupBy(c).collectEntries { k, v -> [k, v.size() as long] } }
+        assert one("XOLVE_DATE_TRUNC('week', sold_on)") == by { it.with(java.time.DayOfWeek.MONDAY) }
+        assert one("XOLVE_DATE_TRUNC('MONTH', sold_on)") == by { it.withDayOfMonth(1) }
+        assert one("XOLVE_DATEADD('month', 1, sold_on)") == by { it.plusMonths(1) }
+        assert one("XOLVE_DATEADD('week', -2, sold_on)") == by { it.minusWeeks(2) }
+        // boundaries, not whole months elapsed
+        assert one("XOLVE_DATEDIFF('month', DATE '2025-12-31', sold_on)") == by { it.monthValue }
+        assert engine.execute("SELECT XOLVE_DATEDIFF('year', DATE '2015-12-31', DATE '2016-01-01') AS v FROM orders LIMIT 1", new CpuBackend()).rows == [[1]]
+        def refused = { String e -> org.junit.jupiter.api.Assertions.assertThrows(RexToXolve.Refused) { engine.execute("SELECT $e AS v FROM orders", new CpuBackend()) }.message }
+        assert refused("XOLVE_DATE_TRUNC('hour', sold_on)").contains('truncated to hour')
+        assert refused("XOLVE_DATEADD('day', id, sold_on)").contains("isn't a constant")
+        assert refused('EXTRACT(WEEK FROM sold_on)').contains('EXTRACT(WEEK FROM a DATE)')
     }
 
     @Test
@@ -184,7 +227,7 @@ class XolveSqlTest {
         props.setProperty('fun', 'standard,spatial')
         DriverManager.getConnection('jdbc:calcite:', props).withCloseable { conn ->
             def calcite = conn.unwrap(CalciteConnection)
-            ['sales', 'regions', 'targets', 'promos', 'cats', 'ids64', 'places', 'orders'].each { calcite.rootSchema.add(it, engine.tables[it]) }
+            ['sales', 'regions', 'targets', 'promos', 'cats', 'ids64', 'places', 'orders', 'words'].each { calcite.rootSchema.add(it, engine.tables[it]) }
             QUERIES.each { String sql ->
                 List<List<Object>> expected = []
                 calcite.createStatement().withCloseable { st ->
@@ -267,7 +310,8 @@ class XolveSqlTest {
     void refusalsSayWhy() {
         // strings beyond a column against constants: two string columns, a function of a string
         ['SELECT COUNT(*) FROM sales WHERE category = review': 'string comparison',
-         "SELECT COUNT(*) FROM sales WHERE UPPER(category) = 'BOOKS'": 'UPPER',
+         "SELECT COUNT(*) FROM sales WHERE INITCAP(category) = 'Books'": 'INITCAP',
+         "SELECT category FROM sales GROUP BY category HAVING LOWER(category) = 'books'": 'group by it instead',
          'SELECT id * 2 FROM sales': 'integer arithmetic',
          'SELECT a.id FROM sales a FULL JOIN regions b ON a.region = b.region': 'FULL join',
          'SELECT a.id FROM sales a JOIN regions b ON a.price = b.weight': 'integer and string keys',

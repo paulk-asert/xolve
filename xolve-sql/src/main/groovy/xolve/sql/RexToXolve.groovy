@@ -179,6 +179,8 @@ class RexToXolve {
         if (!(c.kind in [SqlKind.IS_NULL, SqlKind.IS_NOT_NULL]) && c.operands.any { kernelType(it.type) == 'vector' }) {
             throw new Refused("a vector is read only by a similarity function (COSINE_SIMILARITY, COSINE_DISTANCE, INNER_PRODUCT, L2_DISTANCE): $c")
         }
+        def date = DateFunctions.translate(c) { RexNode n -> translate(n).expr }
+        if (date != null) return new Typed(date, 'int')
         SqlKind kind = c.kind
         String type = kernelType(c.type)
         switch (kind) {

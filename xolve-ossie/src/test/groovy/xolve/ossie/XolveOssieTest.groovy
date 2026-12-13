@@ -27,6 +27,14 @@ datasets:
       - {name: price, expression: {sql: s_price}}
       - {name: net, expression: {sql: s_price * 0.5}}
       - {name: cents, expression: {sql: s_cents}}
+      - {name: day, expression: {sql: s_day}}
+      - {name: month, expression: {sql: "DATE_TRUNC('month', s_day)"}}
+      - {name: week, expression: {sql: "DATE_TRUNC('week', s_day)"}}
+      - {name: year, expression: {sql: YEAR(s_day)}}
+      - {name: weekday, expression: {sql: EXTRACT(DAYOFWEEK FROM s_day)}}
+      - {name: due, expression: {sql: 'DATEADD(month, 1, s_day)'}}
+      - {name: age, expression: {sql: "DATEDIFF(month, s_day, CAST('2026-02-01' AS DATE))"}}
+      - {name: kind, expression: {sql: LOWER(s_kind)}}
       - {name: elsewhere, expression: {nonportable_dialects: [{dialect: SNOWFLAKE, sql: s_id}]}}
     metrics:
       - {name: revenue, expression: {sql: SUM(price)}}
@@ -46,6 +54,13 @@ datasets:
       - {name: dear_shop_n, expression: {sql: COUNT(shop) FILTER (WHERE price > 99.5)}}
       - {name: dear_mean, expression: {sql: AVG(cents) FILTER (WHERE price > 99.5)}}
       - {name: middle, expression: {sql: MEDIAN(price)}}
+      - {name: middle_dear, expression: {sql: MEDIAN(price) FILTER (WHERE price > 90)}}
+      - {name: upper_quarter, expression: {sql: PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY cents)}}
+      - {name: tenth_day, expression: {sql: PERCENTILE_DISC(0.1) WITHIN GROUP (ORDER BY day DESC)}}
+      - {name: middle_of_middles, expression: {sql: (MEDIAN(price) + PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY price)) / 2}}
+      - {name: middle_day, expression: {sql: MEDIAN(day)}}
+      - {name: spread, expression: {sql: STDDEV(price)}}
+      - {name: weekend, expression: {sql: COUNT(*) FILTER (WHERE EXTRACT(DAYOFWEEK FROM day) > 5)}}
       - {name: pairs, expression: {sql: 'COUNT(DISTINCT shop, line)'}}
       - {name: foreign, expression: {nonportable_dialects: [{dialect: SNOWFLAKE, sql: SUM(x)}]}}
   - name: shops
@@ -105,7 +120,8 @@ metrics:
         shops = (0..<10).collect { [h_id: it, h_city: it == 9 ? null : it == 8 ? 99 : it % 5, h_name: "shop$it".toString(), h_rank: it % 4 == 0 ? null : it as double] }
         products = [(0..<4), (0..<3)].combinations().collect { int l, int z -> [p_line: l, p_size: z, p_label: "p$l-$z".toString()] }
         sales = (0..<ROWS).collect {
-            [s_id: it, s_shop: r.nextInt(50) == 0 ? null : r.nextInt(12), s_line: r.nextInt(5), s_size: r.nextInt(3),
+            [s_day: r.nextInt(30) == 0 ? null : (int) java.time.LocalDate.of(2023, 10, 5).plusDays(r.nextInt(900)).toEpochDay(), s_kind: r.nextInt(25) == 0 ? null : ['Web', 'WEB', 'web', 'Store', 'straße', 'STRASSE'][r.nextInt(6)],
+             s_id: it, s_shop: r.nextInt(50) == 0 ? null : r.nextInt(12), s_line: r.nextInt(5), s_size: r.nextInt(3),
              s_price: r.nextInt(20) == 0 ? null : (r.nextInt(10000) / 100f) as float, s_cents: 900_000 + r.nextInt(200_000)]
         }
         // shops 5 to 12: 0 to 4 have none, 12 isn't sold from; amounts of 0.0 and -0.0
@@ -117,7 +133,7 @@ metrics:
         save('raw.cities', 'required int32 c_id; required binary c_country (UTF8);', cities)
         save('raw.shops', 'required int32 h_id; optional int32 h_city; required binary h_name (UTF8); optional double h_rank;', shops)
         save('raw.products', 'required int32 p_line; required int32 p_size; required binary p_label (UTF8);', products)
-        save('raw.sales', 'required int32 s_id; optional int32 s_shop; required int32 s_line; required int32 s_size; optional float s_price; required int32 s_cents;', sales)
+        save('raw.sales', 'required int32 s_id; optional int32 s_shop; required int32 s_line; required int32 s_size; optional float s_price; required int32 s_cents; optional int32 s_day (DATE); optional binary s_kind (UTF8);', sales)
     }
 
     static Path save(String name, String columns, List<Map<String, Object>> rows, String file = name) {
@@ -141,7 +157,7 @@ metrics:
         assert a.rows.size() == groups.size()
         int k = a.columns.size() - metrics.size()
         a.rows.each { row ->
-            def g = groups[row.take(k)]
+            def g = groups[row.take(k).collect { it instanceof Long ? it.intValue() : it }]          // EXTRACT is a BIGINT
             assert g != null: "no group ${row.take(k)}"
             metrics.eachWithIndex { Closure m, int i ->
                 def want = m(g*.s), got = row[k + i]
@@ -203,6 +219,44 @@ metrics:
         assert groups.values().any { !dear(it) } && groups.values().any { dear(it) }
     }
 
+    static java.time.LocalDate day(Map s) { s.s_day == null ? null : java.time.LocalDate.ofEpochDay((int) s.s_day) }
+
+    @Test
+    void datesAsOssieHasThem() {
+        def n = [{ it.size() }]
+        check([dimensions: ['sales.month', 'sales.year'], metrics: ['sales.n', 'sales.weekend']], { [day(it.s)?.withDayOfMonth(1), day(it.s)?.year] },
+                [{ it.size() }, { it.count { day(it)?.dayOfWeek?.value > 5 } }])
+        check([dimensions: ['sales.week', 'sales.weekday'], metrics: ['sales.n']], { [day(it.s)?.with(java.time.DayOfWeek.MONDAY), day(it.s)?.dayOfWeek?.value] }, n)
+        check([dimensions: ['sales.due'], metrics: ['sales.n']], { [day(it.s)?.plusMonths(1)] }, n)            // 31 January's is the last of February
+        check([dimensions: ['sales.age'], metrics: ['sales.n']], { def d = day(it.s); [d == null ? null : (2026 - d.year) * 12 + 2 - d.monthValue] }, n)
+        check([metrics: ['sales.n'], filters: ["sales.day >= DATE '2024-02-29' AND sales.day < DATEADD(year, 1, DATE '2024-02-29') AND MONTH(sales.day) = 2"]],
+                { def d = day(it.s); d != null && d >= java.time.LocalDate.of(2024, 2, 29) && d < java.time.LocalDate.of(2025, 2, 28) && d.monthValue == 2 }, { [] }, n)
+    }
+
+    @Test
+    void aStringInLowerCase() {
+        check([dimensions: ['sales.kind'], metrics: ['sales.n']], { [it.s.s_kind?.toLowerCase(Locale.ROOT)] }, [{ it.size() }])
+        check([metrics: ['sales.n'], filters: ["sales.kind = 'web' OR UPPER(sales.kind) = 'STRASSE'"]], { it.s.s_kind?.toLowerCase(Locale.ROOT) in ['web', 'straße', 'strasse'] }, { [] }, [{ it.size() }])
+    }
+
+    @Test
+    void mediansAndPercentiles() {
+        def sorted = { List<Map> rows, String c -> rows*.get(c).findAll { it != null }.sort() }
+        def median = { List v -> !v ? null : v.size() % 2 ? (double) v[v.size().intdiv(2)] : ((double) v[v.size().intdiv(2) - 1] + (double) v[v.size().intdiv(2)]) / 2 }
+        check([dimensions: ['products.label', 'shops.name'], metrics: ['sales.middle', 'sales.middle_dear', 'sales.upper_quarter', 'sales.middle_of_middles', 'sales.n']], { [it.p?.p_label, it.h?.h_name] },
+                [{ median(sorted(it, 's_price')) }, { median(sorted(it, 's_price').findAll { it > 90 }) },
+                 { def v = sorted(it, 's_cents'); def at = 3 * (v.size() - 1); int lo = at.intdiv(4); v[lo] + (lo + 1 < v.size() ? (at % 4) / 4 * (v[lo + 1] - v[lo]) : 0) },
+                 { def v = sorted(it, 's_price'); v ? (median(v) + (double) v[(v.size() + 1).intdiv(2) - 1]) / 2 : null }, { it.size() }])
+        // an actual value, of any type: a date, counting back from the latest
+        def days = sales*.s_day.findAll { it != null }.sort().reverse()
+        assert shop().query(metrics: ['sales.tenth_day']).rows == [[java.time.LocalDate.ofEpochDay((int) days[(int) Math.ceil(days.size() / 10) - 1])]]
+        assert shop().query(metrics: ['sales.middle', 'sales.tenth_day'], filters: ['FALSE']).rows == [[null, null]]
+        // 0.7 of 10 values is 7 of them, though 0.7 * 10 is more in binary
+        def model = OssieModel.parse(MODEL.replace('MEDIAN(price)}', 'PERCENTILE_DISC(0.7) WITHIN GROUP (ORDER BY id)}'))
+        def ossie = new XolveOssie(model).table('raw.sales', tables['raw.sales'])
+        assert ossie.query(metrics: ['sales.middle'], filters: ['sales.id < 10']).rows == [[6]]
+    }
+
     @Test
     void distinctCountsAndSums() {
         check([dimensions: ['products.label'], metrics: ['sales.shops', 'sales.n', 'sales.dear_shops', 'sales.sizes']], { [it.p?.p_label] },
@@ -255,7 +309,7 @@ metrics:
 
     @Test
     void declinesWithTheReason() {
-        [pairs: 'COUNT(DISTINCT shop, line)', middle: 'MEDIAN', foreign: 'no portable expression'].each { String m, String why ->
+        [pairs: 'COUNT(DISTINCT shop, line)', spread: 'STDDEV', middle_day: 'other than numbers', foreign: 'no portable expression'].each { String m, String why ->
             def e = assertThrows(OssieException) { shop().query(metrics: ["sales.$m"]) }
             assert e.code == OssieException.DECLINED && e.message.contains(why)
         }

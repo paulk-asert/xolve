@@ -30,12 +30,12 @@ class McpDemo {
             call('list_tables', [:])
             call('query', [sql: "SELECT region, COUNT(*) AS orders, SUM(price * qty) AS revenue FROM sales " +
                     "WHERE category IN ('books', 'toys') AND review IS NULL AND price > 20 GROUP BY region ORDER BY revenue DESC LIMIT 3"])
-            call('query', [sql: "SELECT category, COUNT(*) AS n FROM sales WHERE UPPER(category) = 'BOOKS' GROUP BY category"])
+            call('query', [sql: "SELECT category, COUNT(*) AS n FROM sales WHERE INITCAP(category) = 'Books' GROUP BY category"])
             call('query', [sql: "SELECT category, COUNT(*) AS n FROM sales WHERE category = 'books' GROUP BY category"])
             // a metric the organization has defined, by name (xolve-ossie/examples/sales.ossie.yaml)
             call('list_metrics', [:])
             call('query_metrics', [metrics: ['sales.net_revenue', 'sales.sale_count'], dimensions: ['sales.region'], filters: ["sales.category IN ('books', 'toys')"], limit: 3])
-            call('query_metrics', [metrics: ['sales.median_price'], dimensions: ['sales.region']])
+            call('query_metrics', [metrics: ['sales.price_spread'], dimensions: ['sales.region']])
             client.closeGracefully()
         }
     }

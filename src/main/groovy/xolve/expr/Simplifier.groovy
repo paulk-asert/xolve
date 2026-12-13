@@ -56,6 +56,14 @@ class Simplifier {
                     if (folded != null) return new Lit(folded)
                 }
                 return new Call(c.function, args, c.type, c.model)
+            case DateFn:
+                def f = (DateFn) e
+                def args = f.args.collect { simplify(it) }
+                if (args.any { isNullLit(it) }) return new Lit(null, 'int')
+                if (args.every { it instanceof Lit }) {
+                    return new Lit(DateFn.eval(f.function, f.amount, ((Lit) args[0]).value.intValue(), args.size() > 1 ? ((Lit) args[1]).value.intValue() : 0), 'int')
+                }
+                return f.over(args)
             case Case:
                 return caseWhen((Case) e)
             default:

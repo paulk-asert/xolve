@@ -89,9 +89,9 @@ metrics:
         assert !r.isError(), text(r)
         def s = (Map) r.structuredContent(), t = text(r)
         def metrics = (s.metrics as List<Map>).collectEntries { [it.name, it] }
-        assert metrics.keySet() == ['sales.gross_revenue', 'sales.net_revenue', 'sales.sale_count', 'sales.average_basket', 'sales.median_price'] as Set
+        assert metrics.keySet() == ['sales.gross_revenue', 'sales.net_revenue', 'sales.sale_count', 'sales.average_basket', 'sales.median_price', 'sales.price_spread'] as Set
         assert metrics['sales.net_revenue'].ai_context.synonyms.contains('turnover') && metrics['sales.net_revenue'].desired_direction == 'higher_is_better'
-        assert !metrics['sales.net_revenue'].unavailable && metrics['sales.median_price'].unavailable.contains('MEDIAN')
+        assert !metrics['sales.net_revenue'].unavailable && !metrics['sales.median_price'].unavailable && metrics['sales.price_spread'].unavailable.contains('STDDEV')
         assert !(s.dimensions as List<Map>)*.name.contains('sales.id')                     // hidden
         assert t.contains('instructions: Revenue is always net_revenue') && t.contains('also called revenue, sales, turnover') && t.contains('NOT AVAILABLE HERE')
 
@@ -125,8 +125,8 @@ metrics:
         assert e.isError() && text(e).startsWith('E_NO_PATH:')
         e = call('query_metrics', [model: 'sales_model', metrics: ['sales.profit']])
         assert e.isError() && text(e).startsWith('E_NAME_NOT_FOUND:')
-        e = call('query_metrics', [model: 'sales_model', metrics: ['sales.median_price']])
-        assert e.isError() && text(e).startsWith("Xolve can't run this:") && text(e).contains('MEDIAN')
+        e = call('query_metrics', [model: 'sales_model', metrics: ['sales.price_spread']])
+        assert e.isError() && text(e).startsWith("Xolve can't run this:") && text(e).contains('STDDEV')
         e = call('list_metrics', [model: 'nothing'])
         assert e.isError()
         // hidden isn't secret: it can still be named

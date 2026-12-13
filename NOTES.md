@@ -340,6 +340,8 @@ roadmap item 11 has what Xolve would need.
   compiles to `Closure.getProperty` (in 4, and still in an instance method, to a direct call), about ten times
   slower in a loop. `ClassName.D`, a private field or a local avoids it. §5zza's reference k-means took over an
   hour that way; with a local and a plain loop the whole demo takes 4 minutes.
+* *`./gradlew run` starts every module's `run`*, the MCP server's among them, which waits for its input for ever. The
+  demo, and the sales files in `build/sales`, are `:runCpu` or `:runGpu`. And `clean` takes `build/`'s data and tools too.
 * *Gradle says the directory "does not contain a Gradle build"* when `settings.gradle` is there: seen once, on a
   very busy machine, from a daemon with a stale view of the files. `--no-daemon --no-watch-fs` got past it.
 * *INTEGER aggregates were wrong past 2^24 until December 2026.* The fused kernel folds in float, and nothing kept

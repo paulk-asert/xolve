@@ -164,6 +164,17 @@ class Query {
         this
     }
 
+    /** {@code output}: the string column {@code input} in lower case (SQL's LOWER), to filter, group by or return */
+    Query lower(String output, String input) { stringCase(output, input, false) }
+
+    /** {@code output}: the string column {@code input} in upper case */
+    Query upper(String output, String input) { stringCase(output, input, true) }
+
+    private Query stringCase(String output, String input, boolean upper) {
+        steps << ([kind: 'stringcase', output: output, input: input, upper: upper] as Map<String, Object>)
+        this
+    }
+
     /** {@code output}: a vector column of the model's embeddings of the string column {@code input} */
     Query embed(String output, String input, xolve.ai.TextEmbedder model) {
         steps << [kind: 'embed', output: output, input: input, model: model]
@@ -406,6 +417,7 @@ class Query {
     /** how far from 0 an INTEGER expression's values can be, by the scan's statistics (infinite if they don't say); null if it isn't an INTEGER */
     private static Double magnitude(Expr e, Scan scan) {
         if (e instanceof JoinValue) return ((JoinValue) e).table.column(((JoinValue) e).column).type == 'int' ? Double.POSITIVE_INFINITY : null
+        if (e instanceof xolve.expr.DateFn) return Double.POSITIVE_INFINITY
         if (e instanceof xolve.expr.Lit) {
             def v = ((xolve.expr.Lit) e).value
             return v instanceof Integer || (v instanceof Number && ((xolve.expr.Lit) e).type == 'int') ? Math.abs(((Number) v).doubleValue()) : null
@@ -505,6 +517,7 @@ class Query {
                     break
                 case 'enrich':
                 case 'embed':
+                case 'stringcase':
                     plan << step
                     current?.add((String) step.output)
                     break
@@ -534,7 +547,12 @@ class Query {
             changed = false
             for (int i = 0; i + 1 < plan.size() && !changed; i++) {
                 def a = plan[i], b = plan[i + 1]
-                if (a.kind == 'classify' && b.kind == 'filter' && !((Expr) b.expr).columns.any { it in classifyOutputs(a) }) {
+                if (a.kind == 'stringcase' && b.kind == 'filter' && !((Expr) b.expr).columns.contains(a.output)) {
+                    // a filter that doesn't read the converted strings goes first: fewer to convert, and it fuses or prunes
+                    plan[i] = b
+                    plan[i + 1] = a
+                    changed = true
+                } else if (a.kind == 'classify' && b.kind == 'filter' && !((Expr) b.expr).columns.any { it in classifyOutputs(a) }) {
                     // the cheap filter first, unless it reads the labels: the model only sees the rows it keeps
                     plan[i] = b
                     plan[i + 1] = a
@@ -654,6 +672,7 @@ class Query {
                     break
                 case 'enrich':
                 case 'embed':
+                case 'stringcase':
                     if (needed != null) { needed.remove((String) step.output); needed << (String) step.input }
                     break
                 case 'classify':
@@ -795,6 +814,7 @@ class Query {
                     break
                 case 'enrich':
                 case 'embed':
+                case 'stringcase':
                     if (needed != null) { needed.remove((String) step.output); needed << (String) step.input }
                     break
                 case 'classify':
@@ -853,7 +873,10 @@ class Query {
         // string columns a string predicate tests: the scan gives their codes, so each distinct string is tested once
         if (scan instanceof xolve.ops.ParquetScan) {
             def coded = ((xolve.ops.ParquetScan) scan).codedColumns
-            steps.each { Map<String, Object> s -> stepExprs(s).each { Expr e -> stringColumns(e, scan.outputFields, coded) } }
+            steps.each { Map<String, Object> s ->
+                stepExprs(s).each { Expr e -> stringColumns(e, scan.outputFields, coded) }
+                if (s.kind == 'stringcase' && scan.outputFields[(String) s.input]?.type instanceof org.apache.arrow.vector.types.pojo.ArrowType.Utf8) coded << (String) s.input
+            }
         }
         Operator op = scan
         int i = 0
@@ -908,6 +931,9 @@ class Query {
                     break
                 case 'embed':
                     op = attach(new EmbedOperator(op, (String) step.output, (String) step.input, (xolve.ai.TextEmbedder) step.model, allocator))
+                    break
+                case 'stringcase':
+                    op = attach(new StringCaseOperator(op, (String) step.output, (String) step.input, (boolean) step.upper, allocator))
                     break
                 case 'custom':
                     op = attach(((java.util.function.BiFunction<Operator, BufferAllocator, Operator>) step.stage).apply(op, allocator))

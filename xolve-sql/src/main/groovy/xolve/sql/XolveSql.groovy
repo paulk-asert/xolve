@@ -204,6 +204,42 @@ class XolveSql {
         nodes.collect { it.accept(shuttle) }
     }
 
+    /** whether LOWER or UPPER is in it */
+    private static boolean changesCase(org.apache.calcite.rex.RexNode n) {
+        n instanceof RexCall && (((RexCall) n).operator.name in ['LOWER', 'UPPER'] || ((RexCall) n).operands.any { changesCase(it) })
+    }
+
+    /**
+     * Each distinct LOWER or UPPER of a string column in the nodes as a step that adds the converted
+     * column (its name appended to {@code names}); the nodes with each call replaced by a reference to it.
+     */
+    private List<org.apache.calcite.rex.RexNode> changeCase(List<org.apache.calcite.rex.RexNode> nodes, List<String> names, Frame frame, Plan plan,
+                                                             org.apache.calcite.rex.RexBuilder rb) {
+        if (frame.host && !plan.buildSide) throw new RexToXolve.Refused('LOWER or UPPER after a GROUP BY: group by it instead')
+        Map<String, Integer> seen = [:]
+        def shuttle = new org.apache.calcite.rex.RexShuttle() {
+            @Override
+            org.apache.calcite.rex.RexNode visitCall(RexCall call) {
+                if (!(call.operator.name in ['LOWER', 'UPPER'])) return super.visitCall(call)
+                def of = call.operands[0].accept(this)
+                while (of instanceof RexCall && ((RexCall) of).kind == SqlKind.CAST && RexToXolve.kernelType(((RexCall) of).operands[0].type) == 'string') of = ((RexCall) of).operands[0]
+                if (!(of instanceof org.apache.calcite.rex.RexInputRef)) throw new RexToXolve.Refused("${call.operator.name} of something other than a string column: $call")
+                String column = names[((org.apache.calcite.rex.RexInputRef) of).index], key = "${call.operator.name} $column".toString()
+                Integer index = seen[key]
+                if (index == null) {
+                    String output = fresh('s')
+                    if (call.operator.name == 'LOWER') plan.query.lower(output, column) else plan.query.upper(output, column)
+                    plan.describe << "${call.operator.name}($column) AS $output".toString()
+                    names << output
+                    index = names.size() - 1
+                    seen[key] = index
+                }
+                rb.makeInputRef(call.type, index)
+            }
+        }
+        nodes.collect { it.accept(shuttle) }
+    }
+
     private static void aiWhere(Frame frame, Plan plan, String fn) {
         if (frame.host) throw new RexToXolve.Refused("$fn after a GROUP BY: the model would judge the groups' rows")
         if (plan.buildSide) throw new RexToXolve.Refused("$fn on a join's build side")
@@ -281,7 +317,9 @@ class XolveSql {
                         // AI_FILTER and AI_CLASSIFY: a model's judgment, as Xolve's semantic steps
                         AiFunctions.TABLE,
                         // COSINE_SIMILARITY and the like, and EMBED: vector search in Xolve's kernels
-                        VectorFunctions.TABLE))
+                        VectorFunctions.TABLE,
+                        // dates truncated, added to and counted between, with one meaning each
+                        DateFunctions.TABLE))
                 .build()
         def planner = Frameworks.getPlanner(config)
         RelNode rel
@@ -463,8 +501,16 @@ class XolveSql {
                 def classifying = conjuncts.findAll { !AiFunctions.isFilter(it) && AiFunctions.contains(it, AiFunctions.AI_CLASSIFY) }
                 if (aiFilters) aiWhere(frame, plan, 'AI_FILTER')
                 if (classifying) aiWhere(frame, plan, 'AI_CLASSIFY')
-                def cheap = conjuncts.findAll { !(it in aiFilters) && !(it in classifying) }
+                def casing = conjuncts.findAll { !(it in aiFilters) && !(it in classifying) && changesCase(it) }
+                def cheap = conjuncts.findAll { !(it in aiFilters) && !(it in classifying) && !(it in casing) }
                 if (cheap) cheapFilter(f, RexUtil.composeConjunction(rb, cheap), frame, plan)
+                if (casing) {
+                    List<String> names = new ArrayList<>(frame.fields)
+                    def rewritten = changeCase(casing, names, frame, plan, rb)
+                    Expr condition = rex(names, rb).predicate(RexUtil.composeConjunction(rb, rewritten))
+                    plan.query.filter(condition)
+                    plan.describe << "filter $condition".toString()
+                }
                 aiFilters.each { aiFilter((RexCall) it, frame, plan) }
                 if (classifying) {
                     List<String> names = new ArrayList<>(frame.fields)
@@ -483,6 +529,10 @@ class XolveSql {
                     aiWhere(frame, plan, 'AI_CLASSIFY')
                     names = new ArrayList<>(frame.fields)
                     projects = aiClassify(projects, names, plan, rel.cluster.rexBuilder)
+                }
+                if (projects.any { changesCase(it) }) {
+                    names = new ArrayList<>(names)
+                    projects = changeCase(projects, names, frame, plan, rel.cluster.rexBuilder)
                 }
                 def rex = rex(names, rel.cluster.rexBuilder)
                 List<String> fields = []
@@ -547,19 +597,23 @@ class XolveSql {
 
     /**
      * Constant rows, as in {@code SELECT 1}, the health check JDBC pools, BI tools and gateways such as
-     * Kyuubi send: INTEGER, floating-point and DECIMAL (as DOUBLE) and character literals.
+     * Kyuubi send: INTEGER, DATE, floating-point and DECIMAL (as DOUBLE) and character literals.
      */
     private Frame values(Values v, Plan plan) {
         List<org.apache.arrow.vector.types.pojo.Field> fields = v.rowType.fieldList.collect { org.apache.calcite.rel.type.RelDataTypeField f ->
             org.apache.arrow.vector.types.pojo.ArrowType t
             switch (f.type.sqlTypeName) {
-                case SqlTypeName.INTEGER: case SqlTypeName.SMALLINT: case SqlTypeName.TINYINT:
+                case SqlTypeName.INTEGER: case SqlTypeName.SMALLINT: case SqlTypeName.TINYINT: case SqlTypeName.DATE:     // a DATE's day count
                     t = new org.apache.arrow.vector.types.pojo.ArrowType.Int(32, true); break
                 case SqlTypeName.DOUBLE: case SqlTypeName.FLOAT: case SqlTypeName.REAL: case SqlTypeName.DECIMAL:
                     t = new org.apache.arrow.vector.types.pojo.ArrowType.FloatingPoint(org.apache.arrow.vector.types.FloatingPointPrecision.DOUBLE); break
                 case SqlTypeName.CHAR: case SqlTypeName.VARCHAR:
                     t = org.apache.arrow.vector.types.pojo.ArrowType.Utf8.INSTANCE; break
                 default:
+                    // no rows (what WHERE FALSE leaves): any type will do, as there is nothing of it
+                    if (v.tuples.isEmpty() && f.type.sqlTypeName in [SqlTypeName.BIGINT, SqlTypeName.BOOLEAN]) {
+                        t = new org.apache.arrow.vector.types.pojo.ArrowType.FloatingPoint(org.apache.arrow.vector.types.FloatingPointPrecision.DOUBLE); break
+                    }
                     throw new RexToXolve.Refused("a constant of type ${f.type.sqlTypeName}")
             }
             new org.apache.arrow.vector.types.pojo.Field(f.name, new org.apache.arrow.vector.types.pojo.FieldType(true, t, null), null)
@@ -893,6 +947,7 @@ class XolveSql {
             case SqlTypeName.BOOLEAN: return v instanceof Number ? ((Number) v).intValue() != 0 : v
             case SqlTypeName.INTEGER: return integer((Number) v, Integer.MAX_VALUE, type).intValue()
             case SqlTypeName.BIGINT: return integer((Number) v, 1L << 53, type).longValue()
+            case SqlTypeName.DATE: return v instanceof Number ? (Object) java.time.LocalDate.ofEpochDay(((Number) v).longValue()) : v    // a day count, computed
             case SqlTypeName.DOUBLE:
             case SqlTypeName.FLOAT: return ((Number) v).doubleValue()
             default: return v

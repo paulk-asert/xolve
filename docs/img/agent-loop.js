@@ -9,7 +9,7 @@
  * From the run in DESIGN.md §5zo: the question, the SQL and the counts per region (23 in region 3,
  * then 7, 7, 6, 4, 4, 3, 2) are that run's, checked with pyarrow. Illustrative: 16 dots stand for the
  * 1,500 reviews; the refused query is added to show the loop (in the recorded run every query ran),
- * and its reason is the one Xolve gives for UPPER (§5zn). Counters count sprites on screen.
+ * and its reason is the one Xolve gives for INITCAP (§5zn). Counters count sprites on screen.
  *
  * Storyboard (T = 12 s, 20 fps):
  *   0.3 - 2.0    16 reviews fly (0.6 s each, staggered) from XOLVE's reviews.parquet into DORIS's index
@@ -17,7 +17,7 @@
  *   turn k       the agent pulses for 0.5 s; a model square drops into the TRACE
  *   search       a packet flies agent -> DORIS (0.6 s); the 5 nearest reviews light, lines from the query;
  *                5 dots fly back (0.5 s); a tool square drops into the TRACE
- *   refused      a packet flies agent -> XOLVE with UPPER(...); XOLVE shows the refusal; a red packet
+ *   refused      a packet flies agent -> XOLVE with INITCAP(...); XOLVE shows the refusal; a red packet
  *                flies back; a red tool square drops into the TRACE
  *   query        the rewritten SQL; 8 bars grow (0.6 s) to the exact counts; the result flies back
  *   answer       the answer flies (0.6 s) to ANSWER and types in; the TRACE totals appear
@@ -162,10 +162,10 @@
       if (packet(ctx, agentPort, xolvePort, REFUSE.go, t, OUT, 'query')) n.queries = Math.max(n.queries, 1);
       if (t >= REFUSE.go + FLY) n.queries = Math.max(n.queries, 1);
       if (t >= REFUSE.go + FLY && t < QUERY.go + FLY) {
-        sqlAt(XOLVE.x + 10, XOLVE.y + 56, "...WHERE UPPER(category) = 'GARDEN'", THEME.text);
+        sqlAt(XOLVE.x + 10, XOLVE.y + 56, "...WHERE INITCAP(category)='Garden'", THEME.text);
         if (t >= REFUSE.go + FLY + 0.2) {
           rect(ctx, XOLVE.x + 8, XOLVE.y + 66, XOLVE.w - 16, 40, mix(THEME.paper, FAIL, 0.12), FAIL, 3);
-          sqlAt(XOLVE.x + 14, XOLVE.y + 82, "Xolve can't run this: UPPER", FAIL);
+          sqlAt(XOLVE.x + 14, XOLVE.y + 82, "Xolve can't run this: INITCAP", FAIL);
           sqlAt(XOLVE.x + 14, XOLVE.y + 98, 'has no Xolve kernel equivalent', FAIL);
         }
       }

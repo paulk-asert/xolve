@@ -99,6 +99,19 @@ Query.parquet('orders.parquet')
 
 [§5zm](DESIGN.md#5zm-built-string-predicates-and-date-columns)
 
+Dates have parts and can be truncated, and strings can be matched whatever their case:
+
+```groovy
+Query.parquet(orders).filter('year(day) == 2026').project(month: "trunc(day, 'month')", amount: 'amount')
+     .aggregate(['month'], sum('amount')).execute()                 // the first of each month, as a day count
+new XolveSql().table('orders', orders).execute('''
+    SELECT FLOOR(sold_on TO MONTH) AS m, COUNT(*) AS n FROM orders
+    WHERE LOWER(category) = 'books' AND EXTRACT(ISODOW FROM sold_on) > 5 GROUP BY FLOOR(sold_on TO MONTH)''')
+```
+
+The date arithmetic is in the kernel, and gives what `java.time` gives for every day from year 1 to year 9999, on the CPU
+and on a Metal GPU. [§5zm](DESIGN.md#5zm-built-string-predicates-and-date-columns)
+
 ### Joins, fused too
 
 ```groovy
@@ -846,8 +859,8 @@ what an agent sees:
        3 | 129149 | 134,922,606.22
   1092.6 ms on cpu
 
-> query [sql:SELECT category, COUNT(*) AS n FROM sales WHERE UPPER(category) = 'BOOKS' GROUP BY category]   (a tool error)
-  Xolve can't run this: UPPER (OTHER_FUNCTION) has no Xolve kernel equivalent
+> query [sql:SELECT category, COUNT(*) AS n FROM sales WHERE INITCAP(category) = 'Books' GROUP BY category]   (a tool error)
+  Xolve can't run this: INITCAP (OTHER_FUNCTION) has no Xolve kernel equivalent
 ```
 
 * **Bounded results.** Rows are capped (`limit`, at most the server's `maxRows`), and the
@@ -864,7 +877,7 @@ what an agent sees:
   <source srcset="docs/img/agent-loop-still.png" media="(prefers-color-scheme: light) and (prefers-reduced-motion: reduce)">
   <source srcset="docs/img/agent-loop-dark-still.png" media="(prefers-reduced-motion: reduce)">
   <source srcset="docs/img/agent-loop.gif" media="(prefers-color-scheme: light)">
-  <img src="docs/img/agent-loop-dark.gif" width="800" alt="An agent loop beside Apache Doris, looped. Sixteen reviews fly from Xolve's reviews.parquet, embedded with Query.embed, into Doris's HNSW index. The question appears: is there a region where complaints about garden products stand out? The agent (qwen3:8b through jitLLM) searches Doris: the question's point lights its five nearest reviews, which fly back. It asks Xolve through the MCP server with UPPER(category) = 'GARDEN', and Xolve refuses with the reason: UPPER has no Xolve kernel equivalent. The agent rewrites the query, and Xolve's counts per region grow: 23 in region 3, then 7, 7, 6, 4, 4, 3 and 2. The answer types in: region 3, 23 garden complaints, the most, next 7, from SQL; reviews mention leaking hoses. Every model turn and tool call drops a square into the trace, which goes to Doris, and Doris totals it: 4 model turns, 1 search, 2 queries, 1 refused.">
+  <img src="docs/img/agent-loop-dark.gif" width="800" alt="An agent loop beside Apache Doris, looped. Sixteen reviews fly from Xolve's reviews.parquet, embedded with Query.embed, into Doris's HNSW index. The question appears: is there a region where complaints about garden products stand out? The agent (qwen3:8b through jitLLM) searches Doris: the question's point lights its five nearest reviews, which fly back. It asks Xolve through the MCP server with INITCAP(category) = 'Garden', and Xolve refuses with the reason: INITCAP has no Xolve kernel equivalent. The agent rewrites the query, and Xolve's counts per region grow: 23 in region 3, then 7, 7, 6, 4, 4, 3 and 2. The answer types in: region 3, 23 garden complaints, the most, next 7, from SQL; reviews mention leaking hoses. Every model turn and tool call drops a square into the trace, which goes to Doris, and Doris totals it: 4 model turns, 1 search, 2 queries, 1 refused.">
 </picture>
 
 *Each system doing what it's for: Xolve embeds and computes exactly, Doris indexes and serves, a local model reasons and calls tools. The counts and the question are a real run's (§5zo); the refused query is added to show the loop, with the reason Xolve gives ([docs/img/agent-loop.js](docs/img/agent-loop.js)).*

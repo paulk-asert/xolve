@@ -90,13 +90,28 @@ class Expression {
 
     List<FunctionCallContext> getWindows() { calls(tree, { ParseTree t -> isWindow(t) } as Function<ParseTree, Boolean>) }
 
-    static List<List<String>> references(ParseTree from) { findAll(from, QualifiedNameContext).collect { parts(it) } }
+    static List<List<String>> references(ParseTree from) { names(from) { true } }
+
+    /** the references under a node; DATEADD's and DATEDIFF's unit, written as a name, isn't one */
+    private static List<List<String>> names(ParseTree from, Function<ParseTree, Boolean> into) {
+        if (from instanceof QualifiedNameContext) return [parts((QualifiedNameContext) from)]
+        if (!into.apply(from)) return []
+        def unit = from instanceof FunctionCallContext && takesUnit((FunctionCallContext) from) ? ((FunctionCallContext) from).expr(0) : null
+        List<List<String>> out = []
+        for (int i = 0; i < from.childCount; i++) if (!from.getChild(i).is(unit)) out.addAll(names(from.getChild(i), into))
+        out
+    }
+
+    private static boolean takesUnit(FunctionCallContext c) { name(c) in ['DATEADD', 'DATEDIFF'] }
+
+    /** a median or another percentile: worked out from how often each value is there, not by SQL */
+    static boolean isPercentile(FunctionCallContext c) { name(c) in ['MEDIAN', 'PERCENTILE_CONT', 'PERCENTILE_DISC'] }
 
     List<List<String>> getReferences() { references(tree) }
 
     /** the references outside every aggregate */
     List<List<String>> getLoose() {
-        findAll(tree, QualifiedNameContext, { ParseTree t -> !isAggregate(t) } as Function<ParseTree, Boolean>).collect { parts(it) }
+        names(tree, { ParseTree t -> !isAggregate(t) } as Function<ParseTree, Boolean>)
     }
 
     /** whether the expression can be a condition, by its form */
@@ -184,8 +199,12 @@ class Expression {
                     return source(literal)
                 case ReferencePrimaryContext: return names.apply(parts(((ReferencePrimaryContext) t).qualifiedName()))
                 case CasePrimaryContext: return sqlCase(((CasePrimaryContext) t).caseExpr())
+                case ExtractPrimaryContext:
+                    def extract = ((ExtractPrimaryContext) t).extractExpr()
+                    return datePart(extract.field.text, sql(extract.expr()), extract)
                 case CastPrimaryContext:
                     def cast = ((CastPrimaryContext) t).castExpr()
+                    if (cast.CAST() && cast.dataType().text.equalsIgnoreCase('DATE') && text(cast.expr()) != null) return date(text(cast.expr()), cast)
                     if (cast.TRY_CAST() || !(cast.dataType().text.toUpperCase(Locale.ROOT) in ['DOUBLE', 'FLOAT'])) throw unknown(cast)
                     return "CAST(${sql(cast.expr())} AS DOUBLE)"
                 case FunctionPrimaryContext: return call(((FunctionPrimaryContext) t).functionCall())
@@ -196,6 +215,44 @@ class Expression {
 
         private String sqlCase(CaseExprContext c) {
             "CASE ${c.operand ? sql(c.operand) + ' ' : ''}${c.whenClause().collect { "WHEN ${sql(it.condition)} THEN ${sql(it.result)}" }.join(' ')}${c.elseResult ? " ELSE ${sql(c.elseResult)}" : ''} END"
+        }
+
+        // Ossie's parts of a date, as Xolve SQL's EXTRACT has them; its weeks start on Monday, day 1
+        private static final Map<String, String> PARTS = [YEAR: 'YEAR', QUARTER: 'QUARTER', MONTH: 'MONTH', DAY: 'DAY', DAYOFYEAR: 'DOY', DAYOFWEEK: 'ISODOW']
+
+        private static String datePart(String part, String of, ParserRuleContext where) {
+            String to = PARTS[part.toUpperCase(Locale.ROOT)]
+            if (to == null) throw unknown(where)
+            "EXTRACT($to FROM $of)"
+        }
+
+        /** a string literal's value, or null */
+        private static String text(ParseTree e) {
+            String s = e.text
+            s ==~ /'([^']|'')*'/ ? s[1..<-1].replace("''", "'") : null
+        }
+
+        private static String date(String iso, ParserRuleContext where) {
+            try {
+                return "DATE '${java.time.LocalDate.parse(iso)}'"
+            } catch (java.time.format.DateTimeParseException ignored) {
+                throw unknown(where)
+            }
+        }
+
+        private String dates(FunctionCallContext c, String fn, List<ExprContext> given) {
+            // the unit is a string to DATE_TRUNC and DATE_PART, a bare word to the others
+            String unit = Expression.takesUnit(c) ? given[0].text : text(given[0])
+            if (unit == null || !(unit ==~ /\w+/)) throw unknown(c)
+            switch (fn) {
+                case 'DATE_PART': return datePart(unit, sql(given[1]), c)
+                case 'DATE_TRUNC': return "XOLVE_DATE_TRUNC('$unit', ${sql(given[1])})"
+                case 'DATEDIFF': return "XOLVE_DATEDIFF('$unit', ${sql(given[1])}, ${sql(given[2])})"
+                default:
+                    String n = given[1].text.replaceAll(/[()]/, '')
+                    if (!(n ==~ /[+-]?\d{1,9}/)) throw unknown(c)
+                    return "XOLVE_DATEADD('$unit', ${n - '+'}, ${sql(given[2])})"
+            }
         }
 
         /** FILTER as the specification says it can be evaluated: the rows it leaves out are NULL to the aggregate */
@@ -221,10 +278,13 @@ class Expression {
             if (fn == 'COUNT' && c.STAR()) return 'COUNT(*)'
             if (c.STAR()) throw unknown(c)
             if (fn == 'AGG') return names.apply(references(given[0])[0])
+            if ("$fn/${given.size()}".toString() in ['DATE_PART/2', 'DATE_TRUNC/2', 'DATEDIFF/3', 'DATEADD/3']) return dates(c, fn, given)
+            if (fn == 'TO_DATE' && given.size() == 1 && text(given[0]) != null) return date(text(given[0]), c)
+            if (given.size() == 1 && PARTS.containsKey(fn) && fn != 'DAYOFWEEK') return datePart(fn, sql(given[0]), c)
             List<String> a = given.collect { sql(it) }
             switch ("$fn/${a.size()}".toString()) {
                 case 'SUM/1': case 'COUNT/1': case 'MIN/1': case 'MAX/1':
-                case 'ABS/1': case 'FLOOR/1': case 'CEIL/1': case 'SQRT/1': case 'NULLIF/2':
+                case 'LOWER/1': case 'UPPER/1': case 'ABS/1': case 'FLOOR/1': case 'CEIL/1': case 'SQRT/1': case 'NULLIF/2':
                     return "$fn(${a.join(', ')})"
                 case 'AVG/1': return "AVG(CAST(${a[0]} AS DOUBLE))"           // SQL's average of integers is an integer
                 case 'CEILING/1': return "CEIL(${a[0]})"

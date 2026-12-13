@@ -63,7 +63,7 @@ planned or a search is made, not for every row.
   a compile-time transform keeps a closure's source, so both give the same plan, and a closure
   Xolve can't run is a compile error with the reason
   ([EXAMPLES](EXAMPLES.md#the-same-with-closures), [§5zb](DESIGN.md#5zb-built-expressions-as-groovy-closures-xolve-groovy)).
-  String filters (`category in ['books', 'toys']`, `LIKE`) and DATE columns work in the DSL and in SQL,
+  String filters (`category in ['books', 'toys']`, `LIKE`, `LOWER`) and DATE columns, with their months and years, work in the DSL and in SQL,
   fused with the numeric parts ([EXAMPLES](EXAMPLES.md#strings-and-dates), [§5zm](DESIGN.md#5zm-built-string-predicates-and-date-columns)).
   GINQ shapes Xolve's results, and with Groovy 7's SQL backend (a preview) a GINQ query becomes
   SQL that Xolve runs ([EXAMPLES](EXAMPLES.md#ginq-groovys-query-language), [§5zk](DESIGN.md#5zk-built-ginq-over-xolve-results-and-ginqs-sql-backend-over-xolve)).
@@ -96,7 +96,7 @@ planned or a search is made, not for every row.
   <source srcset="docs/img/agent-loop-still.png" media="(prefers-color-scheme: light) and (prefers-reduced-motion: reduce)">
   <source srcset="docs/img/agent-loop-dark-still.png" media="(prefers-reduced-motion: reduce)">
   <source srcset="docs/img/agent-loop.gif" media="(prefers-color-scheme: light)">
-  <img src="docs/img/agent-loop-dark.gif" width="800" alt="An agent loop beside Apache Doris, looped. Sixteen reviews fly from Xolve's reviews.parquet, embedded with Query.embed, into Doris's HNSW index. The question appears: is there a region where complaints about garden products stand out? The agent (qwen3:8b through jitLLM) searches Doris: the question's point lights its five nearest reviews, which fly back. It asks Xolve through the MCP server with UPPER(category) = 'GARDEN', and Xolve refuses with the reason: UPPER has no Xolve kernel equivalent. The agent rewrites the query, and Xolve's counts per region grow: 23 in region 3, then 7, 7, 6, 4, 4, 3 and 2. The answer types in: region 3, 23 garden complaints, the most, next 7, from SQL; reviews mention leaking hoses. Every model turn and tool call drops a square into the trace, which goes to Doris, and Doris totals it: 4 model turns, 1 search, 2 queries, 1 refused.">
+  <img src="docs/img/agent-loop-dark.gif" width="800" alt="An agent loop beside Apache Doris, looped. Sixteen reviews fly from Xolve's reviews.parquet, embedded with Query.embed, into Doris's HNSW index. The question appears: is there a region where complaints about garden products stand out? The agent (qwen3:8b through jitLLM) searches Doris: the question's point lights its five nearest reviews, which fly back. It asks Xolve through the MCP server with INITCAP(category) = 'Garden', and Xolve refuses with the reason: INITCAP has no Xolve kernel equivalent. The agent rewrites the query, and Xolve's counts per region grow: 23 in region 3, then 7, 7, 6, 4, 4, 3 and 2. The answer types in: region 3, 23 garden complaints, the most, next 7, from SQL; reviews mention leaking hoses. Every model turn and tool call drops a square into the trace, which goes to Doris, and Doris totals it: 4 model turns, 1 search, 2 queries, 1 refused.">
 </picture>
 
 The agent loop beside Doris ([EXAMPLES](EXAMPLES.md#an-agent-loop-beside-apache-doris)): Xolve embeds where it scans and

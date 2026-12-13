@@ -61,6 +61,11 @@ class RowEvaluator {
                 boolean isNull = eval(n.operand, row) == null
                 return n.negated ? !isNull : isNull
             case Call: return call((Call) e, row)
+            case DateFn:
+                def f = (DateFn) e
+                List<Object> dates = f.args.collect { dayCount(eval(it, row)) }
+                if (dates.any { it == null }) return null
+                return DateFn.eval(f.function, f.amount, ((Number) dates[0]).intValue(), dates.size() > 1 ? ((Number) dates[1]).intValue() : 0)
             case VectorSimilarity:
                 def vs = (VectorSimilarity) e
                 return Vectors.similarity(vs.metric, (List<? extends Number>) eval(vs.column, row), vs.query, vs.dialect)
@@ -87,6 +92,9 @@ class RowEvaluator {
         }
         throw new UnsupportedOperationException("can't evaluate $e")
     }
+
+    /** a DATE as the kernels have it (rows on the host can hold dates); anything else as it is */
+    private static Object dayCount(Object v) { v instanceof java.time.LocalDate ? (Object) (int) ((java.time.LocalDate) v).toEpochDay() : v }
 
     private static Object lit(Lit l) {
         if (l.value == null) return null
@@ -123,7 +131,7 @@ class RowEvaluator {
     }
 
     private static Object cmp(Cmp c, Row row) {
-        def l = eval(c.left, row), r = eval(c.right, row)
+        def l = dayCount(eval(c.left, row)), r = dayCount(eval(c.right, row))
         if (l == null || r == null) return null
         String type = typeOf(l) in ['int', 'bool'] && typeOf(r) in ['int', 'bool'] ? 'int' : wider(typeOf(l), typeOf(r))
         if (type == 'int') return compare(c.op, Integer.compare(asInt(l), asInt(r)))

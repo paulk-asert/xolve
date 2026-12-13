@@ -291,6 +291,7 @@ class LongBounds {
         else if (e instanceof Not) parts.add(((Not) e).operand)
         else if (e instanceof IsNull) parts.add(((IsNull) e).operand)
         else if (e instanceof Call) parts.addAll(((Call) e).args)
+        else if (e instanceof DateFn) parts.addAll(((DateFn) e).args)
         else if (e instanceof Case) parts.add(e)
         for (Expr x : parts) if (bound(x, largest) > LIMIT) return Double.POSITIVE_INFINITY
         0d

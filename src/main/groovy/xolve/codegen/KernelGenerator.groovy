@@ -333,9 +333,9 @@ ${gpuCapable ? hostPlanAggregate(className, groups, nAggs) : ''}}
         outputs.eachWithIndex { String name, Expr e, int k ->
             def v = emit(e)
             // booleans are written as int 0/1, computed ints are widened to float; a join's INT build
-            // column, passed through as it is, stays INT (its SQL type, and a GROUP BY key)
+            // column, passed through as it is, stays INT (its SQL type, and a GROUP BY key), and so do dates
             String type = v.type == 'bool' ? 'bool' : v.type == 'double' ? 'double' : v.type == 'long' ? 'long'
-                    : v.type == 'int' && e instanceof xolve.expr.JoinValue ? 'int' : 'float'
+                    : v.type == 'int' && (e instanceof xolve.expr.JoinValue || e instanceof DateFn) ? 'int' : 'float'
             outputTypes[name] = type
             params << new GeneratedKernel.Param("out$k", type == 'bool' ? 'IntArray' : arrayType(type), GeneratedKernel.Role.OUT_VALUES, name)
             params << new GeneratedKernel.Param("out${k}v", 'ByteArray', GeneratedKernel.Role.OUT_VALIDITY, name)
@@ -423,6 +423,7 @@ $hostPlan}
             case Call:
                 def c = (Call) e
                 return c.function in Functions.DRIFT_SENSITIVE && !c.model ? c.function : c.args.findResult { Expr x -> drift(x) }
+            case DateFn: return ((DateFn) e).args.findResult { Expr x -> drift(x) }
             case Case:
                 def c = (Case) e
                 return (c.conditions + c.values).findResult { Expr x -> drift(x) } ?: (c.otherwise ? drift(c.otherwise) : null)
@@ -459,6 +460,7 @@ $hostPlan}
                 return (int) (c.conditions + c.values).sum(0) { Expr x -> cost(x) } + (c.otherwise ? cost(c.otherwise) : 0) + c.conditions.size()
             case SpatialRelate: return 4 + 4 * ((SpatialRelate) e).shape.edges
             case VectorSimilarity: return 2 * ((VectorSimilarity) e).query.length
+            case DateFn: return 40 + (int) ((DateFn) e).args.sum(0) { Expr x -> cost(x) }
             default: return 1
         }
     }
@@ -655,6 +657,8 @@ $hostPlan}
                 line "$type $t = ${Functions.render(c.function, args.collect { conv(it, type) })}"
                 String ok = args.collect { it.valid }.inject('1') { String a, String b -> and(a, b) }
                 return new Val(t, okVar(ok), type)
+            case DateFn:
+                return dateFn((DateFn) e)
             case Case:
                 return caseWhen((Case) e)
             case JoinMatch:
@@ -743,6 +747,108 @@ $hostPlan}
             case '==': return sign == 0 ? 1 : 0
             default: return sign != 0 ? 1 : 0
         }
+    }
+
+    // ---- dates: whole-number arithmetic on day counts (Howard Hinnant's days_from_civil and civil_from_days)
+
+    /** a date's calendar fields, as int variables, by the variable holding its day count: computed once a row */
+    private final Map<String, Map<String, String>> calendars = [:]
+
+    private String intLine(String expr) {
+        String t = fresh()
+        line "int $t = $expr"
+        t
+    }
+
+    /**
+     * a / b rounded down, for a constant b > 0. Groovy's / on ints isn't a device's integer division, so it is
+     * done in float, and then put right in ints: the result is exact however a device rounds a float division.
+     * The quotient is at most one out where a is below 2^24 or b is large; {@code wide}, for any a, divides
+     * what is left over once more first.
+     */
+    private String floorDiv(String a, int b, boolean wide = false) {
+        String k = "k${literals++}"
+        consts << "            float $k = ${b}.0f\n".toString()
+        String t = fresh()
+        line "float ${t}a = (float) $a"
+        line "float ${t}q = ${t}a / $k"
+        line "int $t = (int) ${t}q"
+        line "int ${t}r = $a - $t * $b"
+        if (wide) {
+            line "float ${t}b = (float) ${t}r"
+            line "float ${t}s = ${t}b / $k"
+            line "$t = $t + (int) ${t}s"
+            line "${t}r = $a - $t * $b"
+        }
+        line "if (${t}r < 0) { $t = $t - 1 }"
+        line "if (${t}r >= $b) { $t = $t + 1 }"
+        t
+    }
+
+    private Map<String, String> calendar(String days) {
+        def seen = calendars[days]
+        if (seen != null) return seen
+        String z = intLine("$days + 719468")                              // days since 0000-03-01: years start in March here
+        String era = floorDiv(z, 146097)
+        String doe = intLine("$z - $era * 146097")
+        String yoe = floorDiv(intLine("$doe - ${floorDiv(doe, 1460)} + ${floorDiv(doe, 36524)} - ${floorDiv(doe, 146096)}"), 365)
+        String doy = intLine("$doe - (365 * $yoe + ($yoe >> 2) - ${floorDiv(yoe, 100)})")
+        String mp = floorDiv(intLine("5 * $doy + 2"), 153)
+        String day = intLine("$doy - ${floorDiv(intLine("153 * $mp + 2"), 5)} + 1")
+        String month = intLine("$mp + 3")
+        line "if ($month > 12) { $month = $month - 12 }"
+        String year = intLine("$yoe + $era * 400")
+        line "if ($month <= 2) { $year = $year + 1 }"
+        calendars[days] = [year: year, month: month, day: day]
+    }
+
+    /** the day count of the first of a month (1 to 12) */
+    private String firstOfMonth(String year, String month) {
+        String y = intLine(year), m = intLine("$month - 3")
+        line "if ($m < 0) { $m = $m + 12; $y = $y - 1 }"
+        String era = floorDiv(y, 400)
+        String yoe = intLine("$y - $era * 400")
+        String doy = floorDiv(intLine("153 * $m + 2"), 5)
+        intLine("$era * 146097 + $yoe * 365 + ($yoe >> 2) - ${floorDiv(yoe, 100)} + $doy - 719468")
+    }
+
+    private Val dateFn(DateFn f) {
+        // a date that isn't an INT (a MIN's, or a CASE's, in floating point) is a whole number all the same
+        def args = f.args.collect { emit(it) }
+        List<String> d = args.collect { it.value ==~ /\w+/ && it.type == 'int' ? it.value : intLine(conv(it, 'int')) }
+        String ok = okVar(args.collect { it.valid }.inject('1') { String a, String b -> and(a, b) })
+        new Val(dateValue(f, d), ok, 'int')
+    }
+
+    private String dateValue(DateFn f, List<String> d) {
+        String days = d[0]
+        def quarter = { String v -> floorDiv(intLine("${calendar(v).month} + 2"), 3) }
+        def monday = { String v -> floorDiv(intLine("$v + 3"), 7, true) }       // weeks since Monday 1969-12-29
+        switch (f.function) {
+            case 'year': case 'month': case 'day': return calendar(days)[f.function]
+            case 'quarter': return quarter(days)
+            case 'dayofyear': return intLine("$days - ${firstOfMonth(calendar(days).year, '1')} + 1")
+            case 'isodow': return intLine("$days + 4 - ${monday(days)} * 7")
+            case 'trunc_year': return firstOfMonth(calendar(days).year, '1')
+            case 'trunc_quarter': return firstOfMonth(calendar(days).year, "${quarter(days)} * 3 - 2")
+            case 'trunc_month': return intLine("$days - ${calendar(days).day} + 1")
+            case 'trunc_week': return intLine("${monday(days)} * 7 - 3")
+            case 'add_days': return intLine("$days + (${f.amount})")
+            case 'add_months':
+                def c = calendar(days)
+                String at = intLine("${c.year} * 12 + ${c.month} - 1 + (${f.amount})"), next = intLine("$at + 1")
+                def first = { String months -> String y = floorDiv(months, 12); firstOfMonth(y, "$months - $y * 12 + 1") }
+                String from = first(at), last = intLine("${first(next)} - 1")
+                String t = intLine("$from + ${c.day} - 1")                 // or the last day of a shorter month
+                line "if ($t > $last) { $t = $last }"
+                return t
+            case 'diff_day': return intLine("${d[1]} - $days")
+            case 'diff_week': return intLine("${monday(d[1])} - ${monday(days)}")
+            case 'diff_month': return intLine("(${calendar(d[1]).year} - ${calendar(days).year}) * 12 + ${calendar(d[1]).month} - ${calendar(days).month}")
+            case 'diff_quarter': return intLine("(${calendar(d[1]).year} - ${calendar(days).year}) * 4 + ${quarter(d[1])} - ${quarter(days)}")
+            case 'diff_year': return intLine("${calendar(d[1]).year} - ${calendar(days).year}")
+        }
+        throw new UnsupportedOperationException("No kernel translation for $f")
     }
 
     private Val logic(Logic g) {

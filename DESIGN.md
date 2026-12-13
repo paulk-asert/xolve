@@ -2943,8 +2943,8 @@ the host and its answer handed to the kernel as a number:
   locals work too. A string anywhere else (in arithmetic, say) is refused, with its place.
 * **SQL, through Calcite:** string comparisons with literals, `IN` (Calcite's SEARCH, expanded into
   ORs and merged back into one IN), `LIKE` with or without `ESCAPE`, and `IS [NOT] NULL`. A CHAR
-  literal's trailing spaces are dropped (SQL's PAD SPACE). Still refused, with the reason: two
-  string columns compared with each other, and functions of strings (`UPPER`...).
+  literal's trailing spaces are dropped (SQL's PAD SPACE). `LOWER` and `UPPER` (below). Still refused, with
+  the reason: two string columns compared with each other, and other functions of strings (`SUBSTRING`...).
 * **The other front ends** reach Xolve through this SQL path, so they gain it unchanged: Flight
   SQL, Superset, GINQ's SQL backend, Beam and Wayang, and the Kyuubi JDBC engine. GINQ's
   `category == 'garden'` (§5zk), refused before, now runs in 121 ms and gives Doris's counts.
@@ -2975,8 +2975,23 @@ the host and its answer handed to the kernel as a number:
   are dates, and results give `java.time.LocalDate`.
 * **Literals:** SQL's `DATE '2026-02-01'`, the DSL's `date('2026-02-01')`, and a closure's
   `LocalDate` locals.
-* **Not yet:** date arithmetic, `EXTRACT`, and TIMESTAMP (64-bit, so it waits for int64 on the
-  device).
+* **Parts of dates, and dates worked out** (`DateFn`): year, quarter, month, day, day of the year and ISO
+  weekday; the first day of the year, quarter, month or week; days and months added; and the boundaries
+  between two dates. In SQL they are `EXTRACT`, `YEAR(d)` and its like, and `FLOOR(d TO MONTH)`, plus
+  `XOLVE_DATE_TRUNC`, `XOLVE_DATEADD` and `XOLVE_DATEDIFF`, named so because engines disagree on what the plain
+  names mean. In the DSL: `year(day) == 2024`, `trunc(day, 'month')`.
+* **How:** whole-number arithmetic on the day count, in the kernel. Groovy's `/` isn't a device's integer
+  division, so each is done in float and then put right in ints, which makes the result exact however a
+  GPU rounds. `DateFnTest` checks all 20 functions against `java.time` for every day from year 1 to year 9999, and
+  `testGpu` does the same on Metal. Over 4M rows on the CPU, `WHERE YEAR(d) = 2022` took 38 ms, a comparison with
+  a date 24 ms, and a GROUP BY month 102 ms against 93 by the date itself.
+* **Not yet:** TIMESTAMP (64-bit, so it waits for int64 on the device), and a filter on a part of a date
+  doesn't prune row groups: compare with dates where you can.
+
+**LOWER and UPPER** (`Query.lower(output, input)`) add a column on the host (`StringCaseOperator`), and what follows
+treats it as any string: filters, GROUP BY, joins, output. Where the scan has the strings' codes, each distinct one
+is converted once: about 40 ms more over 4M rows. The case rules are Java's for no particular locale, as Calcite has
+them, so `LOWER('İ')` is two characters and `UPPER('ß')` is `SS`.
 
 **Tested:**
 * `StringsAndDatesTest`: 19 DSL filters against plain Groovy over the same seeded rows, with
@@ -3024,7 +3039,7 @@ servers. It has three read-only tools, annotated read-only, idempotent and close
 
 **Refusals and errors.**
 * **The agent can read why.** A query Xolve can't run exactly is a tool error that starts
-  "Xolve can't run this:" and gives the reason, for example `UPPER (OTHER_FUNCTION) has no Xolve
+  "Xolve can't run this:" and gives the reason, for example `INITCAP (OTHER_FUNCTION) has no Xolve
   kernel equivalent`. Parse and validation errors are tool errors too, with Calcite's message.
 * **Instructions.** The server's instructions tell the agent to rephrase within what Xolve
   accepts, or say so, and never to present a refused query's numbers.
@@ -3055,7 +3070,7 @@ stdio client, and checks:
 * the table listing;
 * a GROUP BY with a string filter, `ORDER BY` and `LIMIT`: 1.1 s as the first query of a fresh
   JVM, and 273 ms for the next one;
-* the refusal of `UPPER(category) = 'BOOKS'` with its reason.
+* the refusal of `INITCAP(category) = 'Books'` with its reason.
 
 **Next.**
 * the Streamable HTTP transport, bound to localhost, for agents that don't launch processes;
@@ -3394,7 +3409,7 @@ fuses. The spike asks whether Xolve fits as a Hop plugin, and what it gains.
 * **Rows feeding Hop:** Xolve's rows feed Hop's own transforms (a filter after the GROUP BY).
 * **XML:** the pipeline saves as `.hpl`, loads, and runs.
 * **Variables** in the SQL and paths.
-* **The refusal** of `UPPER(category)`, with the reason.
+* **The refusal** of `INITCAP(category)`, with the reason.
 
 **Measured** (`gradle :xolve-hop:hopDemo`; 4M rows in 4 files, CPU backend, Apple M4 Pro, 5 runs):
 
@@ -4103,9 +4118,15 @@ equal. A group that only one query has keeps its row, with 0 for the other's cou
 of both, such as a refund rate, is then evaluated for each group by `RowEvaluator`, as Xolve SQL evaluates what follows a
 GROUP BY, with Calcite giving its type.
 
-**FILTER and DISTINCT.** Xolve SQL refuses both, and Ossie requires them. `FILTER (WHERE p)` becomes the CASE
+**FILTER, DISTINCT and percentiles.** Xolve SQL refuses them, and Ossie requires them. `FILTER (WHERE p)` becomes the CASE
 that the specification gives as its equal. `COUNT(DISTINCT x)` is a query of its own, grouped by `x` as well, with the
-values counted here, 0.0 and -0.0 as one. So it is exact, and holds every distinct value in memory.
+values counted here, 0.0 and -0.0 as one. MEDIAN, `PERCENTILE_CONT` and `PERCENTILE_DISC` are the same query with a count
+of each value, read off in order. So they are all exact, and hold every distinct value in memory.
+
+**Dates and case.** `DATE_TRUNC`, `DATEADD`, `DATEDIFF` (boundaries crossed, not whole months elapsed), `EXTRACT`,
+`LOWER` and `UPPER` are Xolve's own (§5zm), with Ossie's meaning: its weeks start on a Monday, day 1. Its grammar reads the
+`day` of `DATEADD(day, 7, d)` as a column's name, so that is left out when a model's names are resolved. `CURRENT_DATE`
+is declined: the specification doesn't say in which time zone.
 
 A relationship's cardinality is only the model's claim. If the customers table has a key twice, a plain join
 counts that customer's orders twice. So each joined dataset's keys are checked first, at the cost of a GROUP
@@ -4114,9 +4135,9 @@ BY for each join, and a repeated one is declined.
 **Checked.** `WideTableComplianceTest` runs Ossie's own suite, unchanged, at commit `ba526df` (13 December 2026,
 version 0.3.0.dev0). **All 53 cases pass**: 26 return rows, and 27 are questions that must be rejected with the right
 code. That is the whole suite for this layer, but not the whole language: any function below is still declined.
-The suite's tables have a few rows each, so `XolveOssieTest` (15 tests) compares with plain Groovy over 20,000: a chain
+The suite's tables have a few rows each, so `XolveOssieTest` (18 tests) compares with plain Groovy over 20,000: a chain
 of datasets, a composite key, computed fields, sums past an INTEGER, repeated keys, two datasets with groups the other
-lacks. Leaving out any of five of the steps above makes a test fail. That found two wrong
+lacks, months and weeks, medians of each group. Leaving out any of five of the steps above makes a test fail. That found two wrong
 answers in Xolve itself, for large integers (§5d). Ossie's lists of valid and invalid expressions parse as they say.
 
 **For agents.** Started with `model=sales.ossie.yaml`, Xolve's MCP server (§5zn) has two more tools. `list_metrics` gives the
@@ -4134,15 +4155,17 @@ the figures in the last column:
 | top region's revenue from books | 477,600,606 (left out the books filter) | 63,352,139 | 63,352,143 |
 | turnover on garden and music | 1,089,940,711 (before tax is taken off) | 1,008,127,559 | 1,008,127,560 |
 | average basket in region 3 | 1,061.39 (the same) | 981.73 | 981.73 |
-| median price by region | no answer | no answer (MEDIAN declined) | |
+| median price by region | no answer (refused) | 101.07 for the highest | 101.07 |
 | toys sales with no review | 570,547 | 570,547 | 570,547 |
 
-The SQL ran exactly as written each time: only the questions it answered weren't quite those asked. This is one run
-of one small model on questions that use the example model's synonyms, so it shows what can happen, not how often.
+The SQL ran exactly as written each time: only the questions it answered weren't quite those asked. A model isn't
+safe with metrics either. In an earlier run it asked for toys sales with `review = 'None'`, was given none, and
+reported none; the tool's description now says that a missing value is NULL, and how to ask for one. These are single
+runs of one small model on questions that use the example model's synonyms: they show what can happen, not how often.
 
 **Not done.**
-* Much of the expression language that Ossie requires: MEDIAN and percentiles, STDDEV and VARIANCE, dates,
-  `||` and the other string functions, `ROUND`, window functions.
+* The rest of the expression language that Ossie requires: STDDEV and VARIANCE, `||` and the other string
+  functions, `ROUND`, times and timestamps, window functions.
 * Layer 2, ontologies, and metrics over a source that has measures of its own.
 * Tests of NULL on a string field of a joined dataset, which Xolve's kernels refuse.
 * Sources are matched by name to tables given in code. Ossie has no way to name a Parquet file yet (its issue 104).
@@ -4204,9 +4227,9 @@ builds on.
    * DECIMAL is built under the Spark rule (§5zz). Next for it: division and `ROUND`, and DECIMAL in
      Xolve's own queries;
    * string-filtered GROUP BYs fused with the aggregate (§5d), with the codes' answers on the device;
-   * functions of strings (`UPPER`, `SUBSTRING`, `LENGTH`) and string-to-string comparisons;
-   * date arithmetic and `EXTRACT`, then TIMESTAMP with int64 on the device, which Superset's time
-     grains (item 23) need;
+   * functions of strings beyond `LOWER` and `UPPER` (`SUBSTRING`, `LENGTH`) and string-to-string comparisons;
+   * TIMESTAMP, with int64 on the device, which Superset's time grains (item 23) need, and the parts of
+     dates (§5zm) under the Spark rule;
    * int64 in Xolve's own queries (the Spark rule has its comparisons), and double on the device (with
      the fp64 check).
 6. **Drift-aware placement** is built (§4): drift-sensitive functions stay off the GPU unless drift
@@ -4319,7 +4342,8 @@ builds on.
      marked as generated in the plan.
 23. **Superset:** time columns (Superset's time grains) and joins (§5s).
 24. **Apache Ossie (incubating)** (§5zzb passes Ossie's wide table suite and offers the metrics to agents through MCP, a
-    spike): next, the rest of the required expression language, medians and dates first. The fraud
+    spike): enough to follow the specification until it settles. Left of the required language: STDDEV and
+    VARIANCE, the other string functions, `ROUND` and window functions. The fraud
     demo's outputs (expected frauds, amount at risk) would make a model to show it with. Superset
     needs a design of its own: in Ossie a model isn't a SQL table. Ossie has no release yet, so each
     step follows a pinned commit; and Xolve's results on its suite are worth taking to the podling.

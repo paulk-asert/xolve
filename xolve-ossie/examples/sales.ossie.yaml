@@ -1,4 +1,4 @@
-# An Apache Ossie (incubating) semantic model over the demos' sales files (build/sales, written by ./gradlew run)
+# An Apache Ossie (incubating) semantic model over the demos' sales files (build/sales, written by ./gradlew :runCpu)
 version: 0.3.0.dev0
 name: sales_model
 description: Sales by region and product category
@@ -59,3 +59,7 @@ datasets:
         description: Middle price
         datatype: Float
         expression: {sql: MEDIAN(price)}
+      - name: price_spread
+        description: Standard deviation of the price
+        datatype: Float
+        expression: {sql: STDDEV(price)}

@@ -181,7 +181,7 @@ tasks.register('testGpu', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(arrowOpens + jvmExtra)
-    finalizedBy 'testFusionGpu', 'testJoinGpu', 'testVectorGpu'
+    finalizedBy 'testFusionGpu', 'testJoinGpu', 'testVectorGpu', 'testDatesGpu'
 }
 
 tasks.register('testFusionGpu', JavaExec) {
@@ -200,6 +200,15 @@ tasks.register('testJoinGpu', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(arrowOpens + jvmExtra)
+}
+
+tasks.register('testDatesGpu', JavaExec) {
+    group = 'verification'
+    description = "Checks the date functions on TornadoVM ($tornadoDriver) against java.time, for every day from year 1 to 9999"
+    mainClass = 'xolve.DateFnTest'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = java21
+    jvmArgs(arrowOpens + jvmExtra + ['-Xmx4g'])
 }
 
 // exact vector search against an IVF index (VectorIndex): recall@10 and time per query

@@ -115,10 +115,10 @@ class OrcSqlTest {
         String books = "SELECT region, COUNT(*) AS n FROM sales WHERE category IN ('books', 'toys') AND review IS NULL GROUP BY region"
         compare('string filter over ORC', sorted(calcite('sales', new OrcTable(salesOrc), books)), sorted(sql.execute(books, new CpuBackend()).rows))
         try {
-            sql.execute("SELECT COUNT(*) FROM sales WHERE UPPER(category) = 'BOOKS'", new CpuBackend())
+            sql.execute("SELECT COUNT(*) FROM sales WHERE INITCAP(category) = 'Books'", new CpuBackend())
             assert false, 'a function of a string should be refused'
         } catch (xolve.sql.RexToXolve.Refused expected) {
-            assert expected.message.contains('UPPER')
+            assert expected.message.contains('INITCAP')
         }
     }
 }

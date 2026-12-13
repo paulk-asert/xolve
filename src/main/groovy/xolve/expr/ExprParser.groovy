@@ -100,6 +100,8 @@ class ExprParser {
                 if (m.methodAsString == 'date' && args.size() == 1 && args[0] instanceof StrLit) {
                     return new Lit((int) java.time.LocalDate.parse(((StrLit) args[0]).value).toEpochDay(), 'int')
                 }
+                if (m.methodAsString in DateFn.PARTS && args.size() == 1) return DateFn.part(m.methodAsString, args[0])
+                if (m.methodAsString == 'trunc' && args.size() == 2 && args[1] instanceof StrLit) return DateFn.trunc(((StrLit) args[1]).value, args[0])
                 if (m.methodAsString == 'isNull' && args.size() == 1) return args[0].isNull()
                 if (m.methodAsString == 'isNotNull' && args.size() == 1) return args[0].isNotNull()
                 return Exprs.call(m.methodAsString, *args)

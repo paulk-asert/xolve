@@ -206,7 +206,7 @@ FROM sales WHERE price > 20 GROUP BY region'''
 
     @Test
     void aQueryXolveCantRunFailsThePipelineWithTheReason() {
-        def p = withXolve("SELECT UPPER(category) AS c FROM sales")
+        def p = withXolve("SELECT INITCAP(category) AS c FROM sales")
         def engine = new LocalPipelineEngine(p)
         String reason = null
         try {
@@ -222,6 +222,6 @@ FROM sales WHERE price > 20 GROUP BY region'''
         // the transform's error, with Xolve's reason, is in the pipeline's log
         if (reason == null) reason = org.apache.hop.core.logging.HopLogStore.appender.getBuffer(engine.logChannelId, true).toString()
         assertTrue(reason.contains("Xolve can't run this"), reason)
-        assertTrue(reason.contains('UPPER'), reason)
+        assertTrue(reason.contains('INITCAP'), reason)
     }
 }

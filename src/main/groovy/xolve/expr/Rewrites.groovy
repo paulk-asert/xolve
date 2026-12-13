@@ -17,6 +17,7 @@ class Rewrites {
             case Not: return new Not(substitute(((Not) e).operand, columns))
             case IsNull: def n = (IsNull) e; return new IsNull(substitute(n.operand, columns), n.negated)
             case Call: def c = (Call) e; return new Call(c.function, c.args.collect { substitute(it, columns) }, c.type, c.model)
+            case DateFn: return ((DateFn) e).over(((DateFn) e).args.collect { substitute(it, columns) })
             case Case:
                 def c = (Case) e
                 return new Case(c.conditions.collect { substitute(it, columns) }, c.values.collect { substitute(it, columns) },
@@ -54,6 +55,7 @@ class Rewrites {
             case Not: return new Not(transform(((Not) e).operand, f))
             case IsNull: def n = (IsNull) e; return new IsNull(transform(n.operand, f), n.negated)
             case Call: def c = (Call) e; return new Call(c.function, c.args.collect { transform(it, f) }, c.type, c.model)
+            case DateFn: return ((DateFn) e).over(((DateFn) e).args.collect { transform(it, f) })
             case Case:
                 def c = (Case) e
                 return new Case(c.conditions.collect { transform(it, f) }, c.values.collect { transform(it, f) },
@@ -88,6 +90,7 @@ class Rewrites {
             case Not: return hasJoin(((Not) e).operand)
             case IsNull: return hasJoin(((IsNull) e).operand)
             case Call: return ((Call) e).args.any { hasJoin(it) }
+            case DateFn: return ((DateFn) e).args.any { hasJoin(it) }
             case Case:
                 def c = (Case) e
                 return (c.conditions + c.values).any { hasJoin(it) } || (c.otherwise != null && hasJoin(c.otherwise))
