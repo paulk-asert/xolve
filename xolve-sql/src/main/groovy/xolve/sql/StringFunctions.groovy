@@ -15,18 +15,24 @@ import xolve.ops.StringFn
 
 /**
  * The functions of strings in Xolve SQL: LOWER, UPPER, SUBSTRING, TRIM, CHAR_LENGTH and ||, which are the
- * standard's, and LENGTH, LTRIM, RTRIM, LEFT and CONCAT, which most databases have. The string is a column (or
- * another of these functions of one), and the other arguments are constants.
+ * standard's, as are REPLACE and POSITION in most databases' view of it, and LENGTH, LTRIM, RTRIM, LEFT, RIGHT, SPLIT_PART,
+ * STRPOS and CONCAT, which most databases have. Tests of a string too: ILIKE, STARTS_WITH and ENDS_WITH (or STARTSWITH and
+ * ENDSWITH). The string is a column (or another of these functions of one), and the other arguments are constants.
  */
 @CompileStatic
 class StringFunctions {
     /** those the standard doesn't have */
     static final SqlOperatorTable TABLE = SqlOperatorTables.of(SqlLibraryOperators.LENGTH, SqlLibraryOperators.LTRIM, SqlLibraryOperators.RTRIM, SqlLibraryOperators.LEFT,
-            SqlLibraryOperators.CONCAT_FUNCTION)
+            SqlLibraryOperators.CONCAT_FUNCTION, SqlLibraryOperators.RIGHT, SqlLibraryOperators.SPLIT_PART, SqlLibraryOperators.STRPOS, SqlLibraryOperators.ILIKE, SqlLibraryOperators.NOT_ILIKE,
+            SqlLibraryOperators.STARTS_WITH, SqlLibraryOperators.ENDS_WITH, SqlLibraryOperators.STARTSWITH, SqlLibraryOperators.ENDSWITH)
 
-    private static final List<String> NAMES = ['LOWER', 'UPPER', 'SUBSTRING', 'TRIM', 'LTRIM', 'RTRIM', 'LEFT', 'CHAR_LENGTH', 'CHARACTER_LENGTH', 'LENGTH']
+    private static final List<String> NAMES = ['LOWER', 'UPPER', 'SUBSTRING', 'TRIM', 'LTRIM', 'RTRIM', 'LEFT', 'CHAR_LENGTH', 'CHARACTER_LENGTH', 'LENGTH',
+                                              'RIGHT', 'REPLACE', 'SPLIT_PART', 'POSITION', 'STRPOS']
 
     static boolean isOne(RexCall c) { c.operator.name in NAMES || isConcat(c) || cuts(c) }
+
+    /** ILIKE, whose string is folded as a step of its own */
+    static boolean isILike(RexCall c) { c.kind == SqlKind.LIKE && c.operator.name.contains('ILIKE') }
 
     /** || and CONCAT, which is the same: NULL if any part is, as the standard has it, and MySQL, BigQuery and Spark */
     static boolean isConcat(RexCall c) { c.operator.name in ['||', 'CONCAT'] && string(c) }
@@ -56,7 +62,7 @@ class StringFunctions {
     }
 
     /** the string it is a function of */
-    static RexNode operand(RexCall c) { c.operator.name == 'TRIM' ? c.operands[2] : c.operands[0] }
+    static RexNode operand(RexCall c) { c.operator.name == 'TRIM' ? c.operands[2] : c.operator.name == 'POSITION' ? c.operands[1] : c.operands[0] }
 
     /** the function with its constant arguments; refused if they aren't */
     static StringFn function(RexCall c) {
@@ -70,6 +76,12 @@ class StringFunctions {
                 case 'UPPER': return StringFn.UPPER
                 case 'SUBSTRING': return StringFn.substring(whole(c, 1), c.operands.size() > 2 ? (Long) whole(c, 2) : null)
                 case 'LEFT': return StringFn.substring(1L, (Long) Math.max(0L, whole(c, 1)))
+                case 'RIGHT': return StringFn.right(whole(c, 1))
+                case 'REPLACE': return StringFn.replace(text(c, 1), text(c, 2))
+                case 'SPLIT_PART': return StringFn.part(text(c, 1), whole(c, 2))
+                case 'POSITION': case 'STRPOS':
+                    if (c.operands.size() > 2) throw new RexToXolve.Refused("$c: from the start of the string only")
+                    return StringFn.position(text(c, c.operator.name == 'POSITION' ? 0 : 1))
                 case 'LTRIM': return StringFn.trim(true, false)
                 case 'RTRIM': return StringFn.trim(false, true)
                 case 'TRIM':
@@ -82,6 +94,12 @@ class StringFunctions {
         } catch (IllegalArgumentException e) {
             throw new RexToXolve.Refused(e.message)
         }
+    }
+
+    private static String text(RexCall c, int i) {
+        def v = constant(c.operands[i])
+        if (v == null) throw new RexToXolve.Refused("$c: ${c.operands[i]} has to be a constant string")
+        v
     }
 
     private static long whole(RexCall c, int i) {

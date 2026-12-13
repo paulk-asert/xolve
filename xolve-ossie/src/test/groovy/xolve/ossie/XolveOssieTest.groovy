@@ -400,12 +400,20 @@ metrics:
     @Test
     void partsOfStrings() {
         ['LEFT(sales.kind, 2)': { it.take(2) }, 'SUBSTRING(sales.kind, 2, 2)': { it.length() < 2 ? '' : it.substring(1, Math.min(3, it.length())) }, 'SUBSTRING(sales.kind, 3)': { it.length() < 3 ? '' : it.substring(2) },
-         'TRIM(sales.kind)': { it.trim() }, 'LTRIM(sales.kind)': { it.stripLeading() }, 'RTRIM(sales.kind)': { it.stripTrailing() }].each { String e, Closure f ->
+         'TRIM(sales.kind)': { it.trim() }, 'LTRIM(sales.kind)': { it.stripLeading() }, 'RTRIM(sales.kind)': { it.stripTrailing() },
+         'RIGHT(sales.kind, 2)': { it.drop(Math.max(0, it.length() - 2)) }, "REPLACE(sales.kind, 'e', 'E-')": { it.replace('e', 'E-') }, "SPLIT_PART(sales.kind, 'e', 1)": { it.split('e', -1)[0] }, "SPLIT_PART(sales.kind, 'e', 2)": { def p = it.split('e', -1); p.size() > 1 ? p[1] : '' }].each { String e, Closure f ->
             check([metrics: ['sales.n'], filters: ["$e = '${f('web')}'".toString()]], { it.s.s_kind != null && f(it.s.s_kind.toLowerCase(Locale.ROOT)) == f('web') }, { [] }, [{ it.size() }])
         }
         check([metrics: ['sales.n'], filters: ['LENGTH(sales.kind) > 3']], { it.s.s_kind != null && it.s.s_kind.toLowerCase(Locale.ROOT).length() > 3 }, { [] }, [{ it.size() }])
+        Map<String, Closure> tests = ["POSITION('e' IN sales.kind) = 2": { it.indexOf('e') == 1 }, "CHARINDEX('r', sales.kind) > 2": { it.indexOf('r') >= 2 }, "CONTAINS(sales.kind, 'tr')": { it.contains('tr') }, "NOT CONTAINS(sales.kind, 'e')": { !it.contains('e') },
+                "CONTAINS(sales.kind, '%')": { false }, "STARTSWITH(sales.kind, 'st')": { it.startsWith('st') }, "ENDSWITH(sales.kind, 'e')": { it.endsWith('e') }, "sales.kind ILIKE 'ST%E'": { it.startsWith('st') && it.endsWith('e') }, "sales.kind NOT ILIKE '%E%'": { !it.contains('e') }]
+        tests.each { String f, Closure keep -> check([dimensions: ['shops.name'], metrics: ['sales.n'], filters: [f]], { it.s.s_kind != null && keep(it.s.s_kind.toLowerCase(Locale.ROOT)) }, { [it.h?.h_name] }, [{ it.size() }]) }
+        // which regular expressions, and whether one has to match all of the string, Ossie doesn't say
+        ["REGEXP_LIKE(sales.kind, 'w.b')", 'CONTAINS(sales.kind, sales.kind)', 'POSITION(sales.kind IN sales.kind) = 1'].each { String f ->
+            assert assertThrows(OssieException, { shop().query(metrics: ['sales.n'], filters: [f]) }, f).code == OssieException.DECLINED, f
+        }
         // what a position before the first means differs between engines
-        ['SUBSTRING(sales.kind, 0, 2)', 'SUBSTRING(sales.kind, -2)', 'SUBSTRING(sales.kind, 1 + 1)', 'RIGHT(sales.kind, 2)'].each { String e ->
+        ['SUBSTRING(sales.kind, 0, 2)', 'SUBSTRING(sales.kind, -2)', 'SUBSTRING(sales.kind, 1 + 1)', 'RIGHT(sales.kind, -1)', "REPLACE(sales.kind, 'e', sales.kind)", "SPLIT_PART(sales.kind, 'e', 0)", "SPLIT_PART(sales.kind, 'e', -1)"].each { String e ->
             assert assertThrows(OssieException) { shop().query(metrics: ['sales.n'], filters: ["$e = 'we'".toString()]) }.code in [OssieException.DECLINED, 'E_INVALID_QUERY'], e
         }
     }

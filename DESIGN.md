@@ -3020,7 +3020,7 @@ the host and its answer handed to the kernel as a number:
 * **SQL, through Calcite:** string comparisons with literals, `IN` (Calcite's SEARCH, expanded into
   ORs and merged back into one IN), `LIKE` with or without `ESCAPE`, and `IS [NOT] NULL`. A CHAR
   literal's trailing spaces are dropped (SQL's PAD SPACE). Functions of strings (below). Still refused, with
-  the reason: two string columns compared with each other, and other functions of strings (`SUBSTRING`...).
+  the reason: two string columns compared with each other, regular expressions, and functions of strings not listed below (`INITCAP`...).
 * **The other front ends** reach Xolve through this SQL path, so they gain it unchanged: Flight
   SQL, Superset, GINQ's SQL backend, Beam and Wayang, and the Kyuubi JDBC engine. GINQ's
   `category == 'garden'` (§5zk), refused before, now runs in 121 ms and gives Doris's counts.
@@ -3121,6 +3121,17 @@ them, so `LOWER('İ')` is two characters and `UPPER('ß')` is `SS`. `SUBSTRING`'
 constants; a position before 1 counts as the SQL standard has it. Characters are code points: an emoji is one, where
 Calcite's own runtime counts two and can cut it in half. SQL has `LENGTH`, `LEFT`, `LTRIM` and `RTRIM` too, and the
 functions nest (`UPPER(SUBSTRING(TRIM(s) FROM 1 FOR 1))`).
+
+**More of them** work the same way, their other arguments constants:
+* `REPLACE(s, 'a', 'b')` goes from left to right, and leaves the string alone if there is nothing to look for. `RIGHT(s, 3)` is the last characters.
+* `SPLIT_PART(s, '-', 2)` counts from 1, or back from the end below 0, as PostgreSQL does, and is an empty string where there aren't so many parts. Part 0 is refused.
+* `POSITION('a' IN s)`, or `STRPOS(s, 'a')`, is an INT: 0 where it isn't found, and 1 for an empty string.
+* `STARTS_WITH(s, 'a')` and `ENDS_WITH(s, 'a')` (also without the `_`) are `LIKE` with the wildcards escaped, so they cost and prune as it does.
+* `s ILIKE 'ab%'` is `LIKE` over a column in which characters that differ only in case are one. Each is folded by itself, so `_` is still one
+  character: `ß` doesn't match `SS`, but a Greek final sigma matches a sigma.
+
+`StringFunctionsTest` compares them with the same on lists of characters, over 3,000 strings with accents, emoji, wildcards and backslashes. It found two
+faults in `LIKE`: a pattern ending in spaces lost them, so `LIKE '% '` matched every string, and an emoji in a pattern didn't match itself.
 
 **Strings joined** (`a || ' ' || b`, `CONCAT(a, ' ', b)`; `Query.concat('ab', ' ', 'a', 'b')`) are one column too (`ConcatOperator`), NULL where any part is.
 Engines agree on that for `||` but not for `CONCAT`: PostgreSQL, DuckDB and SQL Server leave a NULL out, while MySQL, BigQuery, Snowflake and Spark
@@ -4305,7 +4316,7 @@ values counted here, 0.0 and -0.0 as one. MEDIAN, `PERCENTILE_CONT` and `PERCENT
 of each value, read off in order. So they are all exact, and hold every distinct value in memory. `STDDEV` and `VARIANCE` are Xolve SQL's (§5h).
 
 **Dates and case.** `DATE_TRUNC`, `DATEADD`, `DATEDIFF` (boundaries crossed, not whole months elapsed), `EXTRACT`,
-Ossie's functions of numbers, `CAST(x AS DECIMAL(10, 2))`, `||`, `LOWER`, `UPPER`, `LENGTH`, `TRIM`, `LTRIM`, `RTRIM`, `LEFT` and `SUBSTRING` (from a constant position of 1 or more) are Xolve's own (§5zm), with Ossie's meaning: its weeks start on a Monday, day 1. Its grammar reads the
+Ossie's functions of numbers, `CAST(x AS DECIMAL(10, 2))`, `||`, `LOWER`, `UPPER`, `LENGTH`, `TRIM`, `LTRIM`, `RTRIM`, `LEFT`, `RIGHT`, `SUBSTRING` (from a constant position of 1 or more), `REPLACE`, `SPLIT_PART`, `POSITION`, `CHARINDEX`, `CONTAINS`, `STARTSWITH`, `ENDSWITH` and `ILIKE` are Xolve's own (§5zm), with Ossie's meaning: its weeks start on a Monday, day 1. Its grammar reads the
 `day` of `DATEADD(day, 7, d)` as a column's name, so that is left out when a model's names are resolved.
 Timestamps go with them: `HOUR`, `MINUTE` and `SECOND`, hours to seconds in `DATE_TRUNC`, `DATEADD` and `DATEDIFF`, literals, `CAST`,
 `TO_TIMESTAMP` of an ISO string, and `CURRENT_TIMESTAMP`. `TIMESTAMP` and `TIMESTAMP_NTZ` are the same, as the standard's `TIMESTAMP` has
@@ -4351,8 +4362,8 @@ reported none; the tool's description now says that a missing value is NULL, and
 runs of one small model on questions that use the example model's synonyms: they show what can happen, not how often.
 
 **Not done.**
-* The rest of the expression language that Ossie requires: more string functions (`RIGHT`, `REPLACE`, `SPLIT_PART`, `POSITION`),
-  `TIME` values, window functions.
+* The rest of the expression language that Ossie requires: `TIME` values, window functions, `CAST` to strings and integers, and
+  `REGEXP_LIKE`. Ossie doesn't say which regular expressions it takes, or whether one has to match the whole string, and engines differ on both.
 * Layer 2, ontologies, and metrics over a source that has measures of its own.
 * Tests of NULL on a string field of a joined dataset, which Xolve's kernels refuse.
 * Sources are matched by name to tables given in code. Ossie has no way to name a Parquet file yet (its issue 104).
@@ -4414,7 +4425,7 @@ builds on.
    * DECIMAL is built under the Spark rule (§5zz). Next for it: division and `ROUND`, and DECIMAL columns in
      Xolve's own queries, which have decimal constants (§5zm);
    * string-filtered GROUP BYs fused with the aggregate (§5d), with the codes' answers on the device;
-   * more functions of strings (`REPLACE`, `POSITION`, `RIGHT`), and string-to-string comparisons;
+   * functions of two string columns, and string-to-string comparisons;
    * TIMESTAMP is built in Xolve's own queries (§5zm). Next for it: TIMESTAMP WITH TIME ZONE, which is what Spark writes by
      default, and TIMESTAMP and the parts of dates under the Spark rule;
    * whole-number arithmetic and BIGINT columns are built in Xolve's own queries (§5zm). Next: the Spark rule's, and aggregates of DOUBLE fused into the kernel (§5d; filters and projections in double run on GPUs with fp64).

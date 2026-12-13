@@ -174,8 +174,7 @@ class Expression {
                             : "(($x IS NULL AND $y IS NOT NULL) OR ($x IS NOT NULL AND $y IS NULL) OR ($x IS NOT NULL AND $y IS NOT NULL AND $x <> $y))"
                 case LikeExprContext:
                     def l = (LikeExprContext) t
-                    if (l.ILIKE()) throw unknown(l)
-                    return "(${sql(l.valueExpr(0))} ${l.NOT() ? 'NOT ' : ''}LIKE ${sql(l.valueExpr(1))})"
+                    return "(${sql(l.valueExpr(0))} ${l.NOT() ? 'NOT ' : ''}${l.ILIKE() ? 'ILIKE' : 'LIKE'} ${sql(l.valueExpr(1))})"
                 case ValueOnlyExprContext: return sql(((ValueOnlyExprContext) t).valueExpr())
                 case NotExprContext: return "(NOT ${sql(((NotExprContext) t).expr())})"
                 case AndExprContext: return "(${sql(((AndExprContext) t).expr(0))} AND ${sql(((AndExprContext) t).expr(1))})"
@@ -221,6 +220,9 @@ class Expression {
                     def decimal = cast.dataType().text.toUpperCase(Locale.ROOT) =~ /(?:DECIMAL|NUMERIC)\((\d{1,2}),(\d{1,2})\)/
                     if (decimal.matches()) return "CAST(${sql(cast.expr())} AS DECIMAL(${decimal.group(1)}, ${decimal.group(2)}))"
                     throw unknown(cast)
+                case PositionPrimaryContext:
+                    def where = ((PositionPrimaryContext) t).positionExpr()
+                    return position(where.expr(0), where.expr(1), where)
                 case FunctionPrimaryContext: return call(((FunctionPrimaryContext) t).functionCall())
                 case FunctionCallContext: return call((FunctionCallContext) t)
                 default: throw unknown((ParserRuleContext) t)
@@ -269,6 +271,12 @@ class Expression {
             } catch (java.time.format.DateTimeParseException ignored) {
                 throw unknown(where)
             }
+        }
+
+        /** where a constant string is in another */
+        private String position(ParseTree of, ParseTree within, ParserRuleContext where) {
+            if (text(of) == null) throw unknown(where)
+            "POSITION(${sql(of)} IN ${sql(within)})"
         }
 
         private String dates(FunctionCallContext c, String fn, List<ExprContext> given) {
@@ -329,9 +337,23 @@ class Expression {
                 case 'SUBSTRING/2': case 'SUBSTRING/3':
                     if (!(a[1] ==~ /[1-9]\d{0,8}/) || (a.size() == 3 && !(a[2] ==~ /\d{1,9}/))) throw unknown(c)
                     return "SUBSTRING(${a.join(', ')})"
-                case 'LEFT/2':
+                case 'LEFT/2': case 'RIGHT/2':
                     if (!(a[1] ==~ /\d{1,9}/)) throw unknown(c)
-                    return "SUBSTRING(${a[0]}, 1, ${a[1]})"
+                    return fn == 'RIGHT' ? "RIGHT(${a[0]}, ${a[1]})" : "SUBSTRING(${a[0]}, 1, ${a[1]})"
+                case 'REPLACE/3':
+                    if (text(given[1]) == null || text(given[2]) == null) throw unknown(c)
+                    return "REPLACE(${a.join(', ')})"
+                // parts counted from 1: engines that have part 0, or count back from the end, don't all agree on them
+                case 'SPLIT_PART/3':
+                    if (!text(given[1]) || !(a[2] ==~ /[1-9]\d{0,8}/)) throw unknown(c)
+                    return "SPLIT_PART(${a.join(', ')})"
+                case 'CHARINDEX/2': return position(given[0], given[1], c)
+                case 'STARTSWITH/2': case 'ENDSWITH/2':
+                    if (text(given[1]) == null) throw unknown(c)
+                    return "$fn(${a.join(', ')})"
+                case 'CONTAINS/2':
+                    if (text(given[1]) == null) throw unknown(c)
+                    return "(${a[0]} LIKE '%${text(given[1]).replaceAll(/[!%_]/) { String ch -> '!' + ch }.replace("'", "''")}%' ESCAPE '!')"
                 case 'SIGN/1': case 'EXP/1': case 'LN/1': case 'LOG10/1': case 'POWER/2': case 'MOD/2':
                 case 'SIN/1': case 'COS/1': case 'TAN/1': case 'ASIN/1': case 'ACOS/1': case 'ATAN/1': case 'ATAN2/2': case 'RADIANS/1': case 'DEGREES/1':
                     return "$fn(${a.join(', ')})"

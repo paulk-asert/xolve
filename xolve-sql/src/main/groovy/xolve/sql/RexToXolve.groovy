@@ -239,6 +239,11 @@ class RexToXolve {
                 for (int i = 1; i < c.operands.size(); i++) e = new Logic(op, e, predicate(c.operands[i]))
                 return new Typed(e, 'bool')
             case SqlKind.NOT: return new Typed(new Not(predicate(c.operands[0])), 'bool')
+            case SqlKind.STARTS_WITH: case SqlKind.ENDS_WITH:
+                String col = stringColumn(c.operands[0]), text = StringFunctions.constant(c.operands[1])
+                if (col == null || text == null) throw new Refused("${c.operator.name} other than of a string column and a constant: $c")
+                text = text.replaceAll(/[\\%_]/) { String ch -> '\\' + ch }
+                return new Typed(new StrPred(col, 'like', [kind == SqlKind.STARTS_WITH ? text + '%' : '%' + text]), 'bool')
             case SqlKind.LIKE:
                 return new Typed(like(c), 'bool')
             case SqlKind.IS_NULL:
@@ -490,7 +495,9 @@ class RexToXolve {
     /** column LIKE 'pattern' [ESCAPE 'c'], as the matcher reads patterns (backslash escapes) */
     private Expr like(RexCall c) {
         String col = stringColumn(c.operands[0])
-        String pattern = c.operands.size() > 1 ? stringLiteral(c.operands[1]) : null
+        if (StringFunctions.isILike(c)) throw new Refused("ILIKE here: $c")
+        // its spaces are part of it, unlike those of a string that is compared
+        String pattern = c.operands.size() > 1 ? StringFunctions.constant(c.operands[1]) : null
         if (col == null || pattern == null) throw new Refused("LIKE other than a string column against a pattern: $c")
         String escape = c.operands.size() > 2 ? stringLiteral(c.operands[2]) : null
         def p = new StringBuilder()

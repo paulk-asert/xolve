@@ -11,14 +11,15 @@ import java.nio.charset.StandardCharsets
  */
 @CompileStatic
 class StringFn {
-    /** LOWER, UPPER, SUBSTRING, TRIM or CHAR_LENGTH */
+    /** LOWER, UPPER, SUBSTRING, RIGHT, TRIM, REPLACE, SPLIT_PART, CHAR_LENGTH, POSITION or FOLD */
     final String name
     private final String before, after    // how it is written, around the column
     private final long from, to           // SUBSTRING: characters [from, to), counted from 1
     private final boolean leading, trailing
-    private final byte[] pad              // TRIM: the character taken off
+    private final byte[] pad              // TRIM: the character taken off; otherwise the string looked for
+    private final byte[] with             // REPLACE: what goes in its place
 
-    private StringFn(String name, String before, String after = ')', long from = 1, long to = Long.MAX_VALUE, boolean leading = false, boolean trailing = false, byte[] pad = null) {
+    private StringFn(String name, String before, String after = ')', long from = 1, long to = Long.MAX_VALUE, boolean leading = false, boolean trailing = false, byte[] pad = null, byte[] with = null) {
         this.name = name
         this.before = before
         this.after = after
@@ -27,6 +28,7 @@ class StringFn {
         this.leading = leading
         this.trailing = trailing
         this.pad = pad
+        this.with = with
     }
 
     static final StringFn LOWER = new StringFn('LOWER', 'LOWER('), UPPER = new StringFn('UPPER', 'UPPER('), LENGTH = new StringFn('CHAR_LENGTH', 'CHAR_LENGTH(')
@@ -48,8 +50,50 @@ class StringFn {
         new StringFn('TRIM', "TRIM($ends '${character.replace("'", "''")}' FROM ".toString(), ')', 1, Long.MAX_VALUE, leading, trailing, character.getBytes(StandardCharsets.UTF_8))
     }
 
-    /** whether the value is a whole number ({@link #length}) rather than a string ({@link #apply}) */
-    boolean isWhole() { name == 'CHAR_LENGTH' }
+    private static String quote(String s) { "'${s.replace("'", "''")}'" }
+
+    private static byte[] utf8(String s) { s.getBytes(StandardCharsets.UTF_8) }
+
+    /** the last n characters, or the whole string if it has no more */
+    static StringFn right(long n) { new StringFn('RIGHT', 'RIGHT(', ", $n)".toString(), Math.max(0L, n)) }
+
+    /** every {@code of} replaced, from left to right; nothing is if it is empty */
+    static StringFn replace(String of, String with) {
+        new StringFn('REPLACE', 'REPLACE(', ", ${quote(of)}, ${quote(with)})".toString(), 1, Long.MAX_VALUE, false, false, utf8(of), utf8(with))
+    }
+
+    /**
+     * The part-th piece of the string between delimiters, counted from 1, or from the end if part is below 0;
+     * an empty string if there aren't so many. An empty delimiter leaves the string in one piece.
+     */
+    static StringFn part(String delimiter, long part) {
+        if (part == 0) throw new IllegalArgumentException('SPLIT_PART: parts are counted from 1, or from -1 back from the end')
+        new StringFn('SPLIT_PART', 'SPLIT_PART(', ", ${quote(delimiter)}, $part)".toString(), part, Long.MAX_VALUE, false, false, utf8(delimiter))
+    }
+
+    /** where a string first is, its characters counted from 1; 0 if it isn't there, and 1 for an empty one */
+    static StringFn position(String of) { new StringFn('POSITION', "POSITION(${quote(of)} IN ".toString(), ')', 1, Long.MAX_VALUE, false, false, utf8(of)) }
+
+    /**
+     * Characters that differ only in case made one, for ILIKE: each by itself, unlike {@link #LOWER}, so none
+     * becomes two and a Greek final sigma is a sigma.
+     */
+    static final StringFn FOLD = new StringFn('FOLD', 'FOLD(')
+
+    static String fold(String s) { new String(FOLD.apply(utf8(s)), StandardCharsets.UTF_8) }
+
+    /** whether the value is a whole number ({@link #whole}) rather than a string ({@link #apply}) */
+    boolean isWhole() { name in ['CHAR_LENGTH', 'POSITION'] }
+
+    /** the value, of a function that gives a whole number */
+    int whole(byte[] s) {
+        if (name == 'CHAR_LENGTH') return length(s)
+        int at = find(s, 0)
+        if (at < 0) return 0
+        int n = 1
+        for (int i = 0; i < at; i++) if (starts(s[i])) n++
+        n
+    }
 
     /** the function of this column, as SQL has it */
     String of(String column) { before + column + after }
@@ -60,6 +104,10 @@ class StringFn {
             case 'UPPER': return inCase(s, true)
             case 'SUBSTRING': return cut(s)
             case 'TRIM': return trimmed(s)
+            case 'RIGHT': return last(s)
+            case 'REPLACE': return replaced(s)
+            case 'SPLIT_PART': return split(s)
+            case 'FOLD': return folded(s)
         }
         throw new IllegalStateException("$name isn't a string")
     }
@@ -91,6 +139,73 @@ class StringFn {
         if (leading) while (end - start >= n && Arrays.equals(s, start, start + n, pad, 0, n)) start += n
         if (trailing) while (end - start >= n && Arrays.equals(s, end - n, end, pad, 0, n)) end -= n
         start == 0 && end == s.length ? s : Arrays.copyOfRange(s, start, end)
+    }
+
+    private byte[] last(byte[] s) {
+        if (from == 0) return new byte[0]
+        long n = 0
+        for (int i = s.length - 1; i > 0; i--) if (starts(s[i]) && ++n == from) return Arrays.copyOfRange(s, i, s.length)
+        s
+    }
+
+    /** where the string looked for next is, from this byte on, or -1: in UTF-8 it can't be found inside a character */
+    private int find(byte[] s, int start) {
+        byte[] p = pad
+        int n = p.length
+        if (n == 0) return start
+        byte first = p[0]
+        for (int i = start; i <= s.length - n; i++) {
+            if (s[i] != first) continue
+            int k = 1
+            while (k < n && s[i + k] == p[k]) k++
+            if (k == n) return i
+        }
+        -1
+    }
+
+    private byte[] replaced(byte[] s) {
+        int at = pad.length == 0 ? -1 : find(s, 0)
+        if (at < 0) return s
+        def out = new ByteArrayOutputStream(s.length + with.length)
+        int done = 0
+        while (at >= 0) {
+            out.write(s, done, at - done)
+            out.write(with, 0, with.length)
+            done = at + pad.length
+            at = find(s, done)
+        }
+        out.write(s, done, s.length - done)
+        out.toByteArray()
+    }
+
+    private byte[] split(byte[] s) {
+        long want = from
+        if (pad.length == 0) return want == 1 || want == -1 ? s : new byte[0]
+        if (want < 0) {
+            long pieces = 1
+            for (int at = find(s, 0); at >= 0; at = find(s, at + pad.length)) pieces++
+            want += pieces + 1
+            if (want < 1) return new byte[0]
+        }
+        int start = 0
+        for (long i = 1; i < want; i++) {
+            int at = find(s, start)
+            if (at < 0) return new byte[0]
+            start = at + pad.length
+        }
+        int end = find(s, start)
+        if (end < 0) end = s.length
+        start == 0 && end == s.length ? s : Arrays.copyOfRange(s, start, end)
+    }
+
+    private static byte[] folded(byte[] s) {
+        for (byte b : s) {
+            if (b >= 0) continue
+            def out = new StringBuilder()
+            new String(s, StandardCharsets.UTF_8).codePoints().forEach { int c -> out.appendCodePoint(Character.toLowerCase(Character.toUpperCase(c))) }
+            return utf8(out.toString())
+        }
+        inCase(s, false)
     }
 
     /** ASCII a byte at a time; anything else as java.lang.String does it, by Unicode's rules whatever the machine's locale */

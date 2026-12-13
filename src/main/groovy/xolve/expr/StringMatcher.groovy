@@ -60,12 +60,13 @@ final class StringMatcher {
     /** SQL LIKE: % any run, _ one character, everything else literal (backslash escapes the next one) */
     static Pattern likePattern(String sql) {
         def re = new StringBuilder()
-        for (int i = 0; i < sql.length(); i++) {
-            char c = sql.charAt(i)
-            if (c == (char) '\\' && i + 1 < sql.length()) re.append(Pattern.quote(String.valueOf(sql.charAt(++i))))
-            else if (c == (char) '%') re.append('.*')
-            else if (c == (char) '_') re.append('.')
-            else re.append(Pattern.quote(String.valueOf(c)))
+        int[] chars = sql.codePoints().toArray()
+        for (int i = 0; i < chars.length; i++) {
+            int c = chars[i]
+            if (c == (int) ('\\' as char) && i + 1 < chars.length) re.append(Pattern.quote(Character.toString(chars[++i])))
+            else if (c == (int) ('%' as char)) re.append('.*')
+            else if (c == (int) ('_' as char)) re.append('.')
+            else re.append(Pattern.quote(Character.toString(c)))
         }
         Pattern.compile(re.toString(), Pattern.DOTALL)
     }

@@ -187,7 +187,7 @@ class Query {
     /** {@code output}: how many characters the string column {@code input} has, an INT (SQL's CHAR_LENGTH) */
     Query length(String output, String input) { string(output, input, StringFn.LENGTH) }
 
-    /** {@code output}: a function of the string column {@code input} */
+    /** {@code output}: a function of the string column {@code input}: {@link StringFn} has these and REPLACE, SPLIT_PART, RIGHT and POSITION */
     Query string(String output, String input, StringFn function) {
         steps << ([kind: 'string', output: output, inputs: [input], function: function] as Map<String, Object>)
         this

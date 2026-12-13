@@ -11,9 +11,9 @@ import xolve.memory.DeviceBatch
 import xolve.memory.DeviceColumn
 
 /**
- * Adds a column that is a function of a string column ({@link StringFn}: LOWER, UPPER, SUBSTRING, TRIM,
- * CHAR_LENGTH), on the host, for the selected rows. What follows reads it as any column: predicates,
- * GROUP BY, join keys, output; a length is an INT the kernels compute with. Where the scan gives the
+ * Adds a column that is a function of a string column ({@link StringFn}: LOWER, SUBSTRING, REPLACE,
+ * CHAR_LENGTH...), on the host, for the selected rows. What follows reads it as any column: predicates,
+ * GROUP BY, join keys, output; a length or a position is an INT the kernels compute with. Where the scan gives the
  * input's codes (StringCodes), each distinct string is converted once, and a new string column has codes too.
  */
 @CompileStatic
@@ -25,7 +25,7 @@ class StringFunctionOperator implements Operator {
     private final Map<String, Field> outFields
     private final Stats stats
     private VarCharVector outVec
-    private DeviceColumn outInts          // instead of outVec, for a length
+    private DeviceColumn outInts          // instead of outVec, for a length or a position
     private DeviceBatch out, boundTo
     /** the output's codes, and each input code's (or its length), -1 until it is converted */
     private StringCodes outCodes
@@ -113,10 +113,10 @@ class StringFunctionOperator implements Operator {
         def selection = in.selection
         for (int r = 0; r < n; r++) {
             if ((c == null ? src.isNull(r) : c[r] < 0) || (selection != null && !selection.get(r))) { outInts.setNull(r); continue }
-            if (c == null) { outInts.setInt(r, StringFn.length(src.get(r))); continue }
+            if (c == null) { outInts.setInt(r, function.whole(src.get(r))); continue }
             int code = c[r]
             if (code >= known.length) grow(code)
-            if (known[code] < 0) known[code] = StringFn.length(codes.values[code])
+            if (known[code] < 0) known[code] = function.whole(codes.values[code])
             outInts.setInt(r, known[code])
         }
         if (c == null) byRow += n else byCode += n

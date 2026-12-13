@@ -265,7 +265,7 @@ class XolveSql {
 
     /** whether a function of strings that is worked out on the host is in it */
     private static boolean hasStringFunction(org.apache.calcite.rex.RexNode n) {
-        n instanceof RexCall && (StringFunctions.isOne((RexCall) n) || ((RexCall) n).operands.any { hasStringFunction(it) })
+        n instanceof RexCall && (StringFunctions.isOne((RexCall) n) || StringFunctions.isILike((RexCall) n) || ((RexCall) n).operands.any { hasStringFunction(it) })
     }
 
     /**
@@ -279,29 +279,38 @@ class XolveSql {
         def shuttle = new org.apache.calcite.rex.RexShuttle() {
             @Override
             org.apache.calcite.rex.RexNode visitCall(RexCall call) {
+                if (StringFunctions.isILike(call)) {
+                    // LIKE, of the string and the pattern each with its letters in one case
+                    def given = call.operands.drop(1).collect { StringFunctions.constant(it) }
+                    if (given.contains(null)) throw new RexToXolve.Refused("ILIKE other than a string column against a pattern: $call")
+                    if (given.size() > 1 && given[1].codePoints().anyMatch { int ch -> Character.isLetter(ch) }) throw new RexToXolve.Refused("ILIKE's escape character can't be a letter: $call")
+                    def folded = step(call.operands[0], call, xolve.ops.StringFn.FOLD, call.operands[0].type)
+                    return rb.makeCall(org.apache.calcite.sql.fun.SqlStdOperatorTable.LIKE, [folded] + given.withIndex().collect { String v, int i ->
+                        rb.makeLiteral(i == 0 ? xolve.ops.StringFn.fold(v) : v, call.operands[i + 1].type, true) } as List<org.apache.calcite.rex.RexNode>)
+                }
                 if (!StringFunctions.isOne(call)) return super.visitCall(call)
                 def constant = StringFunctions.constant(call)
                 if (constant != null) return rb.makeLiteral(constant, call.type, true)
-                String text
-                Closure step
-                if (StringFunctions.isConcat(call)) {
-                    // neighbouring constants as one; nothing but constants is a constant
-                    List<Object> parts = []
-                    StringFunctions.parts(call).each { org.apache.calcite.rex.RexNode p ->
-                        String v = StringFunctions.constant(p)
-                        if (v == null) parts << column(p, call)
-                        else if (parts && parts.last() instanceof byte[]) parts[-1] = (new String((byte[]) parts.last(), 'UTF-8') + v).getBytes('UTF-8')
-                        else parts << v.getBytes('UTF-8')
-                    }
-                    if (parts.every { it instanceof byte[] }) return rb.makeLiteral(new String((byte[]) parts[0], 'UTF-8'), call.type, true)
-                    text = xolve.ops.ConcatOperator.describe(parts)
-                    step = { String output -> plan.query.concat(output, parts) }
-                } else {
-                    String column = column(StringFunctions.operand(call), call)
-                    def function = StringFunctions.function(call)
-                    text = function.of(column)
-                    step = { String output -> plan.query.string(output, column, function) }
+                if (!StringFunctions.isConcat(call)) return step(StringFunctions.operand(call), call, StringFunctions.function(call), call.type)
+                // neighbouring constants as one; nothing but constants is a constant
+                List<Object> parts = []
+                StringFunctions.parts(call).each { org.apache.calcite.rex.RexNode p ->
+                    String v = StringFunctions.constant(p)
+                    if (v == null) parts << column(p, call)
+                    else if (parts && parts.last() instanceof byte[]) parts[-1] = (new String((byte[]) parts.last(), 'UTF-8') + v).getBytes('UTF-8')
+                    else parts << v.getBytes('UTF-8')
                 }
+                if (parts.every { it instanceof byte[] }) return rb.makeLiteral(new String((byte[]) parts[0], 'UTF-8'), call.type, true)
+                added(xolve.ops.ConcatOperator.describe(parts), call.type) { String output -> plan.query.concat(output, parts) }
+            }
+
+            /** a function of a string as a step, and the column it adds */
+            private org.apache.calcite.rex.RexNode step(org.apache.calcite.rex.RexNode of, RexCall where, xolve.ops.StringFn function, RelDataType type) {
+                String column = column(of, where)
+                added(function.of(column), type) { String output -> plan.query.string(output, column, function) }
+            }
+
+            private org.apache.calcite.rex.RexNode added(String text, RelDataType type, Closure step) {
                 Integer index = seen[text]
                 if (index == null) {
                     String output = fresh('s')
@@ -311,7 +320,7 @@ class XolveSql {
                     index = names.size() - 1
                     seen[text] = index
                 }
-                rb.makeInputRef(call.type, index)
+                rb.makeInputRef(type, index)
             }
 
             /** the column a string is in, once the functions inside it are worked out */
