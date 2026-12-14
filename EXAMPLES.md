@@ -122,6 +122,16 @@ new XolveSql().table('events', events).execute('''
     WHERE ts > CURRENT_TIMESTAMP - INTERVAL '7' DAY GROUP BY XOLVE_DATE_TRUNC('hour', ts)''')
 ```
 
+A timestamp with a time zone, which is what Spark writes, is a moment, and the session's zone says what its date and hour are:
+
+```groovy
+new XolveSql().timeZone('America/New_York').table('events', sparksFiles).execute('''
+    SELECT FLOOR(ts TO DAY) AS d, COUNT(*) AS n FROM events
+    WHERE ts >= TIMESTAMP '2026-03-01 00:00:00' AND EXTRACT(HOUR FROM ts) BETWEEN 9 AND 17 GROUP BY FLOOR(ts TO DAY)''')
+```
+
+Days with 23 hours or 25 come out right: the zone's clock changes are a list the kernel searches.
+
 The date arithmetic is in the kernel, and gives what `java.time` gives for every day from year 1 to year 9999, on the CPU
 and on a Metal GPU. [§5zm](DESIGN.md#5zm-built-string-predicates-and-date-columns)
 

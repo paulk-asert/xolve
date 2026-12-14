@@ -268,6 +268,24 @@ class FloorDiv extends Expr {
     String toString() { "($operand DIV $by)" }
 }
 
+/**
+ * How far ahead of UTC a time zone's clock is, in microseconds, at a moment (or, {@code local}, at a date and
+ * time the clock shows): looked up in the zone's {@link ZoneTable}.
+ */
+@CompileStatic
+@TupleConstructor
+@EqualsAndHashCode
+class ClockOffset extends Expr {
+    Expr operand
+    String zone
+    boolean local
+    boolean isPredicate() { false }
+    void collectColumns(Set<String> into) { operand.collectColumns(into) }
+    ClockOffset over(Expr x) { new ClockOffset(x, zone, local) }
+    ZoneTable getTable() { ZoneTable.of(zone) }
+    String toString() { "offset($operand${local ? ' in' : ', of'} $zone)" }
+}
+
 /** whether an expression's 64-bit arithmetic can overflow, given how large each column's values are */
 @CompileStatic
 class LongBounds {
@@ -287,6 +305,7 @@ class LongBounds {
                 return checked(a.op == '*' ? l * r : l + r)
             case Cast: return bound(((Cast) e).operand, largest)
             case FloorDiv: return bound(((FloorDiv) e).operand, largest)
+            case ClockOffset: return checked(bound(((ClockOffset) e).operand, largest))
             case Case:
                 def c = (Case) e
                 double most = 0d

@@ -341,7 +341,7 @@ ${gpuCapable ? hostPlanAggregate(className, groups, nAggs) : ''}}
             // column, passed through as it is, stays INT (its SQL type, and a GROUP BY key), and so do dates
             String type = v.type == 'bool' ? 'bool' : v.type == 'double' ? 'double' : v.type == 'long' ? 'long'
                     : v.type == 'int' && (e instanceof xolve.expr.JoinValue || e instanceof DateFn || TimeFn.isWhole(e)) ? 'int' : 'float'
-            outputTypes[name] = type == 'long' && TimeFn.isTimestamp(e, schema) ? 'timestamp' : type
+            outputTypes[name] = type == 'long' ? TimeFn.typeOf(e, schema) ?: type : type
             params << new GeneratedKernel.Param("out$k", type == 'bool' ? 'IntArray' : arrayType(type), GeneratedKernel.Role.OUT_VALUES, name)
             params << new GeneratedKernel.Param("out${k}v", 'ByteArray', GeneratedKernel.Role.OUT_VALIDITY, name)
             line "out${k}.set(i, ${type == 'bool' ? v.value : conv(v, type)})"
@@ -431,6 +431,7 @@ $hostPlan}
             case DateFn: return ((DateFn) e).args.findResult { Expr x -> drift(x) }
             case LongArith: return drift(((LongArith) e).left) ?: drift(((LongArith) e).right)
             case FloorDiv: return drift(((FloorDiv) e).operand)
+            case ClockOffset: return drift(((ClockOffset) e).operand)
             case Case:
                 def c = (Case) e
                 return (c.conditions + c.values).findResult { Expr x -> drift(x) } ?: (c.otherwise ? drift(c.otherwise) : null)
@@ -456,6 +457,7 @@ $hostPlan}
             case Arith: def a = (Arith) e; return (a.op.startsWith('/') ? 4 : 1) + cost(a.left) + cost(a.right)
             case LongArith: return 1 + cost(((LongArith) e).left) + cost(((LongArith) e).right)
             case FloorDiv: return 8 + cost(((FloorDiv) e).operand)
+            case ClockOffset: return 3 * steps(((ClockOffset) e).table) + cost(((ClockOffset) e).operand)
             case Cmp: return 1 + cost(((Cmp) e).left) + cost(((Cmp) e).right)
             case Logic: return 1 + cost(((Logic) e).left) + cost(((Logic) e).right)
             case Not: return 1 + cost(((Not) e).operand)
@@ -609,7 +611,7 @@ $hostPlan}
             case Cast:
                 def c = (Cast) e
                 def v = emit(c.operand)
-                String to = c.type == 'timestamp' ? 'long' : c.type
+                String to = c.type in ['timestamp', 'instant'] ? 'long' : c.type
                 if (v.type == to) return v
                 String t = fresh()
                 line "$to $t = ${conv(v, to)}"
@@ -617,6 +619,7 @@ $hostPlan}
             case FloorDiv:
                 def fd = emit(((FloorDiv) e).operand)
                 return new Val(floorDivLong(conv(fd, 'long'), ((FloorDiv) e).by), fd.valid, 'long')
+            case ClockOffset: return clockOffset((ClockOffset) e)
             case Arith:
                 return arith((Arith) e)
             case LongArith:
@@ -802,6 +805,33 @@ $hostPlan}
      * a few million; dividing what is left over the same way leaves it at most one out, which the last
      * two lines put right. 64-bit multiplication and subtraction are exact on every device.
      */
+    /** the zones' lists, as parameters */
+    private final Map<List<Object>, String> zoneParams = [:]
+
+    private String zoneParam(ZoneTable t, String which) {
+        zoneParams.computeIfAbsent([t.zone, which]) {
+            String name = "tz${zoneParams.size()}".toString()
+            params << new GeneratedKernel.Param(name, 'LongArray', GeneratedKernel.Role.CONSTANT, null, t.array(which))
+            name
+        }
+    }
+
+    private static int steps(ZoneTable t) { 32 - Integer.numberOfLeadingZeros(t.at.length) }
+
+    /** how many of the zone's changes have been: a binary search whose number of steps is the list's, as a device wants */
+    private Val clockOffset(ClockOffset o) {
+        def x = emit(o.operand)
+        def z = o.table
+        String changes = zoneParam(z, o.local ? 'localAt' : 'at'), offsets = zoneParam(z, 'offsets')
+        String t = fresh(), p = t + 'p', s = t + 's', q = t + 'q', i = t + 'i'
+        line "long ${t}x = ${conv(x, 'long')}"
+        line "int $p = 0"
+        line "int $s = ${1 << (steps(z) - 1)}"
+        line "for (int $i = 0; $i < ${steps(z)}; $i++) { int $q = $p + $s; if ($q <= ${z.at.length}) { if (${changes}.get($q - 1) <= ${t}x) { $p = $q } }; $s = $s >> 1 }"
+        line "long $t = ${offsets}.get($p)"
+        new Val(t, x.valid, 'long')
+    }
+
     private String floorDivLong(String a, long b) {
         String k = "k${literals++}", by = literal(new Lit(b, 'long')).value
         consts << "            float $k = ${(float) b}f\n".toString()
@@ -1215,10 +1245,10 @@ $hostPlan}
         if (values == null) {
             values = "${tbl}c${columnParams.size()}".toString()
             columnParams[id] = values
-            params << new GeneratedKernel.Param(values, arrayType(c.type in ['timestamp', 'bigint'] ? 'long' : c.type), GeneratedKernel.Role.CONSTANT, null, c.values)
+            params << new GeneratedKernel.Param(values, arrayType(c.type in ['timestamp', 'instant', 'bigint'] ? 'long' : c.type), GeneratedKernel.Role.CONSTANT, null, c.values)
             if (c.valid != null) params << new GeneratedKernel.Param(values + 'v', 'ByteArray', GeneratedKernel.Role.CONSTANT, null, c.valid)
         }
-        String t = fresh(), read = c.type in ['timestamp', 'bigint'] ? 'long' : c.type
+        String t = fresh(), read = c.type in ['timestamp', 'instant', 'bigint'] ? 'long' : c.type
         line "$read $t = ${values}.get(${p.safeRow})"
         String ok = p.matched
         if (c.valid != null) {

@@ -39,7 +39,7 @@ class StringFunctions {
     static NumberText text(RexCall c, RexNode of, RexToXolve.Typed t) {
         def from = of.type
         if (c.type.sqlTypeName == SqlTypeName.CHAR) throw new RexToXolve.Refused("$c: a CHAR is padded with spaces; a VARCHAR isn't")
-        if (from.sqlTypeName == SqlTypeName.TIMESTAMP) throw new RexToXolve.Refused("$c: engines don't agree on the zeros after the seconds; CAST it to a DATE, or EXTRACT its parts")
+        if (from.sqlTypeName in [SqlTypeName.TIMESTAMP, SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE, SqlTypeName.TIMESTAMP_TZ]) throw new RexToXolve.Refused("$c: engines don't agree on the zeros after the seconds; CAST it to a DATE, or EXTRACT its parts")
         int most = c.type.precision == RelDataType.PRECISION_NOT_SPECIFIED ? Integer.MAX_VALUE : c.type.precision
         if (from.sqlTypeName == SqlTypeName.DATE) return new NumberText(true, 0, 0, most)
         if (!(t.type in ['int', 'bigint', 'decimal'])) throw new RexToXolve.Refused("$c: engines write a ${from.sqlTypeName} differently; CAST it to a DECIMAL with the places it should have first")

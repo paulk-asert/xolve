@@ -70,6 +70,10 @@ class RowEvaluator {
             case FloorDiv:
                 def fd = dayCount(eval(((FloorDiv) e).operand, row))
                 return fd == null ? null : Math.floorDiv(((Number) fd).longValue(), ((FloorDiv) e).by)
+            case ClockOffset:
+                def o = (ClockOffset) e
+                def when = dayCount(eval(o.operand, row))
+                return when == null ? null : o.table.offset(((Number) when).longValue(), o.local)
             case DateFn:
                 def f = (DateFn) e
                 List<Object> dates = f.args.collect { dayCount(eval(it, row)) }
@@ -110,7 +114,9 @@ class RowEvaluator {
     /** a DATE or TIMESTAMP as the kernels have it (rows on the host can hold dates): a day count, microseconds; anything else as it is */
     private static Object dayCount(Object v) {
         v instanceof java.time.LocalDate ? (Object) (int) ((java.time.LocalDate) v).toEpochDay()
-                : v instanceof java.time.LocalDateTime ? (Object) TimeFn.micros((java.time.LocalDateTime) v) : v
+                : v instanceof java.time.LocalDateTime ? (Object) TimeFn.micros((java.time.LocalDateTime) v)
+                : v instanceof java.time.OffsetDateTime ? (Object) TimeFn.micros(((java.time.OffsetDateTime) v).toInstant())
+                : v instanceof java.time.Instant ? (Object) TimeFn.micros((java.time.Instant) v) : v
     }
 
     private static Object lit(Lit l) {
@@ -255,7 +261,7 @@ class RowEvaluator {
         if (v instanceof Boolean) v = ((Boolean) v) ? 1 : 0
         switch (type) {
             case 'int': return ((Number) v).intValue()
-            case 'long': case 'timestamp': return ((Number) v).longValue()
+            case 'long': case 'timestamp': case 'instant': return ((Number) v).longValue()
             case 'double': return ((Number) v).doubleValue()
             case 'float': return ((Number) v).floatValue()
             default: return v

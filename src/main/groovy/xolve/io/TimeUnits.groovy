@@ -14,11 +14,16 @@ import org.apache.parquet.schema.Type
 enum TimeUnits {
     MILLIS, MICROS, NANOS
 
-    /** a column's unit, or null if it isn't a TIMESTAMP without a time zone */
+    /** whether a TIMESTAMP column is one WITH TIME ZONE, a moment at UTC; an INT96 is too */
+    static boolean isInstant(Type t) {
+        Int96.isOne(t) || (of(t) != null && ((LogicalTypeAnnotation.TimestampLogicalTypeAnnotation) t.logicalTypeAnnotation).adjustedToUTC)
+    }
+
+    /** a column's unit, or null if it isn't a TIMESTAMP in an INT64 */
     static TimeUnits of(Type t) {
         if (!t.primitive || t.asPrimitiveType().primitiveTypeName != PrimitiveType.PrimitiveTypeName.INT64) return null
         def a = t.logicalTypeAnnotation
-        if (!(a instanceof LogicalTypeAnnotation.TimestampLogicalTypeAnnotation) || ((LogicalTypeAnnotation.TimestampLogicalTypeAnnotation) a).adjustedToUTC) return null
+        if (!(a instanceof LogicalTypeAnnotation.TimestampLogicalTypeAnnotation)) return null
         valueOf(((LogicalTypeAnnotation.TimestampLogicalTypeAnnotation) a).unit.name())
     }
 

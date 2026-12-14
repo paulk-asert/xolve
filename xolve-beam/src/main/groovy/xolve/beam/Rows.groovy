@@ -19,6 +19,17 @@ class Rows {
         b.build()
     }
 
+    /** a table's columns of the types a Beam row has here: the others (dates and times) are left out, as Xolve's own tables leave out what they can't read */
+    static Schema tableSchema(RelDataType type) {
+        def b = Schema.builder()
+        type.fieldList.findAll { has(it.type.sqlTypeName) }.each { b.addField(Schema.Field.nullable(it.name, fieldType(it.type.sqlTypeName))) }
+        b.build()
+    }
+
+    private static boolean has(SqlTypeName t) {
+        try { fieldType(t) != null } catch (UnsupportedOperationException ignored) { false }
+    }
+
     static Schema.FieldType fieldType(SqlTypeName t) {
         switch (t) {
             case SqlTypeName.INTEGER:

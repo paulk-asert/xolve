@@ -151,6 +151,21 @@ FROM sales WHERE price > 20 GROUP BY region'''
         }
     }
 
+    /** a DECIMAL as Hop's BigNumber, and a moment as its Timestamp */
+    @Test
+    void decimalsAndMoments() {
+        def file = dir.resolve('moments.parquet')
+        def type = org.apache.parquet.schema.MessageTypeParser.parseMessageType('message m { required int32 id; required int64 at (TIMESTAMP(MICROS,true)); required int32 price (DECIMAL(7,2)); }')
+        org.apache.parquet.hadoop.example.ExampleParquetWriter.builder(new org.apache.parquet.io.LocalOutputFile(file)).withConf(new org.apache.parquet.conf.PlainParquetConfiguration()).withType(type).build().withCloseable { w ->
+            (0..<20).each { int i -> w.write(new org.apache.parquet.example.data.simple.SimpleGroupFactory(type).newGroup().append('id', i).append('at', 1_772_953_200_000_000L + i * 600_000_001L).append('price', i * 110)) }
+        }
+        def moment = { int i -> java.time.Instant.parse('2026-03-08T07:00:00Z').plusNanos(i * 600_000_001_000L) }
+        def p = withXolve('SELECT id, "at", price FROM sales WHERE price > 1.05', file, 'cpu')
+        def rows = run(p, 'out')
+        assert rows*.price == (1..<20).collect { new BigDecimal(String.valueOf(it * 1.1G).toDouble().toString()) } && rows.every { it.price instanceof BigDecimal }
+        assert rows*.at == (1..<20).collect { java.sql.Timestamp.from(moment(it)) }
+    }
+
     @Test
     void itsRowsFeedHopsTransforms() {
         // the query's rows into a Hop filter: Xolve does the scan and GROUP BY, Hop the rest

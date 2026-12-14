@@ -106,7 +106,7 @@ class WholeNumbers {
         fields.each { String name, Field f ->
             if (DeviceColumn.isInt32(f.type)) most[name] = INT
             else if (DeviceColumn.isDate32(f.type)) most[name] = DATE
-            else if (DeviceColumn.isTimestamp(f.type)) most[name] = TIMESTAMP
+            else if (DeviceColumn.isTime(f.type)) most[name] = TIMESTAMP
             else if (isBigint(f)) most[name] = DeviceColumn.largest(f)
         }
         most
@@ -148,6 +148,7 @@ class WholeNumbers {
                 double v = bound(c.operand, most)
                 return c.type == 'int' ? Math.min(v, INT) : v          // what fits an INTEGER is made one
             case FloorDiv: return bound(((FloorDiv) e).operand, most) / Math.abs((double) ((FloorDiv) e).by) + 1d
+            case ClockOffset: return 18d * TimeFn.HOUR
             case DateFn:
                 def f = (DateFn) e
                 if (f.function in ['year', 'isoyear']) return 40_000d
@@ -170,7 +171,7 @@ class WholeNumbers {
                 return v
             case JoinValue:
                 def column = ((JoinValue) e).table.column(((JoinValue) e).column)
-                return column.type == 'int' ? INT : column.type == 'timestamp' ? TIMESTAMP : column.type == 'bigint' ? column.largest : Double.POSITIVE_INFINITY
+                return column.type == 'int' ? INT : column.type in ['timestamp', 'instant'] ? TIMESTAMP : column.type == 'bigint' ? column.largest : Double.POSITIVE_INFINITY
         }
         Double.POSITIVE_INFINITY
     }

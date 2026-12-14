@@ -232,6 +232,36 @@ class XolvePaimonTest {
         }
     }
 
+    /** TIMESTAMP WITH LOCAL TIME ZONE: a moment */
+    @Test
+    void moments() {
+        def id = Identifier.create(PaimonSales.DATABASE, 'moments')
+        def builder = org.apache.paimon.schema.Schema.newBuilder().column('id', DataTypes.INT().notNull()).column('ms', DataTypes.TIMESTAMP_WITH_LOCAL_TIME_ZONE(3)).column('us', DataTypes.TIMESTAMP_WITH_LOCAL_TIME_ZONE(6)).option('file.format', 'parquet')
+        catalog.createTable(id, builder.build(), false)
+        def t = catalog.getTable(id), start = java.time.Instant.parse('2026-03-07T00:00:00Z')
+        2.times { int c ->
+            def write = t.newBatchWriteBuilder(), w = write.newWrite()
+            (0..<1_000).each { int i ->
+                int n = c * 1_000 + i
+                def at = { long micros -> n % 7 == 0 ? null : org.apache.paimon.data.Timestamp.fromInstant(start.plusNanos(micros * 1_000L)) }
+                w.write(org.apache.paimon.data.GenericRow.of(n, at(n * 60_123_000L), at(n * 60_123_457L)))
+            }
+            def messages = w.prepareCommit()
+            write.newCommit().withCloseable { it.commit(messages) }
+            w.close()
+        }
+        t = catalog.getTable(id)
+        def rows = paimonRows(t).collect { r -> r.collectEntries { k, v -> [k, v instanceof org.apache.paimon.data.Timestamp ? v.toInstant() : v] } }.sort { it.id }
+        assert new XolvePaimon(t).query().execute(new CpuBackend()).rows.sort { it.id } == rows
+        def zone = java.time.ZoneId.of('America/New_York'), cut = java.time.LocalDateTime.of(2026, 3, 8, 3, 30).atZone(zone).toInstant()
+        def sql = new XolveSql().timeZone(zone).table('t', new XolvePaimon(t).sqlTable())
+        ['ms', 'us'].each { String c ->
+            def want = rows.findAll { it[c] != null && it[c] >= cut }
+            assert sql.execute("SELECT COUNT(*), MIN($c) FROM t WHERE $c >= TIMESTAMP '2026-03-08 03:30:00'".toString(), new CpuBackend()).rows == [[want.size() as long, want*.get(c).min().atZone(zone).toOffsetDateTime()]]
+        }
+        assert sql.explain("SELECT id FROM t WHERE us >= TIMESTAMP '2026-03-08 03:30:00'").contains('1 of 2')
+    }
+
     @Test
     void decimals() {
         def id = Identifier.create(PaimonSales.DATABASE, 'money')

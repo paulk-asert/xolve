@@ -99,7 +99,7 @@ class SchemaEvolutionTest {
 
     static Object plain(Object v) {
         v instanceof org.apache.arrow.vector.util.Text || v instanceof CharSequence ? v.toString()
-                : v instanceof LocalDate ? (int) v.toEpochDay() : v
+                : v instanceof LocalDate ? (int) v.toEpochDay() : v instanceof java.time.OffsetDateTime ? v.toInstant() : v
     }
 
     /** the rows as Iceberg reads them (from files with deletes, it adds a _pos column) */
@@ -312,6 +312,26 @@ class SchemaEvolutionTest {
                 [[rows.count { it.ts > LocalDateTime.of(2026, 3, 4, 0, 0) } as long, rows*.ts.max(), rows*.later.findAll { it != null }.min()]]
     }
 
+    /** a timestamptz: a moment, whose partition of days is UTC's, with a default, in sessions of two time zones */
+    @Test
+    void moments() {
+        def schema = new Schema(Types.NestedField.required(1, 'id', Types.IntegerType.get()), Types.NestedField.optional(2, 'ts', Types.TimestampType.withZone()))
+        def t = create('moments', 3, schema, PartitionSpec.builderFor(schema).day('ts').build())
+        (0..<6).each { int d -> append(t, d * 500, 500, t.schema(), [ts: java.time.OffsetDateTime.parse("2026-03-0${d + 4}T10:20:30.123456Z")]) }
+        t.updateSchema().addColumn('later', Types.TimestampType.withZone(), 'added', Literal.of(TimeFn.micros(LocalDateTime.of(2020, 1, 2, 3, 4, 5, 6_000))).to(Types.TimestampType.withZone())).commit()
+        append(t, 3_000, 500, t.schema(), [ts: java.time.OffsetDateTime.parse('2026-03-20T00:00:00Z')])
+        same(t)
+        def table = XolveIceberg.load(t.location()), rows = iceberg(t)
+        ['UTC', 'America/New_York'].each { String zone ->
+            def id = java.time.ZoneId.of(zone), sql = new XolveSql().timeZone(zone).table('t', table.sqlTable())
+            def cut = LocalDateTime.of(2026, 3, 8, 12, 0).atZone(id).toInstant()
+            assert sql.execute("SELECT COUNT(*), MAX(ts), MIN(later) FROM t WHERE ts < TIMESTAMP '2026-03-08 12:00:00'", new CpuBackend()).rows ==
+                    [[rows.count { it.ts < cut } as long, rows*.ts.findAll { it < cut }.max().atZone(id).toOffsetDateTime(), rows.findAll { it.ts < cut }*.later.findAll { it != null }.min()?.atZone(id)?.toOffsetDateTime()]]
+            assert sql.explain("SELECT id FROM t WHERE CAST(ts AS DATE) = DATE '2026-03-08'") =~ /[12] of 7/
+            assert sql.execute("SELECT id FROM t WHERE CAST(ts AS DATE) = DATE '2026-03-08'", new CpuBackend()).rows.size() == rows.count { it.ts.atZone(id).toLocalDate() == LocalDate.of(2026, 3, 8) }
+        }
+    }
+
     /** given more digits (kept in other bytes then), a default for older files, a partition's value, and files ruled out by statistics */
     @Test
     void decimals() {
@@ -357,14 +377,14 @@ class SchemaEvolutionTest {
 
     @Test
     void aColumnXolveCantDecodeIsRefusedOnlyIfItIsRead() {
-        def t = create('timestamps')
+        def t = create('binary')
         append(t, 0, 500)
-        t.updateSchema().addColumn('at', Types.TimestampType.withZone()).commit()
+        t.updateSchema().addColumn('at', Types.BinaryType.get()).commit()
         append(t, 500, 500)
         def table = XolveIceberg.load(t.location())
         assert table.query().aggregate([], count(), sum('x')).execute(new CpuBackend()).rows[0].count == 1_000
         assert table.query().aggregate([], count()).execute(new CpuBackend()).rows[0].count == 1_000
         def e = assertThrows(UnsupportedOperationException) { table.query().execute(new CpuBackend()) }
-        assert e.message.contains("'at'") && e.message.contains('timestamp'), e.message
+        assert e.message.contains("'at'") && e.message.contains('binary'), e.message
     }
 }

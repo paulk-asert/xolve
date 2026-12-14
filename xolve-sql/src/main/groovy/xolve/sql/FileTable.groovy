@@ -76,6 +76,7 @@ abstract class FileTable extends AbstractTable implements ScannableTable {
                             def o = vectors[c].getObject(r)
                             // Calcite's runtime holds a TIMESTAMP as milliseconds
                             def scale = scales[columns[c]]
+                            if (o instanceof Long && vectors[c] instanceof org.apache.arrow.vector.TimeStampVector) { row[c] = Math.floorDiv((Long) o, 1000L); continue }
                             row[c] = scale != null && o != null ? (Object) BigDecimal.valueOf((Long) o, scale) : o instanceof Text ? o.toString() : o instanceof java.time.LocalDateTime ?
                                     (Object) ((java.time.LocalDateTime) o).toInstant(java.time.ZoneOffset.UTC).toEpochMilli() : o
                         }

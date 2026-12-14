@@ -21,7 +21,7 @@ import java.nio.ByteOrder
  * always fit; one that doesn't stops the query, rather than being cut short.
  */
 @CompileStatic
-final class DecimalUnits {
+final class DecimalUnits implements Units {
     /** the most digits 64 bits always hold, and so the most decimal places a column can have */
     static final int DIGITS = 18
 

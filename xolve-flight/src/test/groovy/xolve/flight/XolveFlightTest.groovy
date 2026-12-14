@@ -77,6 +77,27 @@ class XolveFlightTest {
         }
     }
 
+    /** a moment goes as Arrow's timestamp at UTC, from a batch as it is and from rows worked out on the JVM */
+    @Test
+    void moments(@org.junit.jupiter.api.io.TempDir Path dir) {
+        def file = dir.resolve('moments.parquet')
+        def id = new xolve.expr.Cast(new xolve.expr.Col('id'), 'long'), whole = { long v -> new xolve.expr.Lit(v, 'long') }
+        def at = new xolve.expr.LongArith('+', new xolve.expr.LongArith('*', id, whole(600_000_001L)), whole(1_772_953_200_000_000L))
+        xolve.Query.parquet(XolveFlightTest.dir.resolve('sales')).filter('id < 20').project(id: 'id', at: new xolve.expr.Cast(at, 'instant')).write(file, new xolve.exec.CpuBackend())
+        def moment = { int i -> java.time.Instant.parse('2026-03-08T07:00:00Z').plusNanos(i * 600_000_001_000L) }
+        XolveFlightServer.start(0, [t: file.toString()], 'cpu').withCloseable { zoned ->
+            new RootAllocator().withCloseable { a -> FlightClient.builder(a, zoned.location).build().withCloseable { client ->
+                ['SELECT "at" FROM t', 'SELECT "at" FROM t ORDER BY id'].each { String q ->
+                    def info = client.getInfo(FlightDescriptor.command(q.getBytes(StandardCharsets.UTF_8)))
+                    client.getStream(info.endpoints[0].ticket).withCloseable { stream ->
+                        assert stream.next() && stream.root.schema.fields[0].type.toString() == 'Timestamp(MICROSECOND, UTC)'
+                        assert (0..<20).collect { stream.root.getVector('at').get(it) }.sort() == (0..<20).collect { xolve.expr.TimeFn.micros(moment(it)) }
+                    }
+                }
+            } }
+        }
+    }
+
     @Test
     void refusalsExplainAndTables() {
         try {

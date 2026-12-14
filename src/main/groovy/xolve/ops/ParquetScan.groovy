@@ -129,6 +129,8 @@ class ParquetScan implements Scan, FilterableScan, WholeNumberScan, DecimalScan 
         /** the file's columns to read, as the file declares them */
         final MessageType projection
         final Map<String, ColumnDescriptor> descriptors = [:]
+        /** per column of dates or times that Spark wrote in an older calendar: the least value that is the same in both */
+        Map<String, Long> oldest = [:]
         /** the scan's columns that are read from the file (the rest are constants), and what the cache knows each by */
         final List<String> stored = []
         final List<String> keys = []
@@ -256,10 +258,43 @@ class ParquetScan implements Scan, FilterableScan, WholeNumberScan, DecimalScan 
     }
 
     /** where a file has the scan's columns: as the first does, though one may keep a DECIMAL in other bytes */
-    private Layout layoutOf(Path f, MessageType schema) {
-        if (table == null && decimals.isEmpty()) return byName
+    private Layout layoutOf(Path f, org.apache.parquet.hadoop.metadata.FileMetaData file) {
+        def schema = file.schema
+        def oldest = oldest(file)
+        if (table == null && decimals.isEmpty() && oldest.isEmpty()) return byName
         checkDecimals(f, schema)
-        new Layout(schema, table == null ? byName.sources : table.sources(f, schema, columns))
+        def layout = new Layout(schema, table == null ? byName.sources : table.sources(f, schema, columns))
+        layout.stored.each { String c -> def least = oldest[layout.sources[c].fileColumn]; if (least != null) layout.oldest[c] = least }
+        layout
+    }
+
+    /**
+     * Spark before 3.0 (3.1 for INT96), and later ones told to, wrote dates and times in the calendar that was
+     * Julian until 1582, and says so in the file. Days before then are others in today's calendar, and times
+     * before 1900 can be some minutes out, by how clocks were set: one that old is refused, not read as it is.
+     */
+    private static Map<String, Long> oldest(org.apache.parquet.hadoop.metadata.FileMetaData file) {
+        String version = file.keyValueMetaData['org.apache.spark.version']
+        if (version == null) return [:]
+        boolean dates = version < '3.0.0' || file.keyValueMetaData.containsKey('org.apache.spark.legacyDateTime')
+        boolean int96 = version < '3.1.0' || file.keyValueMetaData.containsKey('org.apache.spark.legacyINT96')
+        if (!dates && !int96) return [:]
+        Map<String, Long> least = [:]
+        file.schema.fields.findAll { it.primitive }.each { Type t ->
+            if (xolve.io.Int96.isOne(t) ? int96 : dates && xolve.io.TimeUnits.isInstant(t)) least[t.name] = java.time.LocalDate.of(1900, 1, 1).toEpochDay() * xolve.expr.TimeFn.DAY
+            else if (dates && t.logicalTypeAnnotation instanceof LogicalTypeAnnotation.DateLogicalTypeAnnotation) least[t.name] = java.time.LocalDate.of(1582, 10, 15).toEpochDay()
+        }
+        least
+    }
+
+    private void checkOldest(String c, long least, int offset, int count) {
+        def v = batch.vector(c)
+        boolean date = v instanceof org.apache.arrow.vector.DateDayVector
+        for (int i = offset; i < offset + count; i++) {
+            if (v.isNull(i)) continue
+            long x = date ? (long) v.dataBuffer.getInt((long) i * 4) : v.dataBuffer.getLong((long) i * 8)
+            if (x < least) throw new UnsupportedOperationException("column '$c' has ${date ? java.time.LocalDate.ofEpochDay(x) : xolve.expr.TimeFn.dateTime(x)}, which Spark wrote in an older calendar (before ${date ? '1582-10-15' : '1900'}): another ${date ? 'day' : 'time'} in today's. Written again by Spark 3.1 or later, it can be read")
+        }
     }
 
     Double largest(String column) {
@@ -376,6 +411,7 @@ class ParquetScan implements Scan, FilterableScan, WholeNumberScan, DecimalScan 
             if (units == null) throw new UnsupportedOperationException("Column '$name' of type $t not supported yet")
             return xolve.io.DecimalUnits.field(name, units.precision, units.scale, nullable)
         }
+        if (xolve.io.TimeUnits.isInstant(t)) return DeviceColumn.instant(name, nullable)
         switch (t.asPrimitiveType().primitiveTypeName) {
             case PrimitiveType.PrimitiveTypeName.FLOAT: return DeviceColumn.float4(name, nullable)
             case PrimitiveType.PrimitiveTypeName.DOUBLE: return DeviceColumn.float8(name, nullable)
@@ -565,7 +601,7 @@ class ParquetScan implements Scan, FilterableScan, WholeNumberScan, DecimalScan 
             if (wanted != null && wanted.isEmpty()) continue   // every row group pruned: don't open it
             currentKey = cache != null ? xolve.io.TableCache.fileKey(files[fileIndex]) : null
             def footer = footer(files[fileIndex])
-            fileLayout = layoutOf(files[fileIndex], footer.fileMetaData.schema)
+            fileLayout = layoutOf(files[fileIndex], footer.fileMetaData)
             def blocks = footer.blocks
             groupCount = blocks.size()
             groupRowCounts = blocks.collect { it.rowCount } as long[]
@@ -676,6 +712,8 @@ class ParquetScan implements Scan, FilterableScan, WholeNumberScan, DecimalScan 
             return
         }
         decodePages(c, offset, count)
+        def least = layout.oldest[c]
+        if (least != null) checkOldest(c, least, offset, count)
         if (capture != null) captureColumn(c, offset, count, pos)
     }
 
@@ -730,7 +768,7 @@ class ParquetScan implements Scan, FilterableScan, WholeNumberScan, DecimalScan 
             }
         } else if (dc != null && dc.kernelType == 'long') {
             def unit = xolve.io.TimeUnits.of(layout.descriptors[c].primitiveType)
-            def units = xolve.io.DecimalUnits.of(layout.descriptors[c].primitiveType)
+            xolve.io.Units units = xolve.io.Int96.isOne(layout.descriptors[c].primitiveType) ? (xolve.io.Units) xolve.io.Int96.INSTANCE : xolve.io.DecimalUnits.of(layout.descriptors[c].primitiveType)
             for (int i = offset; i < offset + count; i++) {
                 if (r.currentDefinitionLevel == maxDef) dc.setLong(i, units != null ? units.read(r) : widened ? (long) r.integer : unit == null ? r.long : unit.micros(r.long)) else dc.setNull(i)
                 r.consume()

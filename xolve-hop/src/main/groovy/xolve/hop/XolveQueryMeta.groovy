@@ -90,7 +90,7 @@ class XolveQueryMeta extends BaseTransformMeta<XolveQuery, XolveQueryData> {
             case SqlTypeName.DECIMAL: v = new ValueMetaBigNumber(name); break
             case SqlTypeName.BOOLEAN: v = new ValueMetaBoolean(name); break
             case SqlTypeName.DATE: v = new ValueMetaDate(name); break
-            case SqlTypeName.TIMESTAMP: v = new org.apache.hop.core.row.value.ValueMetaTimestamp(name); break
+            case SqlTypeName.TIMESTAMP: case SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE: case SqlTypeName.TIMESTAMP_TZ: v = new org.apache.hop.core.row.value.ValueMetaTimestamp(name); break
             case SqlTypeName.CHAR: case SqlTypeName.VARCHAR: v = new ValueMetaString(name); break
             default: throw new HopTransformException("column $name: SQL type $type has no Hop type here yet")
         }
@@ -99,13 +99,16 @@ class XolveQueryMeta extends BaseTransformMeta<XolveQuery, XolveQueryData> {
     }
 
     /** a Xolve value as Hop holds that type: Long, Double, BigDecimal, Boolean, Date, String */
-    static Object hopValue(Object v) {
+    static Object hopValue(Object v, SqlTypeName type = null) {
+        // a DECIMAL result is the nearest DOUBLE: as it is written
+        if (type == SqlTypeName.DECIMAL && v instanceof Number) return v instanceof BigDecimal ? v : new BigDecimal(v.toString())
         switch (v) {
             case null: return null
             case Integer: case Short: case Byte: return ((Number) v).longValue()
             case Float: return ((Float) v).doubleValue()
             case java.time.LocalDate: return Date.from(((java.time.LocalDate) v).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant())
             case java.time.LocalDateTime: return java.sql.Timestamp.valueOf((java.time.LocalDateTime) v)
+            case java.time.OffsetDateTime: return java.sql.Timestamp.from(((java.time.OffsetDateTime) v).toInstant())
             default: return v
         }
     }

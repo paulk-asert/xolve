@@ -264,6 +264,7 @@ class XolveMcpServer {
     private static Object json(Object v) {
         if (v instanceof java.time.LocalDate) return v.toString()
         if (v instanceof java.time.LocalDateTime) return ((java.time.LocalDateTime) v).format(java.time.format.DateTimeFormatter.ISO_LOCAL_DATE_TIME)
+        if (v instanceof java.time.OffsetDateTime) return ((java.time.OffsetDateTime) v).format(java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME)
         if ((v instanceof Double || v instanceof Float) && (Double.isNaN(((Number) v).doubleValue()) || Double.isInfinite(((Number) v).doubleValue()))) return v.toString()
         if (v instanceof byte[]) return Base64.encoder.encodeToString((byte[]) v)
         v

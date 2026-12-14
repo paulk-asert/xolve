@@ -62,6 +62,11 @@ class RexToXolve {
     java.util.function.Function<RexCall, float[]> embedder
     /** set by XolveSql for a projection that is an approximate similarity, which it may then probe an index for */
     boolean approximateAllowed
+    /** the session's time zone: whose clock says what date and time a TIMESTAMP WITH TIME ZONE is, and what moment a TIMESTAMP is */
+    String zone = java.time.ZoneId.systemDefault().id
+    /** when the statement began, which CURRENT_TIMESTAMP is a literal of by now */
+    java.time.Instant now
+
     /** the columns that hold decimals as whole units, and their scales ({@link Decimals}); any other DECIMAL is in DOUBLE */
     Map<String, Integer> scales = [:]
     /** the approximate search the last translation asked for, if any */
@@ -80,6 +85,7 @@ class RexToXolve {
             case SqlTypeName.TINYINT:
             case SqlTypeName.DATE: return 'int'      // a day count
             case SqlTypeName.TIMESTAMP: return 'timestamp'      // microseconds, in 64 bits
+            case SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE: case SqlTypeName.TIMESTAMP_TZ: return 'instant'      // the same, from 1970 at UTC
             case SqlTypeName.REAL: return 'float'
             case SqlTypeName.FLOAT:
             case SqlTypeName.DOUBLE: return 'double'
@@ -164,11 +170,12 @@ class RexToXolve {
 
     private Typed literal(RexLiteral l) {
         String type = kernelType(l.type)
-        if (l.null) return new Typed(type == 'bool' ? (Expr) new PredLit(null) : new Lit(null, type == 'timestamp' ? 'long' : numeric(type) ? type : 'float'), type)
+        if (l.null) return new Typed(type == 'bool' ? (Expr) new PredLit(null) : new Lit(null, type in ['timestamp', 'instant'] ? 'long' : numeric(type) ? type : 'float'), type)
         switch (type) {
             case 'bool': return new Typed(new PredLit(l.getValueAs(Boolean)), 'bool')
             case 'int': return new Typed(new Lit(l.getValueAs(Integer), 'int'), 'int')
             case 'timestamp': return new Typed(micros(l.getValueAs(org.apache.calcite.util.TimestampString).toString(), l), 'timestamp')
+            case 'instant': return new Typed(moment(l, l), 'instant')
             case 'bigint':
                 long v = l.getValueAs(Long)
                 return v < Integer.MIN_VALUE || v > Integer.MAX_VALUE ? new Typed(new Lit(v, 'long'), 'bigint') : new Typed(new Lit((int) v, 'int'), 'int')
@@ -180,6 +187,56 @@ class RexToXolve {
         if (l.type.sqlTypeName in [SqlTypeName.CHAR, SqlTypeName.VARCHAR])
             throw new Refused("a string in an expression or predicate ($l): Xolve's kernels compute and compare numbers; strings pass through")
         throw new Refused("literal $l of type ${l.type}")
+    }
+
+    /**
+     * A value as a moment: one already, or a date and time (or a DATE's midnight) by the session's clock. A
+     * string constant may say its own offset or zone. What is so much from CURRENT_TIMESTAMP is worked out
+     * from when the statement began, which its date and time alone don't say in the hour a clock shows twice.
+     */
+    Expr moment(RexNode n, Object where) {
+        if (isNull(n)) return new Lit(null, 'long')
+        switch (kernelType(n.type)) {
+            case 'instant':
+                // Calcite's literal of one is at UTC, whatever the session's zone
+                if (n instanceof RexLiteral) return TimeFn.moment(timestamp((RexLiteral) n), 'UTC')
+                return translate(n).expr
+            case 'timestamp':
+                if (isNow(n)) return TimeFn.instantOf(now)
+                if (n instanceof RexCall && n.kind in [SqlKind.PLUS, SqlKind.MINUS] && ((RexCall) n).operands.any { isNow(it) }) {
+                    return DateFunctions.interval((RexCall) n, this, TimeFn.instantOf(now))
+                }
+                return TimeFn.moment(translate(n).expr, zone)
+            case 'int':
+                if (n.type.sqlTypeName == SqlTypeName.DATE) return TimeFn.moment(TimeFn.ofDate(translate(n).expr), zone)
+                break
+            case 'string':
+                String text = stringLiteral(n)
+                if (text != null) return moment(text, zone, where)
+        }
+        throw new Refused("a ${n.type.sqlTypeName} as a TIMESTAMP WITH TIME ZONE: $where")
+    }
+
+    private static boolean isNull(RexNode n) { n instanceof RexLiteral && ((RexLiteral) n).null }
+
+    private boolean isNow(RexNode n) {
+        now != null && n instanceof RexLiteral && n.type.sqlTypeName == SqlTypeName.TIMESTAMP && !isNull(n) &&
+                timestamp((RexLiteral) n).value.longValue() == TimeFn.micros(now) + ZoneTable.of(zone).offset(TimeFn.micros(now), false)
+    }
+
+    private static Lit timestamp(RexLiteral l) { micros(l.getValueAs(org.apache.calcite.util.TimestampString).toString(), l) }
+
+    /** '2026-01-31 10:30:00+02:00', '... Europe/Paris', '...Z', or by the session's clock */
+    static Expr moment(String text, String zone, Object where) {
+        def m = text.trim() =~ /(\d{4,}-\d\d-\d\d(?:[ T][\d:.]+)?)\s*(\S.*)?/
+        if (!m.matches()) throw new Refused("'$text' isn't a date and time: $where")
+        String own = m.group(2)
+        try {
+            // an offset may be of hours alone, +02
+            TimeFn.moment(micros(m.group(1), where), own == null ? zone : java.time.ZoneId.of(own).id)
+        } catch (java.time.DateTimeException e) {
+            throw new Refused("'$text': ${e.message}: $where")
+        }
     }
 
     /** 'yyyy-MM-dd' and, for a TIMESTAMP, ' HH:mm[:ss[.ffffff]]', as microseconds */
@@ -205,9 +262,9 @@ class RexToXolve {
         if (!(c.kind in [SqlKind.IS_NULL, SqlKind.IS_NOT_NULL]) && c.operands.any { kernelType(it.type) == 'vector' }) {
             throw new Refused("a vector is read only by a similarity function (COSINE_SIMILARITY, COSINE_DISTANCE, INNER_PRODUCT, L2_DISTANCE): $c")
         }
-        def date = DateFunctions.translate(c) { RexNode n -> translate(n).expr }
+        def date = DateFunctions.translate(c, this)
         // hours and the like are INTEGERs here, whatever width Calcite gives them
-        if (date != null) return new Typed(date, c.type.sqlTypeName == SqlTypeName.TIMESTAMP ? 'timestamp' : 'int')
+        if (date != null) return new Typed(date, kernelType(c.type) in ['timestamp', 'instant'] ? kernelType(c.type) : 'int')
         SqlKind kind = c.kind
         String type = kernelType(c.type)
         if (type == 'decimal') {
@@ -464,6 +521,7 @@ class RexToXolve {
         if (rc != null && lv != null) return new Typed(new StrPred(rc, FLIP[op], [lv]), 'bool')
         def l = translate(c.operands[0]), r = translate(c.operands[1])
         [l, r].each { Typed t -> if (t.type == 'string') throw new Refused("string comparison $c") }
+        if ('instant' in [l.type, r.type]) return new Typed(new Cmp(op, moment(c.operands[0], c), moment(c.operands[1], c)), 'bool')
         if ('timestamp' in [l.type, r.type]) {
             if (l.type != r.type) throw new Refused("a ${l.type == 'timestamp' ? r.type : l.type} compared with a TIMESTAMP: $c")
             return new Typed(new Cmp(op, l.expr, r.expr), 'bool')
@@ -528,6 +586,13 @@ class RexToXolve {
     private Typed cast(RexCall c, String type) {
         def from = c.operands[0]
         // a string constant as a DATE or TIMESTAMP, written out or compared with one
+        if (type == 'instant') return new Typed(moment(from, c), type)
+        if (kernelType(from.type) == 'instant') {
+            def shown = TimeFn.local(translate(from).expr, zone)
+            if (type == 'timestamp') return new Typed(shown, type)
+            if (c.type.sqlTypeName == SqlTypeName.DATE) return new Typed(TimeFn.date(shown), 'int')
+            throw new Refused("CAST of a TIMESTAMP WITH TIME ZONE to ${c.type}: $c")
+        }
         String text = c.type.sqlTypeName in [SqlTypeName.DATE, SqlTypeName.TIMESTAMP] ? stringLiteral(from) : null
         if (text != null) {
             def at = micros(text, c)
@@ -592,8 +657,8 @@ class RexToXolve {
     /** t computed in (or converted to) type */
     private static Expr as(Typed t, String type, RexCall where) {
         if (t.type == 'string' || t.type == 'bool') throw new Refused("${t.type} operand in $where")
-        if (type == 'timestamp' || t.type == 'timestamp') {
-            if (t.expr instanceof Lit && ((Lit) t.expr).value == null) return new Lit(null, type == 'timestamp' ? 'long' : type)
+        if (type in ['timestamp', 'instant'] || t.type in ['timestamp', 'instant']) {
+            if (t.expr instanceof Lit && ((Lit) t.expr).value == null) return new Lit(null, type in ['timestamp', 'instant'] ? 'long' : type)
             if (t.type != type) throw new Refused("a ${t.type} as a $type in $where")
             return t.expr
         }

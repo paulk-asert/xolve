@@ -39,7 +39,7 @@ class XolveQuery extends BaseTransform<XolveQueryMeta, XolveQueryData> {
         def backend = Query.backend(resolve(meta.backend ?: 'auto'))
         profile = XolveSql.run(plan, backend, { Object[] r ->
             Object[] row = new Object[r.length]
-            for (int i = 0; i < r.length; i++) row[i] = XolveQueryMeta.hopValue(r[i])
+            for (int i = 0; i < r.length; i++) row[i] = XolveQueryMeta.hopValue(r[i], plan.types[i])
             putRow(out, row)
         } as Consumer<Object[]>)
         if (detailed) profile.each { String line -> logDetailed(line) }

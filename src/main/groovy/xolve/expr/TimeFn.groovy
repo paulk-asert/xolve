@@ -25,6 +25,10 @@ class TimeFn {
         Math.addExact(Math.multiplyExact(t.toEpochSecond(ZoneOffset.UTC), SECOND), t.nano.intdiv(1000) as long)
     }
 
+    static long micros(java.time.Instant t) {
+        Math.addExact(Math.multiplyExact(t.epochSecond, SECOND), t.nano.intdiv(1000) as long)
+    }
+
     static LocalDateTime dateTime(long micros) {
         LocalDateTime.ofEpochSecond(Math.floorDiv(micros, SECOND), (int) Math.floorMod(micros, SECOND) * 1000, ZoneOffset.UTC)
     }
@@ -32,6 +36,58 @@ class TimeFn {
     static Lit literal(LocalDateTime t) {
         if (t.nano % 1000 != 0) throw new UnsupportedOperationException("TIMESTAMP '$t': finer than a microsecond")
         new Lit(micros(t), 'long')
+    }
+
+    // ---- TIMESTAMP WITH TIME ZONE: a moment, counted from 1970-01-01 00:00:00 UTC, whose date and time depend on the zone it is shown in
+
+    private static Expr instant(Expr micros) { new Cast(micros, 'instant') }
+
+    static Lit literal(java.time.Instant t) {
+        if (t.nano % 1000 != 0) throw new UnsupportedOperationException("TIMESTAMP '$t': finer than a microsecond")
+        new Lit(micros(t), 'long')
+    }
+
+    /** a moment, so typed */
+    static Expr instantOf(java.time.Instant t) { instant(literal(t)) }
+
+    /** the date and time a zone's clock shows at a moment: a TIMESTAMP */
+    static Expr local(Expr moment, String zone) { timestamp(new LongArith('+', moment, offset(moment, zone, false))) }
+
+    /** the moment a zone's clock shows a date and time: the first, if it does twice; as much later, if it skips it */
+    static Expr moment(Expr local, String zone) { instant(new LongArith('-', local, offset(local, zone, true))) }
+
+    private static Expr offset(Expr e, String zone, boolean local) {
+        def t = ZoneTable.of(zone)
+        t.fixed ? (Expr) new Lit(t.offsets[0], 'long') : new ClockOffset(e, t.zone, local)
+    }
+
+    /** the same, but of two moments the one with the offset of another, worked out from it: 01:30 the second time is in the second hour that starts at 01:00 */
+    private static Expr momentLike(Expr local, Expr other, String zone) {
+        if (ZoneTable.of(zone).fixed) return moment(local, zone)
+        def was = offset(other, zone, false)
+        def same = new LongArith('-', local, was)
+        def right = new Cmp('==', offset(same, zone, false), was)
+        instant(new Case([(Expr) right, new Not(right)], [(Expr) same, new LongArith('-', local, offset(local, zone, true))], null))
+    }
+
+    /** as {@link #trunc}, by the zone's clock: a day starts when the clock first shows its midnight */
+    static Expr truncMoment(String unit, Expr moment, String zone) {
+        def start = trunc(unit, local(moment, zone))
+        unit in TIME_PARTS ? momentLike(start, moment, zone) : TimeFn.moment(start, zone)
+    }
+
+    /** as {@link #add}: hours and shorter units are so much later; days and longer ones move the date, and keep the time the clock shows */
+    static Expr addMoment(String unit, long n, Expr moment, String zone) {
+        if (unit in TIME_PARTS) return instant(new LongArith('+', moment, new Lit(Math.multiplyExact(LENGTHS[unit], n), 'long')))
+        momentLike(add(unit, n, local(moment, zone)), moment, zone)
+    }
+
+    static Expr addMicrosTo(long n, Expr moment) { instant(new LongArith('+', moment, new Lit(n, 'long'))) }
+
+    /** as {@link #diff}: the days, months... by the zone's calendar, and hours as they pass */
+    static Expr diffMoments(String unit, Expr from, Expr to, String zone) {
+        if (!(unit in TIME_PARTS)) return diff(unit, local(from, zone), local(to, zone))
+        new FloorDiv(new LongArith('-', truncMoment(unit, to, zone), truncMoment(unit, from, zone)), LENGTHS[unit])
     }
 
     /** the day a timestamp is in, as a DATE */
@@ -89,15 +145,19 @@ class TimeFn {
         DateFn.diff(unit, date(from), date(to))
     }
 
-    /** whether an expression's value is a TIMESTAMP, given its columns */
-    static boolean isTimestamp(Expr e, Map<String, Field> schema) {
+    /** whether an expression's value is a TIMESTAMP, with a time zone or without, given its columns */
+    static boolean isTimestamp(Expr e, Map<String, Field> schema) { typeOf(e, schema) != null }
+
+    /** 'timestamp', or 'instant' for one with a time zone, or null */
+    static String typeOf(Expr e, Map<String, Field> schema) {
+        String type = null
         switch (e) {
-            case Col: def f = schema[((Col) e).name]; return f != null && DeviceColumn.isTimestamp(f.type)
-            case Cast: return ((Cast) e).type == 'timestamp'
-            case JoinValue: return ((JoinValue) e).table.column(((JoinValue) e).column).type == 'timestamp'
-            case Case: def c = (Case) e; return c.values.any { isTimestamp(it, schema) } || (c.otherwise != null && isTimestamp(c.otherwise, schema))
+            case Col: def f = schema[((Col) e).name]; return f == null ? null : DeviceColumn.isTimestamp(f.type) ? 'timestamp' : DeviceColumn.isInstant(f.type) ? 'instant' : null
+            case Cast: type = ((Cast) e).type; break
+            case JoinValue: type = ((JoinValue) e).table.column(((JoinValue) e).column).type; break
+            case Case: def c = (Case) e; return c.values.findResult { typeOf(it, schema) } ?: c.otherwise == null ? null : typeOf(c.otherwise, schema)
         }
-        false
+        type in ['timestamp', 'instant'] ? type : null
     }
 
     private static final Map<String, Double> MOST = [quarter: 4d, month: 12d, day: 31d, dayofyear: 366d, isodow: 7d, week: 53d, hour: 23d, minute: 59d, second: 59d]
@@ -122,7 +182,7 @@ class TimeFn {
      * microseconds.
      */
     static Expr resolve(Expr e, Map<String, Field> schema) {
-        if (e == null || !(e.columns.any { def f = schema[it]; f != null && DeviceColumn.isTimestamp(f.type) } || unresolved(e) || Rewrites.hasJoin(e))) return e
+        if (e == null || !(e.columns.any { def f = schema[it]; f != null && DeviceColumn.isTime(f.type) } || unresolved(e) || Rewrites.hasJoin(e))) return e
         Rewrites.transform(e) { Expr n ->
             switch (n) {
                 case DateFn:
@@ -130,6 +190,7 @@ class TimeFn {
                     def args = f.args.collect { resolve(it, schema) }
                     boolean time = args.any { isTimestamp(it, schema) }
                     String fn = f.function
+                    if (args.any { typeOf(it, schema) == 'instant' }) throw new IllegalArgumentException("$f: of a TIMESTAMP WITH TIME ZONE, whose date and time depend on the zone; Xolve SQL has the session's")
                     if (!time) {
                         if (fn == 'trunc_day') return args[0]
                         if (fn in TIME_PARTS || (fn.startsWith('trunc_') && fn.substring(6) in TIME_PARTS)) throw new IllegalArgumentException("$f: a DATE has no time of day")
@@ -143,6 +204,13 @@ class TimeFn {
                 case Cmp:
                     def c = (Cmp) n
                     def l = resolve(c.left, schema), r = resolve(c.right, schema)
+                    String lt = typeOf(l, schema), rt = typeOf(r, schema)
+                    if ('instant' in [lt, rt]) {
+                        def nothing = { Expr x -> x instanceof Lit && ((Lit) x).value == null }
+                        if (nothing(l) || nothing(r)) return new Cmp(c.op, nothing(l) ? new Lit(null, 'long') : l, nothing(r) ? new Lit(null, 'long') : r, c.totalOrder)
+                        if (lt != rt) throw new IllegalArgumentException("$n: a TIMESTAMP WITH TIME ZONE is compared with another, as instant('2026-01-31T10:30:00Z')")
+                        return new Cmp(c.op, l, r, c.totalOrder)
+                    }
                     if (isTimestamp(l, schema) != isTimestamp(r, schema)) {
                         def other = isTimestamp(l, schema) ? r : l
                         boolean fits = other instanceof LongArith || (other instanceof Lit && (((Lit) other).value == null || ((Lit) other).type == 'long'))

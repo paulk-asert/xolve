@@ -48,6 +48,20 @@ class XolveBeamTest {
         'SELECT category, COUNT(*) AS n FROM sales WHERE category <> \'toys\' AND tax > 0 GROUP BY category',
     ]
 
+    /** what a Beam row has no type for here is left out of the table, not a reason to refuse it */
+    @Test
+    void aTableOfMoments(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+        def file = dir.resolve('moments.parquet')
+        def id = new xolve.expr.Cast(new xolve.expr.Col('id'), 'long'), whole = { long v -> new xolve.expr.Lit(v, 'long') }
+        def at = new xolve.expr.LongArith('+', new xolve.expr.LongArith('*', id, whole(600_000_001L)), whole(1_772_953_200_000_000L))
+        xolve.Query.parquet(sales).filter('id < 20').project(id: 'id', at: new xolve.expr.Cast(at, 'instant')).write(file, new xolve.exec.CpuBackend())
+        def moment = { int i -> java.time.Instant.parse('2026-03-08T07:00:00Z').plusNanos(i * 600_000_001_000L) }
+        def provider = new XolveTableProvider().table('t', file.toString())
+        assert provider.getTable('t').schema.fieldNames == ['id'] && moment(0) != null
+        def r = BeamCheck.run { p -> p.apply(org.apache.beam.sdk.extensions.sql.SqlTransform.query('SELECT id FROM t WHERE id > 17').withDefaultTableProvider('xolve', provider)) }
+        assert r.rows.collect { it as List }.toSorted { it[0] } == [[18], [19]]
+    }
+
     @Test
     void beamSqlOverXolveTablesAgreesWithBeamsOwnParquetTables() {
         def engine = new XolveTableProvider().table('sales', sales.toString())

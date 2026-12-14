@@ -181,7 +181,7 @@ tasks.register('testGpu', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(arrowOpens + jvmExtra)
-    finalizedBy 'testFusionGpu', 'testJoinGpu', 'testVectorGpu', 'testDatesGpu', 'testTimesGpu', 'testRoundGpu', 'testBigintGpu'
+    finalizedBy 'testFusionGpu', 'testJoinGpu', 'testVectorGpu', 'testDatesGpu', 'testTimesGpu', 'testZonesGpu', 'testRoundGpu', 'testBigintGpu'
 }
 
 tasks.register('testFusionGpu', JavaExec) {
@@ -218,6 +218,15 @@ tasks.register('testTimesGpu', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(arrowOpens + jvmExtra + ['-Xmx4g', '-Dxolve.minGpuCost=0'])
+}
+
+tasks.register('testZonesGpu', JavaExec) {
+    group = 'verification'
+    description = "Checks what zones' clocks show for moments on TornadoVM ($tornadoDriver) against java.time"
+    mainClass = 'xolve.ZonedTimestampTest'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = java21
+    jvmArgs(arrowOpens + jvmExtra + ['-Xmx4g'])
 }
 
 tasks.register('testRoundGpu', JavaExec) {

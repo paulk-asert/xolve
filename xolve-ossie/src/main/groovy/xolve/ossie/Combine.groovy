@@ -32,7 +32,8 @@ class Combine {
 
     /** @param metrics each metric in SQL over the parts' names
      *  @param now what CURRENT_TIMESTAMP is in them, and CURRENT_DATE the day of */
-    Combine(Map<String, SqlTypeName> parts, List<String> metrics, java.time.LocalDateTime now) {
+    Combine(Map<String, SqlTypeName> parts, List<String> metrics, java.time.LocalDateTime now, String zone = java.time.ZoneId.systemDefault().id) {
+        this.zone = zone
         this.parts = parts.keySet().toList()
         def computed = parts.collectEntries { String n, SqlTypeName t -> [n, t in SqlTypeName.NUMERIC_TYPES ? SqlTypeName.DOUBLE : t] } as Map<String, SqlTypeName>
         metrics.each { String m ->
@@ -42,20 +43,24 @@ class Combine {
                 return
             }
             def p = project(computed, m, now)
-            expressions << new RexToXolve(this.parts, p.cluster.rexBuilder).output(p.projects[0])
+            def rex = new RexToXolve(this.parts, p.cluster.rexBuilder)
+            rex.zone = zone
+            expressions << rex.output(p.projects[0])
             types << project(parts, m, now).rowType.fieldList[0].type.sqlTypeName
         }
         this.metrics = metrics
     }
 
     private final List<String> metrics
+    /** the session's time zone */
+    private final String zone
 
     List<Object> evaluate(Map<String, Object> values) {
         Map<String, Object> row = null
         (0..<metrics.size()).collect { int i ->
             if (expressions[i] == null) return values[metrics[i]]
             if (row == null) row = values.collectEntries { String k, Object v -> [k, v instanceof Number ? ((Number) v).doubleValue() : v] } as Map<String, Object>
-            XolveSql.coerce(RowEvaluator.eval(expressions[i], row), types[i])
+            XolveSql.coerce(RowEvaluator.eval(expressions[i], row), types[i], zone)
         } as List<Object>
     }
 

@@ -7,7 +7,7 @@ import org.apache.arrow.vector.FieldVector
 import org.apache.arrow.vector.Float4Vector
 import org.apache.arrow.vector.Float8Vector
 import org.apache.arrow.vector.IntVector
-import org.apache.arrow.vector.TimeStampMicroVector
+import org.apache.arrow.vector.TimeStampVector
 import org.apache.arrow.vector.VarCharVector
 import org.apache.arrow.vector.types.pojo.Field
 import org.apache.arrow.vector.util.Text
@@ -98,7 +98,7 @@ class TopKOperator implements Operator {
             long start = System.nanoTime()
             FieldVector scores = b.vector(column)
             List<FieldVector> vectors = names.collect { b.vector(it) }
-            boolean wide = scores instanceof TimeStampMicroVector || scores instanceof BigIntVector
+            boolean wide = scores instanceof TimeStampVector || scores instanceof BigIntVector
             for (int r = 0; r < b.rowCount; r++) {
                 if (!b.isSelected(r)) continue
                 if (scores.isNull(r)) {
@@ -107,7 +107,7 @@ class TopKOperator implements Operator {
                     continue
                 }
                 // a double orders 64-bit numbers too, but for neighbours it can't tell apart
-                long whole = scores instanceof TimeStampMicroVector ? ((TimeStampMicroVector) scores).get(r) : scores instanceof BigIntVector ? ((BigIntVector) scores).get(r) : 0L
+                long whole = scores instanceof TimeStampVector ? ((TimeStampVector) scores).get(r) : scores instanceof BigIntVector ? ((BigIntVector) scores).get(r) : 0L
                 double s = wide ? (double) whole : ((Number) scores.getObject(r)).doubleValue()
                 long at = seq++
                 if (heap.size() == k) {
@@ -138,7 +138,7 @@ class TopKOperator implements Operator {
         Object[] values = new Object[vectors.size()]
         for (int c = 0; c < values.length; c++) {
             def v = vectors[c]
-            def o = v instanceof TimeStampMicroVector && !v.isNull(r) ? (Object) ((TimeStampMicroVector) v).get(r) : v.getObject(r)
+            def o = v instanceof TimeStampVector && !v.isNull(r) ? (Object) ((TimeStampVector) v).get(r) : v.getObject(r)
             values[c] = o instanceof Text ? o.toString() : o
         }
         values

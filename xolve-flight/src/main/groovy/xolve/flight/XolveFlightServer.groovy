@@ -207,6 +207,8 @@ class XolveFlightServer extends NoOpFlightProducer implements AutoCloseable {
             case SqlTypeName.BOOLEAN: return ArrowType.Bool.INSTANCE
             case SqlTypeName.DATE: return new ArrowType.Date(org.apache.arrow.vector.types.DateUnit.DAY)
             case SqlTypeName.TIMESTAMP: return new ArrowType.Timestamp(org.apache.arrow.vector.types.TimeUnit.MICROSECOND, null)
+            case SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE:
+            case SqlTypeName.TIMESTAMP_TZ: return new ArrowType.Timestamp(org.apache.arrow.vector.types.TimeUnit.MICROSECOND, 'UTC')
             case SqlTypeName.CHAR:
             case SqlTypeName.VARCHAR: return ArrowType.Utf8.INSTANCE
         }
@@ -287,6 +289,8 @@ class XolveFlightServer extends NoOpFlightProducer implements AutoCloseable {
                 ((DateDayVector) v).setSafe(r, value instanceof java.time.LocalDate ? (int) ((java.time.LocalDate) value).toEpochDay() : ((Number) value).intValue()); break
             case TimeStampMicroVector:
                 ((TimeStampMicroVector) v).setSafe(r, value instanceof java.time.LocalDateTime ? xolve.expr.TimeFn.micros((java.time.LocalDateTime) value) : ((Number) value).longValue()); break
+            case org.apache.arrow.vector.TimeStampMicroTZVector:
+                ((org.apache.arrow.vector.TimeStampMicroTZVector) v).setSafe(r, value instanceof java.time.OffsetDateTime ? xolve.expr.TimeFn.micros(((java.time.OffsetDateTime) value).toInstant()) : ((Number) value).longValue()); break
             case BitVector: ((BitVector) v).setSafe(r, ((Boolean) value) ? 1 : 0); break
             case VarCharVector: ((VarCharVector) v).setSafe(r, value.toString().getBytes(StandardCharsets.UTF_8)); break
             default: throw new IllegalStateException("can't write $value into $v")

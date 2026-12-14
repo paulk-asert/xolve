@@ -311,6 +311,9 @@ roadmap item 11 has what Xolve would need.
 * *[§5zz](DESIGN.md#5zz-built-decimal-under-the-spark-rule): prove a batch can't overflow, rather than check each row.* A DECIMAL's type
   promises far less than its values deliver, and the largest value in a batch costs one pass to find. The
   same idea now serves whole-number arithmetic in Xolve SQL, by file statistics rather than by batch.
+* *[§5zm](DESIGN.md#5zm-built-string-predicates-and-date-columns): a constant can change its meaning inside another's optimizer.* Calcite's literal of a moment is at UTC, its TIMESTAMP is
+  whoever's, and a rule that joins two comparisons into one range keeps only one type for both. Settle what a constant means before handing it over.
+* *§5zm: a "GPU check" has to check that it was on the GPU.* A query with too many columns for one TornadoVM task runs on the CPU, gives the right answers, and proves nothing about the device.
 * *[§5h](DESIGN.md#5h-built-sql-through-apache-calcite-xolve-sql): a plan should ask the code that decides, not describe it.* `EXPLAIN` and the backend share one
   method for where a kernel runs, and a test compares what the plan said with what the profile then shows.
 * *[§5zm](DESIGN.md#5zm-built-string-predicates-and-date-columns): a column type nobody handles should fail, not fall through.* Parquet keeps a short DECIMAL

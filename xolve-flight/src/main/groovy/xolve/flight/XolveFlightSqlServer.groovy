@@ -179,6 +179,7 @@ class XolveFlightSqlServer extends BasicFlightSqlProducer implements AutoCloseab
             case org.apache.calcite.sql.type.SqlTypeName.BOOLEAN: return false
             case org.apache.calcite.sql.type.SqlTypeName.DATE: return java.time.LocalDate.EPOCH
             case org.apache.calcite.sql.type.SqlTypeName.TIMESTAMP: return java.time.LocalDate.EPOCH.atStartOfDay()
+            case org.apache.calcite.sql.type.SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE: return java.time.Instant.EPOCH
             default: return 0
         }
     }

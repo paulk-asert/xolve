@@ -92,18 +92,19 @@ class SqlToWayang {
         if (table.files.size() != 1) throw new RexToXolve.Refused("Wayang's ParquetSource reads one file; $tableName has ${table.files.size()}")
         List<String> columns = scan.rowType.fieldNames
         // its rows hold a DECIMAL as it is, which the expressions here, in floating point or whole units, don't read
-        def decimals = xolve.sql.FileTable.scales(scan.rowType)
-        if (decimals) {
+        // nor a TIMESTAMP WITH TIME ZONE
+        Set<String> unread = xolve.sql.FileTable.scales(scan.rowType).keySet() + scan.rowType.fieldList.findAll { it.type.sqlTypeName == org.apache.calcite.sql.type.SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE }*.name
+        if (unread) {
             def read = org.apache.calcite.plan.RelOptUtil.InputFinder.bits(
                     (project ? project.projects : (0..<columns.size()).collect { scan.cluster.rexBuilder.makeInputRef(scan, it) as RexNode }) as List<RexNode>, filter?.condition)
-            def one = read.asList().collect { int i -> columns[i] }.find { decimals.containsKey(it) }
-            if (one != null) throw new RexToXolve.Refused("$one is a DECIMAL (Wayang bridge)")
+            def one = read.asList().collect { int i -> columns[i] }.find { it in unread }
+            if (one != null) throw new RexToXolve.Refused("$one is a ${scan.rowType.getField(one, true, false).type} (Wayang bridge)")
         }
         RexBuilder rexBuilder = scan.cluster.rexBuilder
         def rex = new RexToXolve(columns, rexBuilder)
         def t = new Translated()
 
-        List<String> source = columns.findAll { !decimals.containsKey(it) }
+        List<String> source = columns.findAll { !(it in unread) }
         Operator tip = ParquetSource.create(table.files[0].toUri().toString(), source as String[])
         t.describe << "ParquetSource ${table.files[0].fileName} $columns".toString()
 

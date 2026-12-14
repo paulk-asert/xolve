@@ -53,7 +53,7 @@ class DeviceColumn implements AutoCloseable {
     private final ArrowBuf validityAlloc
 
     static boolean supports(ArrowType type) {
-        isFloat4(type) || isFloat8(type) || isInt32(type) || isDate32(type) || isTimestamp(type)
+        isFloat4(type) || isFloat8(type) || isInt32(type) || isDate32(type) || isTime(type)
     }
 
     /**
@@ -63,6 +63,19 @@ class DeviceColumn implements AutoCloseable {
     static boolean isTimestamp(ArrowType type) {
         type instanceof ArrowType.Timestamp && ((ArrowType.Timestamp) type).unit == org.apache.arrow.vector.types.TimeUnit.MICROSECOND &&
                 ((ArrowType.Timestamp) type).timezone == null
+    }
+
+    /** TIMESTAMP WITH TIME ZONE: a moment, the same count from 1970-01-01 00:00:00 UTC. It doesn't keep the zone it was written in */
+    static boolean isInstant(ArrowType type) {
+        type instanceof ArrowType.Timestamp && ((ArrowType.Timestamp) type).unit == org.apache.arrow.vector.types.TimeUnit.MICROSECOND &&
+                ((ArrowType.Timestamp) type).timezone != null
+    }
+
+    /** either of them */
+    static boolean isTime(ArrowType type) { isTimestamp(type) || isInstant(type) }
+
+    static Field instant(String name, boolean nullable = true) {
+        new Field(name, new FieldType(nullable, new ArrowType.Timestamp(org.apache.arrow.vector.types.TimeUnit.MICROSECOND, 'UTC'), null), null)
     }
 
     static Field timestamp(String name, boolean nullable = true) {
@@ -124,7 +137,7 @@ class DeviceColumn implements AutoCloseable {
 
     /** the kernel's type for a column of this Arrow type */
     static String kernelType(ArrowType type) {
-        isFloat4(type) ? 'float' : isFloat8(type) ? 'double' : isTimestamp(type) || (type instanceof ArrowType.Int && ((ArrowType.Int) type).bitWidth == 64) ? 'long' : 'int'
+        isFloat4(type) ? 'float' : isFloat8(type) ? 'double' : isTime(type) || (type instanceof ArrowType.Int && ((ArrowType.Int) type).bitWidth == 64) ? 'long' : 'int'
     }
 
     static Field float8(String name, boolean nullable = true) {
@@ -132,7 +145,7 @@ class DeviceColumn implements AutoCloseable {
     }
 
     static Field ofKernelType(String name, String type, boolean nullable = true) {
-        type == 'timestamp' ? timestamp(name, nullable) : type == 'double' ? float8(name, nullable) : type == 'long' ? int64(name, nullable) : type == 'int' ? int32(name, nullable) : float4(name, nullable)
+        type == 'timestamp' ? timestamp(name, nullable) : type == 'instant' ? instant(name, nullable) : type == 'double' ? float8(name, nullable) : type == 'long' ? int64(name, nullable) : type == 'int' ? int32(name, nullable) : float4(name, nullable)
     }
 
     static boolean isFloat4(ArrowType type) {
@@ -153,7 +166,7 @@ class DeviceColumn implements AutoCloseable {
 
     DeviceColumn(BufferAllocator allocator, Field field, int capacity) {
         boolean vectorColumn = isVector(field)
-        boolean int64 = isInt64(field) || isTimestamp(field.type)
+        boolean int64 = isInt64(field) || isTime(field.type)
         if (!supports(field.type) && !vectorColumn && !int64) throw new IllegalArgumentException("Not a device-capable type: $field")
         if (capacity % 8 != 0) throw new IllegalArgumentException('capacity must be a multiple of 8')
         this.field = field
@@ -261,7 +274,7 @@ class DeviceColumn implements AutoCloseable {
     /** a timestamp's microseconds, or a BIGINT */
     void setLong(int i, long v) {
         def x = vector
-        if (x instanceof org.apache.arrow.vector.TimeStampMicroVector) x.set(i, v)
+        if (x instanceof org.apache.arrow.vector.TimeStampVector) x.set(i, v)
         else if (x instanceof org.apache.arrow.vector.BigIntVector) x.set(i, v)
         else throw notA('BIGINT or TIMESTAMP')
     }

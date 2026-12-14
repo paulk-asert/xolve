@@ -127,7 +127,7 @@ class XolveOssie {
                         : (Object) v.inject(0d) { double a, Object b -> a + ((Number) b).doubleValue() }]
             } as Map<List<Object>, Object>
         }
-        def metrics = new Combine(types, lowered.metrics, sql.currentTimestamp())
+        def metrics = new Combine(types, lowered.metrics, sql.currentTimestamp(), sql.timeZone.id)
         keys.collect { List<Object> key, List<Object> dimensions ->
             def row = types.keySet().collectEntries { String name ->
                 def v = values[name]
@@ -171,7 +171,7 @@ class XolveOssie {
                 def planned = sql.plan(p.sql).types
                 p.names.eachWithIndex { String n, int i -> types[n] = p.distinct == 'COUNT' ? SqlTypeName.BIGINT : p.continuous ? SqlTypeName.DOUBLE : planned[lowered.dimensions + i] }
             }
-            new Combine(types, lowered.metrics, sql.currentTimestamp())
+            new Combine(types, lowered.metrics, sql.currentTimestamp(), sql.timeZone.id)
         }
     }
 

@@ -59,7 +59,7 @@ class XolveTableProvider extends InMemoryMetaTableProvider {
 
     XolveTableProvider table(String name, String location) {
         def t = new ParquetTable(xolve.io.XolvePaths.of(location))
-        Schema schema = Rows.schema(t.getRowType(new org.apache.calcite.jdbc.JavaTypeFactoryImpl()), null)
+        Schema schema = Rows.tableSchema(t.getRowType(new org.apache.calcite.jdbc.JavaTypeFactoryImpl()))
         createTable(Table.builder().name(name).type('xolve').schema(schema).location(location).build())
         this
     }

@@ -73,6 +73,13 @@ class XolveMcpServerTest {
         assert tools.every { it.annotations().readOnlyHint() && !it.annotations().destructiveHint() }
     }
 
+    /** a moment as ISO 8601 has it, its offset included */
+    @Test
+    void moments() {
+        def r = call('query', [sql: "SELECT CAST('2026-01-31 10:30:00.25+02:00' AS TIMESTAMP WITH LOCAL TIME ZONE) AS m"])
+        assert !r.isError() && java.time.OffsetDateTime.parse(((Map) r.structuredContent()).rows[0][0]).toInstant() == java.time.Instant.parse('2026-01-31T08:30:00.25Z'), text(r)
+    }
+
     @Test
     void listTablesGivesColumnsTypesAndRows() {
         def r = call('list_tables')

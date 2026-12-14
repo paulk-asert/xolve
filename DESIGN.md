@@ -1044,7 +1044,7 @@ about 10 long.
 Reading the deletion vectors is part of loading the table, for Xolve, and isn't in its times.
 
 **Not done:** equality deletes, columns of
-types the scan doesn't decode (timestamps with a time zone, nested ones: left out of SQL tables, refused when
+types the scan doesn't decode (nested and binary ones: left out of SQL tables, refused when
 a query reads one), and Iceberg's REST or other catalogs.
 
 ## 5n. Built: Apache DataFusion Java as a peer engine (`xolve-datafusion/`)
@@ -3109,8 +3109,7 @@ the host and its answer handed to the kernel as a number:
   Metal too.
 * **Files:** Parquet's milliseconds are multiplied up. Nanoseconds (pandas writes them) are read if they
   are whole microseconds; one that isn't stops the query, rather than being cut short. The statistics of all three prune
-  row groups. A UTC-adjusted column is a TIMESTAMP WITH TIME ZONE, which Xolve doesn't have yet: SQL tables leave
-  it out, and the DSL reads it as the BIGINT it is stored as.
+  row groups. A UTC-adjusted column is a TIMESTAMP WITH TIME ZONE (below).
 * **SQL:** literals, comparisons (with a DATE too, or a string constant), `EXTRACT` with `HOUR`, `MINUTE` and
   `SECOND` (whole, as Calcite types it), `FLOOR(ts TO HOUR)`, `CAST` to and from DATE, `ts - INTERVAL '7' DAY` (a constant
   interval, for a DATE too), the `XOLVE_` functions with hours, minutes and seconds, GROUP BY, MIN, MAX and COUNT, and
@@ -3132,6 +3131,40 @@ that brings in a DATE from its build side.
 Over 4M rows on the CPU, best of 12: a range of timestamps 30 ms, `EXTRACT(HOUR FROM ts) BETWEEN 9 AND 17` 32 ms
 (12 ms for a filter on a float), a GROUP BY hour 124 ms, the latest ten rows 97 ms. That last one took 638 ms at
 first: in rows that are already in time order, each one enters the heap.
+
+**TIMESTAMP WITH TIME ZONE** is a moment, as Spark's TIMESTAMP, PostgreSQL's `timestamptz` and Iceberg's are: the same count of microseconds,
+from 1970 at UTC. It doesn't keep the zone it was written in. What date and time it is goes by the session's zone (`XolveSql.timeZone(...)`, or the JVM's), and results are `OffsetDateTime`s there.
+* **INT96.** Spark still writes its timestamps as this unless told otherwise (`spark.sql.parquet.outputTimestampType`, in 4.3 too), so a reader of the
+  standard type alone would miss most of Spark's files. It is read as fast as the rest, but files have no statistics for it, so no row groups are skipped: `TIMESTAMP_MICROS` is worth setting.
+* **A zone's clock** is two sorted lists (`ZoneTable`): the moments it changed, and how far it was from UTC after each, by `java.time`'s rules up to the year 9999. A kernel finds its place by a
+  binary search with a fixed number of steps, so `EXTRACT(HOUR FROM ts)` is exact on Metal too. Zones that never change, UTC among them, are a constant.
+* **Comparing** with a TIMESTAMP, a DATE or a string takes that as the session's clock shows it, so a constant is one number, and the filter prunes as any
+  other. `TIMESTAMP '2026-01-31 10:30:00+02:00'` is a moment whatever the session, and so is one that ends in `Europe/Paris`.
+* **Where a clock changes**, a time it skips is moved on by as much, and one it shows twice is the first, as in Spark and `java.time`. An hour truncated in the second 01:30
+  is the second 01:00. A day starts when its midnight first shows, so in Havana, whose clock goes back at 1:00 to a second midnight, a day is still one group.
+* **`+ INTERVAL '1' DAY`** keeps the time of day, so that day may have 23 hours or 25; `INTERVAL '24' HOUR` has 24. PostgreSQL draws the same line; Spark takes 24 hours for a day as well.
+* **`CAST(ts AS DATE) = DATE '2025-11-02'`** still skips row groups: such a filter is worked out as a range of moments, or as two where the clock went back over its end.
+  `FLOOR(ts TO DAY) = ...` isn't.
+* **`CURRENT_TIMESTAMP`** is still typed TIMESTAMP, but compared with a moment it is when the statement began, in the hour a clock shows twice too.
+* **The DSL** has no session, so it compares moments (`ts >= instant('2026-01-31T10:30:00Z')`), groups, sorts and writes them, and refuses `hour(ts)`.
+* **Spark's older files.** Before 3.0 Spark wrote dates in the calendar that was Julian until 1582, and its files say so. A DATE before 15 October 1582, or a moment before 1900, in one of
+  those is refused, as it would be another one today. Until this, such a DATE was read wrong.
+
+Calcite folds a constant that names a region (`'2026-01-31 10:30:00 Europe/Paris'`) to its time at UTC, and can merge that into one range with a TIMESTAMP, which is the
+session's, as if they were alike. So Xolve turns every such constant into an explicit moment before any of Calcite's rules run.
+
+Iceberg's `timestamptz` and Paimon's `TIMESTAMP WITH LOCAL TIME ZONE` (up to 6 digits) are read and pruned; ORC's `TIMESTAMP_INSTANT` and Fluss's aren't yet. Flight sends Arrow's timestamp at UTC.
+`ZonedTimestampTest` compares the clocks of all the zones `java.time` knows, and 14 functions in 11 zones around each change (`testZonesGpu`: on the device).
+`ZonedTimestampSqlTest` does 50 expressions and filters in sessions of five zones.
+
+Over 4M rows on the CPU, best of 10 (ms):
+
+| | a range | hours 9 to 17 | by hour, a sum | by day |
+|---|---|---|---|---|
+| TIMESTAMP | 22 | 23 | 73 | 60 |
+| WITH TIME ZONE, in UTC | 16 | 18 | 68 | 59 |
+| WITH TIME ZONE, in New York | 15 | 35 | 85 | 113 |
+| the same, as INT96 | 29 | 50 | 77 | 96 |
 
 **Constants in any script.** Calcite takes strings to be ISO-8859-1, and refused `WHERE name = '日本'`. Its setting for
 that belongs to the whole JVM, so Xolve leaves it alone, and its planner (`Utf8Planner`) has a type factory that says UTF-8.
@@ -4507,8 +4540,8 @@ builds on.
    * string-filtered GROUP BYs fused with the aggregate (§5d), with the codes' answers on the device;
    * functions of two string columns, and string-to-string comparisons;
    * casts of strings to numbers, and of floating point and timestamps to strings (the others are built, §5zm);
-   * TIMESTAMP is built in Xolve's own queries (§5zm). Next for it: TIMESTAMP WITH TIME ZONE, which is what Spark writes by
-     default, and TIMESTAMP and the parts of dates under the Spark rule;
+   * TIMESTAMP, with a time zone and without, is built in Xolve's own queries (§5zm). Next for it: both, and the parts of dates, under the
+     Spark rule; ORC's and Fluss's with a time zone; and pruning by `FLOOR(ts TO DAY) = ...`;
    * whole-number arithmetic and BIGINT columns are built in Xolve's own queries (§5zm). Next: the Spark rule's, and aggregates of DOUBLE fused into the kernel (§5d; filters and projections in double run on GPUs with fp64).
 6. **Drift-aware placement** is built (§4): drift-sensitive functions stay off the GPU unless drift
    is allowed, except in a model's expressions. `EXPLAIN` gives where

@@ -75,8 +75,8 @@ class ParquetBatchWriter implements WriteFormat.BatchWriter {
             else if (t instanceof ArrowType.FloatingPoint && ((ArrowType.FloatingPoint) t).precision == FloatingPointPrecision.SINGLE) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.FLOAT, rep).named(name))
             else if (t instanceof ArrowType.FloatingPoint && ((ArrowType.FloatingPoint) t).precision == FloatingPointPrecision.DOUBLE) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.DOUBLE, rep).named(name))
             else if (xolve.memory.DeviceColumn.isDate32(t)) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.INT32, rep).as(LogicalTypeAnnotation.dateType()).named(name))
-            else if (xolve.memory.DeviceColumn.isTimestamp(t)) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.INT64, rep)
-                    .as(LogicalTypeAnnotation.timestampType(false, LogicalTypeAnnotation.TimeUnit.MICROS)).named(name))
+            else if (xolve.memory.DeviceColumn.isTime(t)) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.INT64, rep)
+                    .as(LogicalTypeAnnotation.timestampType(xolve.memory.DeviceColumn.isInstant(t), LogicalTypeAnnotation.TimeUnit.MICROS)).named(name))
             else if (t instanceof ArrowType.Bool) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.BOOLEAN, rep).named(name))
             else if (t instanceof ArrowType.Utf8) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.BINARY, rep).as(LogicalTypeAnnotation.stringType()).named(name))
             else if (t instanceof ArrowType.Binary) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.BINARY, rep).named(name))   // sketches: Pinot's BYTES
@@ -130,7 +130,7 @@ class ParquetBatchWriter implements WriteFormat.BatchWriter {
                 kinds[c] = v instanceof IntVector ? 0 : v instanceof BigIntVector ? 1 : v instanceof Float4Vector ? 2 :
                         v instanceof Float8Vector ? 3 : v instanceof BitVector ? 4 : v instanceof VarCharVector ? 5 :
                         v instanceof VarBinaryVector ? 6 : v instanceof org.apache.arrow.vector.complex.FixedSizeListVector ? 7 :
-                        v instanceof org.apache.arrow.vector.DateDayVector ? 8 : v instanceof org.apache.arrow.vector.TimeStampMicroVector ? 9 : -1
+                        v instanceof org.apache.arrow.vector.DateDayVector ? 8 : v instanceof org.apache.arrow.vector.TimeStampVector ? 9 : -1
                 if (kinds[c] < 0) throw new UnsupportedOperationException("Parquet: can't write column '${names[c]}' (${v.class.simpleName})")
             }
             vectorList = new ArrayList<Object>(Arrays.asList(vectors))
@@ -164,7 +164,7 @@ class ParquetBatchWriter implements WriteFormat.BatchWriter {
                 } else if (v instanceof org.apache.arrow.vector.DateDayVector) {
                     if (v.isNull(r)) continue
                     out.startField(ns.get(c), c); out.addInteger(v.get(r))
-                } else if (v instanceof org.apache.arrow.vector.TimeStampMicroVector) {
+                } else if (v instanceof org.apache.arrow.vector.TimeStampVector) {
                     if (v.isNull(r)) continue
                     out.startField(ns.get(c), c); out.addLong(v.get(r))
                 } else if (v instanceof BitVector) {

@@ -104,6 +104,9 @@ class ExprParser {
                 if (m.methodAsString == 'timestamp' && args.size() == 1 && args[0] instanceof StrLit) {
                     return TimeFn.literal(java.time.LocalDateTime.parse(((StrLit) args[0]).value.trim().replace(' ', 'T')))
                 }
+                if (m.methodAsString == 'instant' && args.size() == 1 && args[0] instanceof StrLit) {
+                    return TimeFn.instantOf(java.time.OffsetDateTime.parse(((StrLit) args[0]).value.trim().replace(' ', 'T')).toInstant())
+                }
                 // of a DATE or a TIMESTAMP: which it is, the kernel's columns say (TimeFn.resolve)
                 if (m.methodAsString in DateFn.PARTS && args.size() == 1) return DateFn.part(m.methodAsString, args[0])
                 if (m.methodAsString in TimeFn.TIME_PARTS && args.size() == 1) return new DateFn(m.methodAsString, [args[0]])

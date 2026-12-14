@@ -299,6 +299,7 @@ class XolveSqlTest {
                 else if (v instanceof Long) g.append(k, (long) v)
                 else if (v instanceof Double) g.append(k, (double) v)
                 else if (v instanceof Float) g.append(k, (float) v)
+                else if (v instanceof Boolean) g.append(k, (boolean) v)
                 else if (v != null) g.append(k, v.toString())
             }
             writer.write(g)
@@ -310,8 +311,8 @@ class XolveSqlTest {
     @Test
     void everyColumnIsEveryColumnOfTheTable() {
         def path = dir.resolve('leaves-out.parquet')
-        write(path, 'message m { required int32 id; required fixed_len_byte_array(3) price; required float v; required int64 at (TIMESTAMP(MICROS,true)); }',
-                (0..<20).collect { [id: it, price: 'abc', v: (float) it, at: 0L] as Map<String, Object> })
+        write(path, 'message m { required int32 id; required fixed_len_byte_array(3) price; required float v; required boolean at; }',
+                (0..<20).collect { [id: it, price: 'abc', v: (float) it, at: true] as Map<String, Object> })
         def sql = new XolveSql().table('t', path)
         assert sql.execute('SELECT * FROM t', new CpuBackend()).rows == (0..<20).collect { [it, (float) it] }
         assert sql.execute('SELECT * FROM t WHERE id < 3', new CpuBackend()).rows == (0..2).collect { [it, (float) it] }

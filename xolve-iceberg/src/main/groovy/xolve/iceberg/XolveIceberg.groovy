@@ -151,7 +151,7 @@ class XolveIceberg {
             case Type.TypeID.FLOAT: return 'float'
             case Type.TypeID.DOUBLE: return 'double'
             case Type.TypeID.DATE: return 'date'
-            case Type.TypeID.TIMESTAMP: return ((Types.TimestampType) t).shouldAdjustToUTC() ? null : 'timestamp'
+            case Type.TypeID.TIMESTAMP: return ((Types.TimestampType) t).shouldAdjustToUTC() ? 'instant' : 'timestamp'
             case Type.TypeID.STRING: return 'string'
             case Type.TypeID.DECIMAL: return isRead((Types.DecimalType) t) ? 'decimal' : null
             case Type.TypeID.FIXED: return ((Types.FixedType) t).length() % 4 == 0 ? 'vector' : null     // an embedding, as Xolve writes one
@@ -247,7 +247,7 @@ class XolveIceberg {
                 case Type.TypeID.INTEGER: return SqlTypeName.INTEGER
                 case Type.TypeID.LONG: return SqlTypeName.BIGINT
                 case Type.TypeID.DATE: return SqlTypeName.DATE
-                case Type.TypeID.TIMESTAMP: return ((Types.TimestampType) t).shouldAdjustToUTC() ? null : SqlTypeName.TIMESTAMP
+                case Type.TypeID.TIMESTAMP: return ((Types.TimestampType) t).shouldAdjustToUTC() ? SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE : SqlTypeName.TIMESTAMP
                 case Type.TypeID.FLOAT: return SqlTypeName.REAL
                 case Type.TypeID.DOUBLE: return SqlTypeName.DOUBLE
                 case Type.TypeID.STRING: return SqlTypeName.VARCHAR
@@ -324,7 +324,7 @@ class XolveIceberg {
                 if (lit.type != 'int') return Expressions.alwaysTrue()
                 value = lit.value.intValue(); break
             case Type.TypeID.TIMESTAMP:
-                if (lit.type != 'long' || ((Types.TimestampType) field.type()).shouldAdjustToUTC()) return Expressions.alwaysTrue()
+                if (lit.type != 'long') return Expressions.alwaysTrue()
                 value = lit.value.longValue(); break
             default:
                 return Expressions.alwaysTrue()

@@ -9,7 +9,7 @@ import org.apache.arrow.vector.Float4Vector
 import org.apache.arrow.vector.Float8Vector
 import org.apache.arrow.vector.IntVector
 import org.apache.arrow.vector.VarBinaryVector
-import org.apache.arrow.vector.TimeStampMicroVector
+import org.apache.arrow.vector.TimeStampVector
 import org.apache.arrow.vector.VarCharVector
 import org.apache.arrow.vector.types.FloatingPointPrecision
 import org.apache.arrow.vector.types.pojo.ArrowType
@@ -130,13 +130,13 @@ class HashAggregate implements Operator {
                     || child.outputFields[a.column]?.type instanceof ArrowType.Int)) {
                 throw new IllegalArgumentException("approxQuantile of ${a.column}: a numeric column, not ${child.outputFields[a.column]?.type}")
             }
-            boolean time = a.column != null && DeviceColumn.isTimestamp(child.outputFields[a.column]?.type)
+            boolean time = a.column != null && DeviceColumn.isTime(child.outputFields[a.column]?.type)
             if (a.fn in SPREADS && (time || !(child.outputFields[a.column]?.type instanceof ArrowType.FloatingPoint || child.outputFields[a.column]?.type instanceof ArrowType.Int))) {
                 throw new IllegalArgumentException("${a.fn} of ${a.column}: a numeric column, not ${child.outputFields[a.column]?.type}")
             }
             if (time && a.fn in [Fn.SUM, Fn.AVG]) throw new IllegalArgumentException("${a.fn} of ${a.column}: a TIMESTAMP has no sum; MIN, MAX and COUNT take one")
             if (time && a.fn in [Fn.MIN, Fn.MAX]) {
-                outFields[a.alias] = DeviceColumn.timestamp(a.alias)
+                outFields[a.alias] = DeviceColumn.isInstant(child.outputFields[a.column].type) ? DeviceColumn.instant(a.alias) : DeviceColumn.timestamp(a.alias)
                 return
             }
             if (a.fn in [Fn.MIN, Fn.MAX] && child.outputFields[a.column] != null && xolve.expr.WholeNumbers.isBigint(child.outputFields[a.column])) {
@@ -240,7 +240,7 @@ class HashAggregate implements Operator {
                 if (slot < 0) { slot = newSlot(key); intSlots.put(key, slot) }
                 slots[row] = slot
             }
-        } else if (keys.size() == 1 && (batch.vector(keys[0]) instanceof BigIntVector || batch.vector(keys[0]) instanceof TimeStampMicroVector)) {
+        } else if (keys.size() == 1 && (batch.vector(keys[0]) instanceof BigIntVector || batch.vector(keys[0]) instanceof TimeStampVector)) {
             def kv = batch.vector(keys[0])
             def data = kv.dataBuffer
             for (int row = 0; row < n; row++) {
@@ -410,7 +410,7 @@ class HashAggregate implements Operator {
                 cnt[s]++
                 sk[s].update((long) iv.get(row))
             }
-        } else if (v instanceof BigIntVector || v instanceof TimeStampMicroVector) {
+        } else if (v instanceof BigIntVector || v instanceof TimeStampVector) {
             def data = v.dataBuffer
             for (int row = 0; row < n; row++) {
                 int s = slots[row]
@@ -450,7 +450,7 @@ class HashAggregate implements Operator {
                 cnt[s]++
                 sk[s].update((long) iv.get(row))
             }
-        } else if (v instanceof BigIntVector || v instanceof TimeStampMicroVector) {
+        } else if (v instanceof BigIntVector || v instanceof TimeStampVector) {
             def data = v.dataBuffer
             for (int row = 0; row < n; row++) {
                 int s = slots[row]
@@ -565,7 +565,7 @@ class HashAggregate implements Operator {
         if (v.isNull(row)) return null
         if (v instanceof IntVector) return ((IntVector) v).get(row)
         if (v instanceof VarCharVector) return new String(((VarCharVector) v).get(row), 'UTF-8')
-        if (v instanceof TimeStampMicroVector) return ((TimeStampMicroVector) v).get(row)
+        if (v instanceof TimeStampVector) return ((TimeStampVector) v).get(row)
         v.getObject(row)
     }
 
@@ -573,7 +573,7 @@ class HashAggregate implements Operator {
         if (v instanceof Float4Vector) return ((Float4Vector) v).get(row)
         if (v instanceof IntVector) return ((IntVector) v).get(row)
         if (v instanceof Float8Vector) return ((Float8Vector) v).get(row)
-        if (v instanceof TimeStampMicroVector) return ((TimeStampMicroVector) v).get(row)
+        if (v instanceof TimeStampVector) return ((TimeStampVector) v).get(row)
         if (v instanceof BigIntVector) return ((BigIntVector) v).get(row)
         ((Number) v.getObject(row)).doubleValue()
     }
@@ -615,7 +615,7 @@ class HashAggregate implements Operator {
                 else if (v instanceof Float4Vector) ((Float4Vector) v).setSafe(row, ((Number) kv).floatValue())
                 else if (v instanceof Float8Vector) ((Float8Vector) v).setSafe(row, ((Number) kv).doubleValue())
                 else if (v instanceof BigIntVector) ((BigIntVector) v).setSafe(row, ((Number) kv).longValue())
-                else if (v instanceof TimeStampMicroVector) ((TimeStampMicroVector) v).setSafe(row, ((Number) kv).longValue())
+                else if (v instanceof TimeStampVector) ((TimeStampVector) v).setSafe(row, ((Number) kv).longValue())
                 else ((VarCharVector) v).setSafe(row, kv.toString().getBytes('UTF-8'))
             }
             for (int a = 0; a < aggs.size(); a++) {
@@ -638,7 +638,7 @@ class HashAggregate implements Operator {
                     if (sample && count == 1) v.setNull(row)          // one value says nothing about the spread of the rest
                     else ((Float8Vector) v).setSafe(row, fn in [Fn.STDDEV_SAMP, Fn.STDDEV_POP] ? Math.sqrt(variance) : variance)
                 }
-                else if (longs[a] != null) { if (v instanceof BigIntVector) v.setSafe(row, longs[a][row]) else ((TimeStampMicroVector) v).setSafe(row, longs[a][row]) }
+                else if (longs[a] != null) { if (v instanceof BigIntVector) v.setSafe(row, longs[a][row]) else ((TimeStampVector) v).setSafe(row, longs[a][row]) }
                 else {
                     double total = lows[a] == null ? values[a][row] : total(highs[a][row], lows[a][row])
                     ((Float8Vector) v).setSafe(row, fn == Fn.AVG ? total / count : total)

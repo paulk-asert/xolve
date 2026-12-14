@@ -41,10 +41,10 @@ class Simplifier {
             case Cast:
                 def c = (Cast) e
                 def x = simplify(c.operand)
-                if (isNullLit(x)) return new Lit(null, c.type == 'timestamp' ? 'long' : c.type)
-                if (c.type in ['long', 'timestamp'] && x instanceof Lit && ((Lit) x).type in ['int', 'long']) return new Lit(((Lit) x).value.longValue(), 'long')
+                if (isNullLit(x)) return new Lit(null, c.type in ['timestamp', 'instant'] ? 'long' : c.type)
+                if (c.type in ['long', 'timestamp', 'instant'] && x instanceof Lit && ((Lit) x).type in ['int', 'long']) return new Lit(((Lit) x).value.longValue(), 'long')
                 if (c.type == 'int' && x instanceof Lit && ((Lit) x).type == 'long') return new Lit(Math.toIntExact(((Lit) x).value.longValue()), 'int')
-                if (x instanceof Lit && !(c.type in ['int', 'long', 'timestamp'])) {
+                if (x instanceof Lit && !(c.type in ['int', 'long', 'timestamp', 'instant'])) {
                     double v = value((Lit) x)
                     return new Lit(c.type == 'double' ? (Number) v : (Number) (float) v, c.type)
                 }
@@ -74,6 +74,11 @@ class Simplifier {
                 def x = simplify(d.operand)
                 if (isNullLit(x)) return new Lit(null, 'long')
                 return isWhole(x) ? new Lit(Math.floorDiv(((Lit) x).value.longValue(), d.by), 'long') : new FloorDiv(x, d.by)
+            case ClockOffset:
+                def o = (ClockOffset) e
+                def x = simplify(o.operand)
+                if (isNullLit(x)) return new Lit(null, 'long')
+                return isWhole(x) ? new Lit(o.table.offset(((Lit) x).value.longValue(), o.local), 'long') : o.over(x)
             case DateFn:
                 def f = (DateFn) e
                 def args = f.args.collect { simplify(it) }
@@ -182,6 +187,13 @@ class Simplifier {
     /** the literal's value as its own type would hold it, widened (exactly) to double */
     private static double value(Lit l) {
         l.type in ['double', 'long'] ? l.value.doubleValue() : l.type == 'int' ? (double) l.value.intValue() : (double) l.value.floatValue()
+    }
+
+    /** what is TRUE where a filter of comparisons, ANDs and ORs is FALSE */
+    static Expr negate(Expr e) {
+        if (e instanceof Logic) return new Logic(((Logic) e).op == 'and' ? 'or' : 'and', negate(((Logic) e).left), negate(((Logic) e).right))
+        def c = (Cmp) e
+        new Cmp(['>=': '<', '<': '>=', '>': '<=', '<=': '>', '==': '!=', '!=': '=='][c.op], c.left, c.right, c.totalOrder)
     }
 
     private static boolean isWhole(Expr e) { e instanceof Lit && ((Lit) e).value != null && ((Lit) e).type in ['int', 'long'] }

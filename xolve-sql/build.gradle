@@ -69,6 +69,15 @@ tasks.register('testExplainGpu', JavaExec) {
     jvmArgs jvmFlags
 }
 
+tasks.register('testZonesSqlGpu', JavaExec) {
+    group = 'verification'
+    description = 'Checks TIMESTAMP WITH TIME ZONE in SQL, in sessions of several time zones, on TornadoVM against java.time'
+    mainClass = 'xolve.sql.ZonedTimestampSqlTest'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags
+}
+
 tasks.register('testDecimalsGpu', JavaExec) {
     group = 'verification'
     description = 'Checks DECIMAL columns, and whole numbers with decimal constants, on TornadoVM against BigDecimal (quotients and output in DOUBLE run on the CPU without fp64)'

@@ -35,7 +35,7 @@ class FieldIdFormat implements ScanFormat {
     private static final long serialVersionUID = 1L
 
     /** the types a column can have here; a null type is one Xolve's scan can't decode */
-    static final Set<String> TYPES = ['int', 'bigint', 'float', 'double', 'date', 'timestamp', 'decimal', 'string', 'vector'] as Set
+    static final Set<String> TYPES = ['int', 'bigint', 'float', 'double', 'date', 'timestamp', 'instant', 'decimal', 'string', 'vector'] as Set
 
     /** one column of the table */
     @CompileStatic
@@ -67,6 +67,7 @@ class FieldIdFormat implements ScanFormat {
                 case 'double': return DeviceColumn.float8(name, nullable)
                 case 'date': return DeviceColumn.date32(name, nullable)
                 case 'timestamp': return DeviceColumn.timestamp(name, nullable)
+                case 'instant': return DeviceColumn.instant(name, nullable)
                 case 'decimal': return DecimalUnits.field(name, precision, scale, nullable)
                 case 'vector': return DeviceColumn.vector(name, dimension, nullable)
                 case 'bigint': return new Field(name, new FieldType(nullable, new ArrowType.Int(64, true), null), null)
@@ -185,6 +186,7 @@ class FieldIdFormat implements ScanFormat {
             case 'int':
             case 'date': return ((Number) v).intValue()
             case 'timestamp':
+            case 'instant':
             case 'bigint': return ((Number) v).longValue()
             case 'float': return ((Number) v).floatValue()
             case 'double': return ((Number) v).doubleValue()
@@ -209,6 +211,7 @@ class FieldIdFormat implements ScanFormat {
         if (!t.primitive || t.repetition == Type.Repetition.REPEATED) return null
         PrimitiveType p = t.asPrimitiveType()
         def logical = p.logicalTypeAnnotation
+        if (TimeUnits.isInstant(t)) return 'instant'
         if (DecimalUnits.isDecimal(t)) return DecimalUnits.of(t) == null ? null : 'decimal'
         boolean number = logical == null ||
                 (logical instanceof LogicalTypeAnnotation.IntLogicalTypeAnnotation && ((LogicalTypeAnnotation.IntLogicalTypeAnnotation) logical).signed)

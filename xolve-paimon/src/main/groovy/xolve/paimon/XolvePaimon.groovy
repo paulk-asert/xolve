@@ -171,6 +171,7 @@ class XolvePaimon {
             case DataTypeRoot.DOUBLE: return 'double'
             case DataTypeRoot.DATE: return 'date'
             case DataTypeRoot.TIMESTAMP_WITHOUT_TIME_ZONE: return ((TimestampType) t).precision <= 6 ? 'timestamp' : null     // finer ones are INT96
+            case DataTypeRoot.TIMESTAMP_WITH_LOCAL_TIME_ZONE: return ((org.apache.paimon.types.LocalZonedTimestampType) t).precision <= 6 ? 'instant' : null
             case DataTypeRoot.VARCHAR: return 'string'
             default: return null
         }
@@ -267,6 +268,7 @@ class XolvePaimon {
                 case DataTypeRoot.BIGINT: return SqlTypeName.BIGINT
                 case DataTypeRoot.DATE: return SqlTypeName.DATE
                 case DataTypeRoot.TIMESTAMP_WITHOUT_TIME_ZONE: return ((TimestampType) t).precision <= 6 ? SqlTypeName.TIMESTAMP : null
+                case DataTypeRoot.TIMESTAMP_WITH_LOCAL_TIME_ZONE: return ((org.apache.paimon.types.LocalZonedTimestampType) t).precision <= 6 ? SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE : null
                 case DataTypeRoot.FLOAT: return SqlTypeName.REAL
                 case DataTypeRoot.DOUBLE: return SqlTypeName.DOUBLE
                 case DataTypeRoot.VARCHAR: return SqlTypeName.VARCHAR
@@ -349,6 +351,9 @@ class XolvePaimon {
                 value = lit.value.intValue(); break
             case DataTypeRoot.TIMESTAMP_WITHOUT_TIME_ZONE:
                 if (lit.type != 'long' || ((TimestampType) type.getTypeAt(i)).precision != 6) return null
+                value = org.apache.paimon.data.Timestamp.fromMicros(lit.value.longValue()); break
+            case DataTypeRoot.TIMESTAMP_WITH_LOCAL_TIME_ZONE:
+                if (lit.type != 'long' || ((org.apache.paimon.types.LocalZonedTimestampType) type.getTypeAt(i)).precision != 6) return null
                 value = org.apache.paimon.data.Timestamp.fromMicros(lit.value.longValue()); break
             default:
                 return null

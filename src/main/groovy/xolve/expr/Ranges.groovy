@@ -41,11 +41,15 @@ class Ranges {
         if (!(value instanceof Lit)) { f = c.right; value = Simplifier.simplify(c.left); op = flip(op) }
         if (!(value instanceof Lit) || f instanceof Col || f instanceof Lit) return null
         Long v = whole((Lit) value)
-        String type = v == null ? null : columnType(f)
+        // a function of the date and time a zone's clock shows: as one of a column that holds that, for now
+        ClockOffset clock = v == null || f.columns.size() != 1 ? null : clock(f)
+        def shown = clock == null ? f : shown(f, clock)
+        String type = v == null || shown == null ? null : clock != null && shown instanceof Col ? 'long' : columnType(shown)
         if (type == null) return null
         def col = new Col(f.columns.first())
-        Closure<Expr> from = { long at -> (Expr) new Cmp('>=', col, new Lit(type == 'int' ? (Number) (int) at : (Number) at, type)) }
-        Closure<Expr> before = { long at -> (Expr) new Cmp('<', col, new Lit(type == 'int' ? (Number) (int) at : (Number) at, type)) }
+        f = shown
+        Closure<Expr> from = { long at -> clock != null ? clock.table.from(col, at) : (Expr) new Cmp('>=', col, new Lit(type == 'int' ? (Number) (int) at : (Number) at, type)) }
+        Closure<Expr> before = { long at -> clock != null ? clock.table.before(col, at) : (Expr) new Cmp('<', col, new Lit(type == 'int' ? (Number) (int) at : (Number) at, type)) }
         // the first day (or microsecond) at which the function reaches v, and the first at which it passes it
         Long reaches = op in ['>', '<='] ? null : first(f, col.name, type, v)
         Long passes = op in ['>=', '<'] ? null : v == Long.MAX_VALUE ? null : first(f, col.name, type, v + 1)
@@ -58,6 +62,20 @@ class Ranges {
             case '!=': return reaches == null || passes == null ? null : new Logic('or', before(reaches), from(passes))
         }
         null
+    }
+
+    /** the one place e turns its column, a moment, into a date and time; null if there is none */
+    private static ClockOffset clock(Expr e) {
+        Set<ClockOffset> found = new HashSet<>()
+        Rewrites.transform(e) { Expr n -> if (n instanceof ClockOffset) found << (ClockOffset) n; null }
+        found.size() == 1 && found[0].operand instanceof Col && !found[0].local ? found[0] : null
+    }
+
+    /** e over that date and time, under the column's name; null if it reads the moment otherwise too */
+    private static Expr shown(Expr e, ClockOffset clock) {
+        def local = new LongArith('+', clock.operand, clock), name = ((Col) clock.operand).name, other = new Col(name + '#')
+        def over = Rewrites.transform(e) { Expr n -> n == local ? other : null }
+        over.columns == ([other.name] as Set) ? Rewrites.substitute(over, [(other.name): (Expr) new Col(name)]) : null
     }
 
     /** a literal the kernels compare exactly with a whole number, or null */
@@ -90,7 +108,7 @@ class Ranges {
             case Cast:
                 def c = (Cast) e
                 // a DATE as its 64-bit day count; a timestamp's marker; a whole number worked out of a timestamp
-                return c.type == 'long' ? under(c.operand, 'int') : c.type == 'timestamp' ? under(c.operand, 'long') :
+                return c.type == 'long' ? under(c.operand, 'int') : c.type in ['timestamp', 'instant'] ? under(c.operand, 'long') :
                         c.type == 'int' && !(c.operand instanceof Col) ? columnType(c.operand) : null
         }
         null

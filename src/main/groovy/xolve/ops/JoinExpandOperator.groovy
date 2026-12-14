@@ -80,6 +80,7 @@ class JoinExpandOperator implements Operator {
             case 'double': v = new Float8Vector(name, allocator); break
             case 'long': case 'bigint': v = new BigIntVector(name, allocator); break
             case 'timestamp': v = new org.apache.arrow.vector.TimeStampMicroVector(name, allocator); break
+            case 'instant': v = (FieldVector) DeviceColumn.instant(name).createVector(allocator); break
             case 'string': v = new VarCharVector(name, allocator); break
             default: throw new UnsupportedOperationException("join: build column $name has a type Xolve can't carry")
         }
@@ -92,7 +93,7 @@ class JoinExpandOperator implements Operator {
             else if (v instanceof Float4Vector) ((Float4Vector) v).setSafe(r, ((Number) x).floatValue())
             else if (v instanceof Float8Vector) ((Float8Vector) v).setSafe(r, ((Number) x).doubleValue())
             else if (v instanceof BigIntVector) ((BigIntVector) v).setSafe(r, ((Number) x).longValue())
-            else if (v instanceof org.apache.arrow.vector.TimeStampMicroVector) ((org.apache.arrow.vector.TimeStampMicroVector) v).setSafe(r, ((Number) x).longValue())
+            else if (v instanceof org.apache.arrow.vector.TimeStampVector) ((org.apache.arrow.vector.TimeStampVector) v).setSafe(r, ((Number) x).longValue())
             else ((VarCharVector) v).setSafe(r, x.toString().getBytes(StandardCharsets.UTF_8))
         }
         v.setNull(n)

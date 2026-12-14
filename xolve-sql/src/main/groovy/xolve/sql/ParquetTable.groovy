@@ -67,6 +67,7 @@ class ParquetTable extends FileTable {
     /** the Parquet types ParquetScan decodes; other columns are left out of the table (null) */
     private static SqlTypeName sqlType(Type f) {
         if (!f.primitive) return null
+        if (xolve.io.TimeUnits.isInstant(f)) return SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE
         if (xolve.io.DecimalUnits.isDecimal(f)) return xolve.io.DecimalUnits.of(f) == null ? null : SqlTypeName.DECIMAL
         switch (f.asPrimitiveType().primitiveTypeName) {
             case PrimitiveType.PrimitiveTypeName.FLOAT: return SqlTypeName.REAL

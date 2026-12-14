@@ -182,6 +182,7 @@ class CData {
             case VarCharVector: return 'u'
             case org.apache.arrow.vector.DateDayVector: return 'tdD'
             case org.apache.arrow.vector.TimeStampMicroVector: return 'tsu:'
+            case org.apache.arrow.vector.TimeStampMicroTZVector: return 'tsu:UTC'
         }
         throw new UnsupportedOperationException("no C Data export for ${v.field}")
     }
