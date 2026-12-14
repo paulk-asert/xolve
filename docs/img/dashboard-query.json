@@ -1,0 +1,149 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "A dashboard's query",
+    "subtitle": "From a Superset chart to a kernel, and back as Arrow",
+    "output": "dashboard-query.html",
+    "animation": "none",
+    "column_fit": "spread",
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "participants": [
+    {
+      "id": "superset",
+      "type": "frontend",
+      "label": "Superset",
+      "sublabel": "a chart",
+      "icon": "none"
+    },
+    {
+      "id": "client",
+      "type": "messagebus",
+      "label": "Python client",
+      "sublabel": "SQLAlchemy, ADBC",
+      "icon": "none"
+    },
+    {
+      "id": "flight",
+      "type": "messagebus",
+      "label": "Flight SQL",
+      "sublabel": "xolve-flight",
+      "icon": "none"
+    },
+    {
+      "id": "sql",
+      "type": "backend",
+      "label": "Xolve SQL",
+      "sublabel": "Calcite plans",
+      "icon": "none"
+    },
+    {
+      "id": "kernel",
+      "type": "cloud",
+      "label": "Kernels",
+      "sublabel": "CPU or GPU",
+      "icon": "none"
+    }
+  ],
+  "segments": [
+    {
+      "from": 160,
+      "to": 405,
+      "label": "Can it run?"
+    },
+    {
+      "from": 420,
+      "to": 740,
+      "label": "Run it"
+    }
+  ],
+  "messages": [
+    {
+      "from": "superset",
+      "to": "client",
+      "y": 180,
+      "label": "the chart's SQL",
+      "variant": "default"
+    },
+    {
+      "from": "client",
+      "to": "flight",
+      "y": 225,
+      "label": "info for this SQL?",
+      "variant": "default"
+    },
+    {
+      "from": "flight",
+      "to": "sql",
+      "y": 270,
+      "label": "plan it",
+      "variant": "default"
+    },
+    {
+      "from": "sql",
+      "to": "flight",
+      "y": 315,
+      "label": "a plan, or why not",
+      "variant": "return"
+    },
+    {
+      "from": "flight",
+      "to": "client",
+      "y": 360,
+      "label": "schema and ticket",
+      "variant": "return"
+    },
+    {
+      "from": "client",
+      "to": "flight",
+      "y": 435,
+      "label": "the ticket",
+      "variant": "default"
+    },
+    {
+      "from": "flight",
+      "to": "sql",
+      "y": 480,
+      "label": "plan and run",
+      "variant": "default"
+    },
+    {
+      "from": "sql",
+      "to": "kernel",
+      "y": 525,
+      "label": "scan, filter, group",
+      "variant": "emphasis"
+    },
+    {
+      "from": "kernel",
+      "to": "sql",
+      "y": 570,
+      "label": "the groups",
+      "variant": "return"
+    },
+    {
+      "from": "sql",
+      "to": "flight",
+      "y": 615,
+      "label": "sorted, limited",
+      "variant": "return"
+    },
+    {
+      "from": "flight",
+      "to": "client",
+      "y": 660,
+      "label": "Arrow batches",
+      "variant": "emphasis"
+    },
+    {
+      "from": "client",
+      "to": "superset",
+      "y": 705,
+      "label": "rows to draw",
+      "variant": "return"
+    }
+  ]
+}

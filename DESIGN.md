@@ -347,6 +347,14 @@ then puts its own ColumnarToRow above it. Spark's plan nodes are Scala case clas
 Spark sees (extension, rule, exec node; about 90 lines) is Scala. The translator, planning decision
 and batch runtime are Groovy.
 
+<!-- Drawn from docs/img/inside-spark.json: docs/img/slim-archify.py says how to redraw it -->
+<picture>
+  <source srcset="docs/img/inside-spark.svg" media="(prefers-color-scheme: light)">
+  <img src="docs/img/inside-spark-dark.svg" width="880" alt="Xolve inside Spark. In the driver, Spark's physical plan (filters, joins, aggregates) goes to Xolve's rule, which asks whether Xolve can do it, with the same answer, and whether it is worth it; if so Xolve's plan node holds the translated expressions and is sent with each task. In each executor, one JVM, a Parquet scan (Spark's or Xolve's own) gives batches to a batch iterator, one for each task, which gives batches to Spark's next operator (a shuffle, a final aggregate). The iterator runs compiled kernels, one for each expression, which probe join tables, one for each broadcast. The kernels ask the device gate for one of its 2 slots: with one they run on the GPU through TornadoVM, without on the CPU cores. Kernels, join tables and the gate are shared by all the executor's tasks.">
+</picture>
+
+*Purple is one for all of an executor's tasks. What the rule leaves alone stays Spark's operator, and a batch whose arithmetic might overflow is evaluated by Spark: see the diagram under Placement below.*
+
 **Matching Spark's semantics** (`SparkTranslator`; anything else is refused, and Spark keeps its plan):
 * types as Catalyst types them. Spark divides in double, so `price / qty` on FLOAT columns is
   DOUBLE arithmetic, and float literals arrive as folded casts;
@@ -370,6 +378,14 @@ filtered output is compacted, column by column, from the list of selected rows.
 TornadoVM is present, the device can run the kernel (fp64 for DOUBLE), and the cost per row reaches
 `spark.xolve.minCost` (40). `spark.xolve.backend=cpu` runs anything translatable on Xolve's CPU
 backend, which is how DOUBLE semantics were checked on this fp64-less Mac.
+
+<!-- Drawn from docs/img/who-runs.json: docs/img/slim-archify.py says how to redraw it -->
+<picture>
+  <source srcset="docs/img/who-runs.svg" media="(prefers-color-scheme: light)">
+  <img src="docs/img/who-runs-dark.svg" width="853" alt="Who runs a batch of a Spark filter or projection. Once, when the query is planned, Xolve asks: can Xolve do it (functions, types), is the answer the same (drift, fp64), and is it worth it (cost per row)? Any no leaves Spark's operator, and the log says why. Then for every batch: do its DECIMALs and times fit 64 bits? If not, Spark evaluates that batch. Is a GPU slot free (2 by default)? If so the GPU kernel runs it, through TornadoVM; if not, or if the GPU fails, the CPU kernel does, from the same code.">
+</picture>
+
+*A filter or projection with the plugin's defaults (`backend=gpu`). Joins (§5zx) and aggregates have rules of their own, and so do dates and times, which need more other work beside them (§5zzc).*
 
 Results, 1M rows, local[2], each query run by Spark alone and with the extension, compared row by
 row (`./gradlew :xolve-spark:sparkDemo -Pargs="rows=1000000 runs=3"`):
@@ -1517,6 +1533,14 @@ that names Xolve and its limits (equi-joins on integer and string keys) and writ
 :xolve-flight:flightSqlPythonCheck` runs ADBC, SQLAlchemy's inspection and a Superset-shaped query
 (a GROUP BY over a virtual dataset's subquery, quoted aliases, ORDER BY, LIMIT), and timestamps by the hour from a
 `datetime` parameter, against pandas.
+
+<!-- Drawn from docs/img/dashboard-query.json: docs/img/slim-archify.py says how to redraw it -->
+<picture>
+  <source srcset="docs/img/dashboard-query.svg" media="(prefers-color-scheme: light)">
+  <img src="docs/img/dashboard-query-dark.svg" width="880" alt="A dashboard's query, in two parts. Can it run? Superset sends a chart's SQL to the Python client (SQLAlchemy and ADBC), which asks Flight SQL for the query's info; Xolve SQL plans it with Calcite and returns a plan, or why not; the client gets a schema and a ticket. Run it: the client sends the ticket, Xolve SQL plans and runs the query, the kernels (CPU or GPU) scan, filter and group, the groups are sorted and limited, and Arrow batches go back to the client, which gives Superset rows to draw.">
+</picture>
+
+*A query Xolve can't run is refused in the first part, with the reason, before anything is read. It is planned again for the ticket, since the server keeps nothing between the two.*
 
 **The dashboard** (Superset 6.1.0 in Docker; `SupersetDemo` defines it through Superset's REST
 API, `./gradlew :xolve-flight:supersetDemo`): a database (`xolve://host.lima.internal:32010`: the

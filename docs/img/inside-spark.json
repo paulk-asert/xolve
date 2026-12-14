@@ -1,0 +1,284 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Xolve inside Spark",
+    "subtitle": "What is in the driver, and what is in each executor",
+    "output": "inside-spark.html",
+    "animation": "none",
+    "legend": {
+      "mode": "auto",
+      "entries": {
+        "frontend": {
+          "label": "Spark"
+        },
+        "backend": {
+          "label": "Xolve"
+        },
+        "database": {
+          "label": "Xolve, one for all the tasks"
+        },
+        "cloud": {
+          "label": "The hardware"
+        }
+      }
+    }
+  },
+  "components": [
+    {
+      "id": "plan",
+      "type": "frontend",
+      "label": "Spark's physical plan",
+      "sublabel": "filters, joins, aggregates",
+      "pos": [
+        60,
+        110
+      ],
+      "size": [
+        240,
+        64
+      ],
+      "icon": "none"
+    },
+    {
+      "id": "rule",
+      "type": "backend",
+      "label": "Xolve's rule",
+      "sublabel": "can it, the same answer, worth it",
+      "pos": [
+        390,
+        110
+      ],
+      "size": [
+        240,
+        64
+      ],
+      "icon": "none"
+    },
+    {
+      "id": "node",
+      "type": "backend",
+      "label": "Xolve's plan node",
+      "sublabel": "the expressions, translated",
+      "pos": [
+        720,
+        110
+      ],
+      "size": [
+        240,
+        64
+      ],
+      "icon": "none"
+    },
+    {
+      "id": "scan",
+      "type": "frontend",
+      "label": "Parquet scan",
+      "sublabel": "Spark's, or Xolve's own",
+      "pos": [
+        60,
+        300
+      ],
+      "size": [
+        240,
+        64
+      ],
+      "icon": "none"
+    },
+    {
+      "id": "it",
+      "type": "backend",
+      "label": "Batch iterator",
+      "sublabel": "one for each task",
+      "pos": [
+        390,
+        300
+      ],
+      "size": [
+        240,
+        64
+      ],
+      "icon": "none"
+    },
+    {
+      "id": "next",
+      "type": "frontend",
+      "label": "Spark's next operator",
+      "sublabel": "shuffle, final aggregate",
+      "pos": [
+        720,
+        300
+      ],
+      "size": [
+        240,
+        64
+      ],
+      "icon": "none"
+    },
+    {
+      "id": "table",
+      "type": "database",
+      "label": "Join tables",
+      "sublabel": "one for each broadcast",
+      "pos": [
+        60,
+        440
+      ],
+      "size": [
+        240,
+        64
+      ],
+      "icon": "none"
+    },
+    {
+      "id": "kernel",
+      "type": "database",
+      "label": "Compiled kernels",
+      "sublabel": "one for each expression",
+      "pos": [
+        390,
+        440
+      ],
+      "size": [
+        240,
+        64
+      ],
+      "icon": "none"
+    },
+    {
+      "id": "gate",
+      "type": "database",
+      "label": "Device gate",
+      "sublabel": "2 batches at a time",
+      "pos": [
+        720,
+        440
+      ],
+      "size": [
+        240,
+        64
+      ],
+      "icon": "none"
+    },
+    {
+      "id": "cpu",
+      "type": "cloud",
+      "label": "CPU cores",
+      "sublabel": "when the GPU is busy",
+      "pos": [
+        390,
+        580
+      ],
+      "size": [
+        240,
+        64
+      ],
+      "icon": "none"
+    },
+    {
+      "id": "gpu",
+      "type": "cloud",
+      "label": "GPU",
+      "sublabel": "through TornadoVM",
+      "pos": [
+        720,
+        580
+      ],
+      "size": [
+        240,
+        64
+      ],
+      "icon": "none"
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Driver",
+      "wraps": [
+        "plan",
+        "rule",
+        "node"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "Each executor (one JVM)",
+      "wraps": [
+        "scan",
+        "it",
+        "next",
+        "table",
+        "kernel",
+        "gate",
+        "cpu",
+        "gpu"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "from": "plan",
+      "to": "rule"
+    },
+    {
+      "from": "rule",
+      "to": "node",
+      "label": "yes",
+      "variant": "emphasis"
+    },
+    {
+      "from": "node",
+      "to": "it",
+      "label": "sent with each task",
+      "variant": "emphasis",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "scan",
+      "to": "it",
+      "label": "batches"
+    },
+    {
+      "from": "it",
+      "to": "next",
+      "label": "batches",
+      "variant": "emphasis"
+    },
+    {
+      "from": "it",
+      "to": "kernel",
+      "label": "runs",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "variant": "emphasis"
+    },
+    {
+      "from": "table",
+      "to": "kernel",
+      "label": "probed"
+    },
+    {
+      "from": "kernel",
+      "to": "gate",
+      "label": "a slot?"
+    },
+    {
+      "from": "gate",
+      "to": "gpu",
+      "label": "yes",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "variant": "emphasis"
+    },
+    {
+      "from": "gate",
+      "to": "cpu",
+      "label": "no",
+      "fromSide": "bottom",
+      "toSide": "right",
+      "variant": "dashed"
+    }
+  ]
+}

@@ -1,0 +1,230 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Who runs this batch?",
+    "subtitle": "A Spark filter or projection, with Xolve's plugin and its default settings",
+    "output": "who-runs.html",
+    "animation": "none",
+    "legend": {
+      "mode": "auto",
+      "entries": {
+        "frontend": {
+          "label": "Spark"
+        },
+        "backend": {
+          "label": "Xolve decides"
+        },
+        "cloud": {
+          "label": "Xolve on the GPU"
+        },
+        "database": {
+          "label": "Xolve on the CPU"
+        }
+      }
+    }
+  },
+  "lanes": [
+    {
+      "id": "spark",
+      "label": "Spark runs it"
+    },
+    {
+      "id": "xolve",
+      "label": "Xolve decides"
+    },
+    {
+      "id": "device",
+      "label": "Xolve runs it"
+    }
+  ],
+  "phases": [
+    {
+      "id": "plan",
+      "label": "Once, when the query is planned",
+      "fromCol": 0,
+      "toCol": 3
+    },
+    {
+      "id": "batch",
+      "label": "For every batch",
+      "fromCol": 4,
+      "toCol": 5,
+      "variant": "emphasis"
+    }
+  ],
+  "mainPath": [
+    "op",
+    "translate",
+    "safe",
+    "worth",
+    "fits",
+    "free",
+    "gpu"
+  ],
+  "nodes": [
+    {
+      "id": "op",
+      "lane": "spark",
+      "col": 0,
+      "type": "frontend",
+      "label": "Filter / project",
+      "sublabel": "in Spark's plan",
+      "icon": "none"
+    },
+    {
+      "id": "keep",
+      "lane": "spark",
+      "col": 2,
+      "type": "frontend",
+      "label": "Spark's operator",
+      "sublabel": "the log says why",
+      "icon": "none"
+    },
+    {
+      "id": "eval",
+      "lane": "spark",
+      "col": 4,
+      "type": "frontend",
+      "label": "Spark's evaluation",
+      "sublabel": "of this batch",
+      "icon": "none"
+    },
+    {
+      "id": "translate",
+      "lane": "xolve",
+      "col": 1,
+      "type": "backend",
+      "label": "Can Xolve do it?",
+      "sublabel": "functions, types",
+      "icon": "none"
+    },
+    {
+      "id": "safe",
+      "lane": "xolve",
+      "col": 2,
+      "type": "backend",
+      "label": "Same answer?",
+      "sublabel": "drift, fp64",
+      "icon": "none"
+    },
+    {
+      "id": "worth",
+      "lane": "xolve",
+      "col": 3,
+      "type": "backend",
+      "label": "Worth it?",
+      "sublabel": "cost per row",
+      "icon": "none"
+    },
+    {
+      "id": "fits",
+      "lane": "xolve",
+      "col": 4,
+      "type": "backend",
+      "label": "Fits 64 bits?",
+      "sublabel": "DECIMALs, times",
+      "icon": "none"
+    },
+    {
+      "id": "free",
+      "lane": "xolve",
+      "col": 5,
+      "type": "backend",
+      "label": "GPU slot free?",
+      "sublabel": "2 by default",
+      "icon": "none"
+    },
+    {
+      "id": "cpu",
+      "lane": "device",
+      "col": 4,
+      "type": "database",
+      "label": "CPU kernel",
+      "sublabel": "the same code",
+      "icon": "none"
+    },
+    {
+      "id": "gpu",
+      "lane": "device",
+      "col": 5,
+      "type": "cloud",
+      "label": "GPU kernel",
+      "sublabel": "TornadoVM",
+      "icon": "none"
+    }
+  ],
+  "edges": [
+    {
+      "from": "op",
+      "to": "translate",
+      "variant": "emphasis"
+    },
+    {
+      "from": "translate",
+      "to": "safe",
+      "label": "yes",
+      "variant": "emphasis"
+    },
+    {
+      "from": "safe",
+      "to": "worth",
+      "label": "yes",
+      "variant": "emphasis"
+    },
+    {
+      "from": "worth",
+      "to": "fits",
+      "label": "yes",
+      "variant": "emphasis"
+    },
+    {
+      "from": "fits",
+      "to": "free",
+      "label": "yes",
+      "variant": "emphasis"
+    },
+    {
+      "from": "free",
+      "to": "gpu",
+      "label": "yes",
+      "variant": "emphasis"
+    },
+    {
+      "from": "translate",
+      "to": "keep",
+      "label": "no",
+      "variant": "dashed"
+    },
+    {
+      "from": "safe",
+      "to": "keep",
+      "label": "no",
+      "variant": "dashed"
+    },
+    {
+      "from": "worth",
+      "to": "keep",
+      "label": "no",
+      "variant": "dashed"
+    },
+    {
+      "from": "fits",
+      "to": "eval",
+      "label": "no",
+      "variant": "dashed"
+    },
+    {
+      "from": "free",
+      "to": "cpu",
+      "label": "no",
+      "variant": "dashed"
+    },
+    {
+      "from": "gpu",
+      "to": "cpu",
+      "label": "if it fails",
+      "variant": "dashed"
+    }
+  ]
+}
