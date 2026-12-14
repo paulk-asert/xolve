@@ -2658,7 +2658,7 @@ reverse: the two are equal, and the first one merged is kept.
 values (NaN, -0.0, the ends of INTEGER and BIGINT, changes of clock, NULLs), in several time zones, with ANSI mode
 on and off, over both scans, and asks each of Spark with Xolve and without: the same rows to the last bit, or an
 error from both. [Hegel](https://hegel.dev) draws the queries and cuts one that fails down to a few words. CI asks
-150, always the same ones; `./gradlew :xolve-spark:sparkRandom -Pargs="cases=5000 seed=7 backend=gpu"` asks others.
+150, always the same ones, of Spark 4.3 and of 4.2 (xolve-gluten); `./gradlew :xolve-spark:sparkRandom -Pargs="cases=5000 seed=7 backend=gpu"` asks others.
 Its first 7,500 on the CPU agreed, MIN's zeros apart. On this Mac's GPU it found that tiny FLOATs are taken for 0, which
 isn't fixed yet ([NOTES.md](NOTES.md#dependency-pitfalls)); without those, 4,500 agreed. Joins, ORDER BY ... LIMIT
 and strings computed from strings aren't drawn yet.

@@ -125,6 +125,7 @@ dependencies {
     testImplementation "org.apache.spark:spark-sql_2.13:$sparkVersion"
     testImplementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
     testImplementation glutenJvm
+    testImplementation 'dev.hegel:hegel-jna:0.14.7'   // xolve-spark's SparkRandomQueriesTest, here against this Spark
     testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
