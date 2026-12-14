@@ -643,8 +643,8 @@ projections, merged projections). Then:
   does it. SEARCH (`IN`, `BETWEEN`) is expanded;
 * the plan translator makes scan, filters, projections and one GROUP BY into one Xolve `Query`,
   which fuses them (the fused GPU/CPU aggregate when the key and types allow). What follows the
-  GROUP BY (HAVING, expressions over aggregates, ORDER BY, LIMIT) runs on the host over the few
-  result rows, through `RowEvaluator`;
+  GROUP BY (HAVING, expressions over aggregates, ORDER BY, LIMIT) runs on the host over the
+  aggregate's result, through `RowEvaluator`, on several threads (`GroupRows`, §5zm);
 * `STDDEV` and `VARIANCE`, with their `_SAMP` and `_POP` forms (`stddev('price')` and so on in the `Query` API), are computed on the
   host in double, by Welford's method on each value less its group's first. A sum of squares would be quicker and could fuse, but for
   values far from zero and close together it keeps no correct digits. They are DOUBLE whatever they are of, where Calcite's own give a whole number
@@ -3353,23 +3353,50 @@ order, so a DOUBLE sum is the same to the last bit as one thread's. On TPC-H's l
 | q1: two string keys, eight aggregates, 4 groups | 635 ms | 99 ms |
 | `SUM(l_quantity)` by `l_orderkey`, 1.5M groups | 907 ms | 128 ms |
 
+The groups themselves are found on several threads (since 15 December 2026). Each takes a stretch of the batch and looks its rows up among the groups there are,
+which is a read only; then one thread adds the keys that weren't found, in the rows' order, so groups come out in the order of their first rows, as before. It helps most
+where a batch brings few new groups. Where nearly every row is a new one it gains nothing, and loses nothing either:
+
+| the aggregate alone, ms | one thread | now |
+|---|---|---|
+| q1 | 94 | 40 |
+| `SUM(l_quantity)` by `l_partkey, l_suppkey`, 800,000 groups | 390 | 145 |
+| `COUNT(*)` by `o_clerk, o_orderpriority`, strings of 15 and 5 to 15 bytes, 5,000 groups | 94 | 18 |
+| `SUM(l_quantity)` by `l_orderkey`, 1.5M groups, the file in their order | 118 | 125 |
+
 The results come out a column at a time. BOOLEAN keys work too (they used to fail), and a type that can't be a key is refused by name. `GroupKeysTest` compares every type of
 key, alone and together, with a plain map of rows.
 
 **After the aggregate** (`GroupRows`), a HAVING and the projections around it are worked out from the result's columns, on several threads, and only as far as a
 group needs: one the HAVING leaves out never becomes a row. They used to take a Java map for each group through every step. With TPC-H's 1.5M orders and a HAVING that keeps
 57 of them, the whole query went from 2,040 to 250 ms. They are not kernels: the values come from the same row evaluator as before (`GroupRowsTest` runs each query both ways),
-and a query of a few groups has nothing to compile. An ORDER BY, and what follows it, still takes rows.
+and a query of a few groups has nothing to compile.
 
-**Whole queries** on TPC-H's tables at scale 1 (CPU backend, M4 Pro, ms, before and after that day's work on groups, joins (§5h) and this):
+**An ORDER BY with a LIMIT** (`GroupRows` too, since 15 December 2026) holds only the rows that can still be among the first: each thread works out a row's sort keys, and the
+rest of it only if it beats the last of the rows held. It used to make a map of every row and sort them all. That goes for a query with no GROUP BY too, where the sort has
+several keys or an OFFSET (one numeric key is the query's own top-k, §5zt). A LIMIT on its own stops reading when it has its rows. What follows the sort still takes rows, of which there are few by then. TPC-H at scale 1,
+whole queries, ms:
 
-| | before | after |
+| | before | now |
 |---|---|---|
-| q1 | 810 | 205 |
-| q3 | 1,630 | 280 |
-| q6 | 110 | 67 |
-| q12 | 290 | 210 |
-| `SUM(l_quantity)` by `l_orderkey`, HAVING over 300 | 2,860 | 250 |
+| `SUM(l_quantity)` by `l_orderkey`, the 10 largest of 1.5M | 1,650 | 240 |
+| `SUM(l_quantity)` by `l_partkey, l_suppkey`, the 10 largest of 800,000 | 1,940 | 250 |
+| lineitem, 10 rows by `l_quantity DESC, l_extendedprice DESC` | 10,900 | 135 |
+| `SUM(o_totalprice)` by `o_custkey`, all 100,000 in order | 240 | 70 |
+| lineitem, `LIMIT 10` | 350 | 10 |
+
+Rows with equal keys stay in the order they came, by a number each row has. `Arrays.parallelSort` would be expected to keep them so, and says it does, but it doesn't for
+large arrays (tried on JDK 17 to 27-ea): where the right of two runs to merge is the longer, the run on the left has its equal rows put after the right's.
+
+**Whole queries** on TPC-H's tables at scale 1 (CPU backend, M4 Pro, ms: before the work on groups, joins (§5h) and what follows the aggregate, after 14 December's, and after 15 December's):
+
+| | before | 14 December | now |
+|---|---|---|---|
+| q1 | 810 | 205 | 170 |
+| q3 | 1,630 | 280 | 255 |
+| q6 | 110 | 67 | 70 |
+| q12 | 290 | 210 | 200 |
+| `SUM(l_quantity)` by `l_orderkey`, HAVING over 300 | 2,860 | 250 | 240 |
 
 **Casts** (`CastsTest`, against `BigDecimal` and `java.time`):
 * **To INTEGER, BIGINT, SMALLINT and TINYINT**, the nearest whole number, with a half going away from zero. The standard leaves rounding or cutting to

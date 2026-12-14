@@ -1197,45 +1197,52 @@ class XolveSql {
         plan.describe << "vector index: probing ${Math.min(nprobe, index.lists)} of ${index.lists} lists (${rows} of ${index.totalRows} rows), top $k".toString()
     }
 
-    private static HostStep sortStep(Sort s, List<String> fields) {
+    private static SortStep sortStep(Sort s, List<String> fields) {
         List<RelFieldCollation> keys = s.collation.fieldCollations
         int offset = s.offset == null ? 0 : ((RexLiteral) s.offset).getValueAs(Integer)
         int fetch = s.fetch == null ? -1 : ((RexLiteral) s.fetch).getValueAs(Integer)
         String text = [keys ? "order by ${keys.collect { "${fields[it.fieldIndex]} ${it.direction.shortString}" }.join(', ')}" : null,
                        offset ? "offset $offset" : null, fetch >= 0 ? "limit $fetch" : null].findAll().join(' ')
-        new HostStep() {
-            List<Map<String, Object>> apply(List<Map<String, Object>> rows) {
-                List<Map<String, Object>> out = rows
-                if (keys) {
-                    out = rows.toSorted { Map<String, Object> x, Map<String, Object> y ->
-                        for (RelFieldCollation k : keys) {
-                            int c = compare(x[fields[k.fieldIndex]], y[fields[k.fieldIndex]], k)
-                            if (c != 0) return c
-                        }
-                        0
-                    }
-                }
-                int to = fetch < 0 ? out.size() : Math.min(out.size(), offset + fetch)
-                offset >= out.size() ? [] : out.subList(offset, to)
-            }
-
-            {
-                this.text = text
-            }
-        }
+        new SortStep(text: text, keys: keys.collect { fields[it.fieldIndex] }, descending: keys.collect { it.direction.descending } as boolean[],
+                // Calcite's default: NULLs last ascending, first descending, unless the query says otherwise
+                nullsFirst: keys.collect { it.nullDirection == RelFieldCollation.NullDirection.FIRST } as boolean[], offset: offset, fetch: fetch)
     }
 
-    private static int compare(Object a, Object b, RelFieldCollation k) {
-        boolean desc = k.direction.descending
-        if (a == null || b == null) {
-            if (a == b) return 0
-            // Calcite's default: NULLs last ascending, first descending, unless the query says otherwise
-            boolean nullsFirst = k.nullDirection == RelFieldCollation.NullDirection.FIRST
-            return a == null ? (nullsFirst ? -1 : 1) : (nullsFirst ? 1 : -1)
+    /** ORDER BY, OFFSET and LIMIT: any of them */
+    static class SortStep extends HostStep {
+        List<String> keys
+        boolean[] descending, nullsFirst
+        int offset
+        /** the LIMIT, or -1 */
+        int fetch
+
+        /** how many rows in order the step needs: its OFFSET's too */
+        long getNeeded() { fetch < 0 ? Long.MAX_VALUE : (long) offset + fetch }
+
+        List<Map<String, Object>> apply(List<Map<String, Object>> rows) {
+            List<Map<String, Object>> out = rows
+            if (keys) {
+                out = rows.toSorted { Map<String, Object> x, Map<String, Object> y ->
+                    for (int k = 0; k < keys.size(); k++) {
+                        int c = compare(x[keys[k]], y[keys[k]], k)
+                        if (c != 0) return c
+                    }
+                    0
+                }
+            }
+            offset >= out.size() ? [] : out.subList(offset, (int) Math.min((long) out.size(), needed))
         }
-        int c = a instanceof Long && b instanceof Long ? Long.compare((Long) a, (Long) b) : a instanceof Number && b instanceof Number ? Double.compare(((Number) a).doubleValue(), ((Number) b).doubleValue())
-                : ((Comparable) a).compareTo(b)
-        desc ? -c : c
+
+        /** how two values of key {@code k} are ordered */
+        int compare(Object a, Object b, int k) {
+            if (a == null || b == null) return a == b ? 0 : (a == null) == nullsFirst[k] ? -1 : 1
+            int c
+            if (a instanceof Long && b instanceof Long) c = Long.compare((Long) a, (Long) b)
+            else if (a instanceof Number && b instanceof Number) c = Double.compare(((Number) a).doubleValue(), ((Number) b).doubleValue())
+            else if (a instanceof Comparable) c = ((Comparable) a).compareTo(b)         // (a cast that has had its instanceof is no dynamic call)
+            else throw new RexToXolve.Refused("ORDER BY ${keys[k]}: a ${a.class.simpleName} has no order")
+            descending[k] ? -c : c
+        }
     }
 
     static class FilterStep extends HostStep {
@@ -1313,31 +1320,22 @@ class XolveSql {
             return []
         }
         List<String> profile = null
-        // after a GROUP BY: the HAVING and projections straight from the batches, and rows for the steps after them
+        // the host steps: as many as GroupRows can do straight from the batches, and rows for the steps after them
         def groups = plan.host ? GroupRows.of(plan.fields, plan.host) : null
-        boolean rowsNext = groups != null && groups.taken < plan.host.size()
-        List<Map<String, Object>> collected = rowsNext ? [] : null
-        List<String> finished = rowsNext ? null : plan.outputFields
+        List<Map<String, Object>> collected = groups != null && groups.taken < plan.host.size() ? [] : null
+        Output[] outs = (0..<plan.types.size()).collect { int c -> new Output(plan.types[c], plan.zone, groups == null ? c : groups.outputs.indexOf(plan.outputFields[c])) } as Output[]
+        def finish = new Finished(outs)
+        def asMap = new Mapped(groups == null ? [] : (0..<groups.outputs.size()).collect { int c -> new Named(groups.outputs[c], c) })
         new RootAllocator().withCloseable { BufferAllocator allocator ->
             Operator root = Plan.checked { plan.query.build(backend, allocator) }
             try {
                 DeviceBatch b
-                while ((b = root.next()) != null) {
+                while ((groups == null || !groups.enough) && (b = root.next()) != null) {
                     if (groups != null) {
                         fitting {
-                            if (rowsNext) collected.addAll(groups.each(b, { Object[] values ->
-                                Map<String, Object> row = new LinkedHashMap<>()
-                                for (int c = 0; c < values.length; c++) row.put(groups.outputs[c], values[c])
-                                row
-                            } as GroupRows.Made<Map<String, Object>>))
-                            else {
-                                int[] from = finished.collect { groups.outputs.indexOf(it) } as int[]
-                                groups.each(b, { Object[] values ->
-                                    Object[] row = new Object[from.length]
-                                    for (int c = 0; c < row.length; c++) row[c] = coerce(values[from[c]], plan.types[c], plan.zone)
-                                    row
-                                } as GroupRows.Made<Object[]>).each { Object[] row -> out.accept(row) }
-                            }
+                            if (groups.sorts) groups.keep(b)
+                            else if (collected != null) collected.addAll(groups.each(b, asMap))
+                            else groups.each(b, finish).each { Object[] row -> out.accept(row) }
                         }
                         continue
                     }
@@ -1346,7 +1344,7 @@ class XolveSql {
                     for (int r = 0; r < n; r++) {
                         if (!b.isSelected(r)) continue
                         Object[] row = new Object[vectors.length]
-                        for (int c = 0; c < vectors.length; c++) row[c] = coerce(value(vectors[c], r), plan.types[c], plan.zone)
+                        for (int c = 0; c < vectors.length; c++) row[c] = outs[c].of(value(vectors[c], r))
                         out.accept(row)
                     }
                 }
@@ -1355,17 +1353,80 @@ class XolveSql {
                 root.close()
             }
         }
+        if (groups != null && groups.sorts) {
+            fitting {
+                if (collected != null) collected.addAll(groups.kept(asMap))
+                else groups.kept(finish).each { Object[] row -> out.accept(row) }
+            }
+        }
         if (collected != null) {
             List<Map<String, Object>> rows = collected
             fitting { plan.host.drop(groups.taken).each { HostStep s -> rows = s.apply(rows) } }
             List<String> fields = plan.outputFields
             rows.each { Map<String, Object> r ->
                 Object[] row = new Object[fields.size()]
-                for (int c = 0; c < row.length; c++) row[c] = coerce(r[fields[c]], plan.types[c], plan.zone)
+                for (int c = 0; c < row.length; c++) row[c] = outs[c].of(r[fields[c]])
                 out.accept(row)
             }
         }
         profile
+    }
+
+    /**
+     * An output column: its type, and where its value is among the host steps'. An object for each, and a class for
+     * what makes a row of them: a type taken from a list and handed on is a dynamic cast for every value
+     * ({@link GroupRows}), and so is each use of a variable that a lambda took from around it.
+     */
+    @CompileStatic
+    private static final class Output {
+        private final SqlTypeName type
+        private final String zone
+        private final int from
+
+        Output(SqlTypeName type, String zone, int from) { this.type = type; this.zone = zone; this.from = from }
+
+        Object of(Object value) { coerce(value, type, zone) }
+
+        Object in(Object[] values) { coerce(values[from], type, zone) }
+    }
+
+    /** an output row */
+    @CompileStatic
+    private static final class Finished implements GroupRows.Made<Object[]> {
+        private final Output[] outs
+
+        Finished(Output[] outs) { this.outs = outs }
+
+        Object[] from(Object[] values) {
+            Object[] row = new Object[outs.length]
+            for (int c = 0; c < row.length; c++) row[c] = outs[c].in(values)
+            row
+        }
+    }
+
+    /** a value the host steps after the first ones know by its name */
+    @CompileStatic
+    private static final class Named {
+        private final String name
+        private final int from
+
+        Named(String name, int from) { this.name = name; this.from = from }
+
+        void put(Object[] values, Map<String, Object> row) { row.put(name, values[from]) }
+    }
+
+    /** a row for those steps */
+    @CompileStatic
+    private static final class Mapped implements GroupRows.Made<Map<String, Object>> {
+        private final Named[] names
+
+        Mapped(List<Named> names) { this.names = names.toArray(new Named[0]) }
+
+        Map<String, Object> from(Object[] values) {
+            Map<String, Object> row = new LinkedHashMap<>()
+            for (int c = 0; c < names.length; c++) names[c].put(values, row)
+            row
+        }
     }
 
     private static void fitting(Closure work) {

@@ -35,7 +35,7 @@ import static xolve.ops.HashAggregate.*
 
 /** GROUP BY's groups and their aggregates against a plain map of lists, for every type of key, one or several */
 class GroupKeysTest {
-    static final int BATCH = 6000      // enough rows for the aggregates to be worked out side by side
+    static final int BATCH = 20_000     // enough rows for several threads to look up keys, and for the aggregates to be worked out side by side
 
     /** strings that packing, hashing or comparing carelessly would take for one another */
     static final List<String> STRINGS = ['', '\0', '\0\0', 'a', 'a\0', '\0a', 'abcdefg', 'abcdefgh', 'abcdefgi', 'abcdefgh\0', 'bbcdefgh', 'é', 'ééé', 'éééé',

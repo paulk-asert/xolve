@@ -27,6 +27,8 @@ import org.apache.arrow.vector.IntVector
 import org.apache.arrow.vector.TimeStampVector
 import org.apache.arrow.vector.VarCharVector
 
+import java.util.stream.IntStream
+
 /**
  * The groups of a GROUP BY: each distinct key gets the next slot (0, 1, 2...), in order of arrival, and no
  * row makes an object. A key is one 64-bit word per column, and a bit for each column that is NULL:
@@ -36,11 +38,19 @@ import org.apache.arrow.vector.VarCharVector
  * <li>a string of up to 7 bytes is its bytes and their number, so it needs no look-up; a longer one is its
  *     place among the column's distinct longer strings.
  * </ul>
+ * A batch's rows are first looked up among the groups there are, on several threads; then one thread adds the
+ * keys that weren't found, in the rows' order. So the slots are the same as if one thread had done it all.
  */
 @CompileStatic
 final class GroupKeys {
     /** the top byte of a word for a longer string; a short one has its length there, 0 to 7 */
     private static final long LONGER = 0xFFL << 56
+    /** a longer string that the column hasn't had yet: no group's word */
+    private static final long NEW = LONGER | 0xFFFFFFFFL
+    /** the slot of a row whose key wasn't found */
+    private static final int NONE = -2
+    /** rows one thread looks up at a time */
+    private static final int AT_ONCE = 8192
     private static final long MIX = -7046029254386353131L   // 2^64 / the golden ratio
 
     private final int width
@@ -50,9 +60,8 @@ final class GroupKeys {
     private long[] keys
     /** the hash table: slots, -1 for none */
     private int[] table = new int[128]
-    /** this batch's words by row, per column, and NULL bits */
-    private long[][] words
-    private long[] nulls = new long[0]
+    /** this batch's keys by row, as those by slot are: one array, as an element of an array of arrays is a dynamic cast */
+    private long[] words = new long[0]
     int size
 
     GroupKeys(List<FieldVector> columns) {
@@ -73,90 +82,148 @@ final class GroupKeys {
             if (isString[c]) strings[c] = new Strings()
         }
         keys = new long[64 * (width + 1)]
-        words = new long[width][0]
         Arrays.fill(table, -1)
     }
 
     /** gives each row its group's slot, where {@code slots} isn't already -1 (a row the query leaves out) */
     void assign(List<FieldVector> columns, int[] slots, int n) {
-        if (nulls.length < n) {
-            nulls = new long[n]
-            for (int c = 0; c < width; c++) words[c] = new long[n]
+        int stride = width + 1
+        if (words.length < (long) n * stride) words = new long[Math.multiplyExact(n, stride)]
+        int parts = (n + AT_ONCE - 1).intdiv(AT_ONCE) as int
+        boolean[] missed = new boolean[parts]
+        def range = IntStream.range(0, parts)
+        (parts > 1 ? range.parallel() : range).forEach { int p ->
+            int from = p * AT_ONCE, to = Math.min(n, from + AT_ONCE)
+            Arrays.fill(words, from * stride, to * stride, 0L)
+            for (int c = 0; c < width; c++) encode(c, columns.get(c), slots, from, to)
+            missed[p] = width == 1 ? one(slots, from, to) : several(slots, from, to)
         }
-        Arrays.fill(nulls, 0, n, 0L)
-        for (int c = 0; c < width; c++) encode(c, columns[c], slots, n)
-        if (width == 1) one(words[0], slots, n) else several(slots, n)
+        for (int p = 0; p < parts; p++) if (missed[p]) addMissed(columns, slots, p * AT_ONCE, Math.min(n, (p + 1) * AT_ONCE))
     }
 
-    private void encode(int c, FieldVector v, int[] slots, int n) {
-        long[] w = words[c]
-        long[] nul = nulls
-        if (v.nullCount > 0) {
-            long bit = 1L << c
-            for (int row = 0; row < n; row++) if (slots[row] >= 0 && v.isNull(row)) nul[row] |= bit
-        }
+    private void encode(int c, FieldVector v, int[] slots, int start, int end) {
+        long[] w = words
+        int stride = width + 1, first = start * stride + c
+        boolean nulls = v.nullCount > 0
         ArrowBuf data = v.dataBuffer
         if (isString[c]) {
             ArrowBuf offsets = v.offsetBuffer
             Strings longer = strings[c]
-            long bit = 1L << c
-            for (int row = 0; row < n; row++) {
-                if (slots[row] < 0 || (nul[row] & bit) != 0L) { w[row] = 0L; continue }
+            for (int row = start, i = first; row < end; row++, i += stride) {
+                if (slots[row] < 0 || (nulls && v.isNull(row))) continue
                 int from = offsets.getInt(row * 4L), length = offsets.getInt(row * 4L + 4L) - from
                 if (length <= 7) {
                     long x = ((long) length) << 56
                     for (int b = 0; b < length; b++) x |= (data.getByte((long) from + b) & 0xFFL) << (b * 8)
-                    w[row] = x
-                } else w[row] = LONGER | longer.id(data, from, length)
+                    w[i] = x
+                } else {
+                    int id = longer.find(data, from, length)
+                    w[i] = id < 0 ? NEW : LONGER | id
+                }
             }
         } else if (isFloat[c]) {
-            for (int row = 0; row < n; row++) w[row] = Float.floatToIntBits(data.getFloat(row * 4L))
+            for (int row = start, i = first; row < end; row++, i += stride) w[i] = Float.floatToIntBits(data.getFloat(row * 4L))
         } else if (isDouble[c]) {
-            for (int row = 0; row < n; row++) w[row] = Double.doubleToLongBits(data.getDouble(row * 8L))
+            for (int row = start, i = first; row < end; row++, i += stride) w[i] = Double.doubleToLongBits(data.getDouble(row * 8L))
         } else if (v instanceof BitVector) {
-            for (int row = 0; row < n; row++) w[row] = (data.getByte((long) (row >> 3)) >> (row & 7)) & 1
+            for (int row = start, i = first; row < end; row++, i += stride) w[i] = (data.getByte((long) (row >> 3)) >> (row & 7)) & 1
         } else if (v instanceof IntVector || v instanceof DateDayVector) {
-            for (int row = 0; row < n; row++) w[row] = data.getInt(row * 4L)
+            for (int row = start, i = first; row < end; row++, i += stride) w[i] = data.getInt(row * 4L)
         } else {
-            for (int row = 0; row < n; row++) w[row] = data.getLong(row * 8L)
+            for (int row = start, i = first; row < end; row++, i += stride) w[i] = data.getLong(row * 8L)
         }
-        // what is under a NULL can be anything
-        if (!isString[c] && v.nullCount > 0) for (int row = 0; row < n; row++) if ((nul[row] & (1L << c)) != 0L) w[row] = 0L
+        if (!nulls) return
+        long bit = 1L << c
+        for (int row = start, i = first; row < end; row++, i += stride) {
+            if (slots[row] < 0 || !v.isNull(row)) continue
+            w[i] = 0L                                               // what is under a NULL can be anything
+            w[i - c + width] |= bit
+        }
     }
 
-    private void one(long[] w, int[] slots, int n) {
-        long[] nul = nulls
-        for (int row = 0; row < n; row++) {
+    /** looks rows up by their one key column; whether any weren't found */
+    private boolean one(int[] slots, int start, int end) {
+        long[] w = words, k = keys
+        int[] t = table
+        int mask = t.length - 1
+        boolean missed = false
+        for (int row = start; row < end; row++) {
             if (slots[row] < 0) continue
-            long word = w[row], none = nul[row]
-            int[] t = table
-            long[] k = keys
-            int mask = t.length - 1, at = spread(word * MIX) & mask, slot
+            long word = w[row * 2], none = w[row * 2 + 1]
+            int at = spread(word * MIX) & mask, slot
             while ((slot = t[at]) >= 0 && !(k[slot * 2] == word && k[slot * 2 + 1] == none)) at = (at + 1) & mask
+            if (slot < 0) { slot = NONE; missed = true }
+            slots[row] = slot
+        }
+        missed
+    }
+
+    private boolean several(int[] slots, int start, int end) {
+        int[] t = table
+        boolean missed = false
+        for (int row = start; row < end; row++) {
+            if (slots[row] < 0) continue
+            int slot = t[place(row)]
+            if (slot < 0) { slot = NONE; missed = true }
+            slots[row] = slot
+        }
+        missed
+    }
+
+    /** where the row's group is in the table, or the empty place it would have */
+    private int place(int row) {
+        int stride = width + 1, from = row * stride
+        long[] w = words, k = keys
+        int[] t = table
+        int mask = t.length - 1, at = spread(hash(w, from)) & mask, slot
+        while ((slot = t[at]) >= 0) {
+            int base = slot * stride
+            boolean same = true
+            for (int c = 0; same && c < stride; c++) same = k[base + c] == w[from + c]
+            if (same) break
+            at = (at + 1) & mask
+        }
+        at
+    }
+
+    /** of the key whose words start at {@code from} (a lone column's without its NULL bit, as {@link #one} has it) */
+    private long hash(long[] w, int from) {
+        int wide = width
+        if (wide == 1) return w[from] * MIX
+        long h = w[from + wide]
+        for (int c = 0; c < wide; c++) h = (h ^ w[from + c]) * MIX + (h >>> 29)
+        h
+    }
+
+    /** the rows whose keys weren't found: each is a new group, unless a row before it has made it one */
+    private void addMissed(List<FieldVector> columns, int[] slots, int start, int end) {
+        for (int c = 0; c < width; c++) {
+            if (!isString[c]) continue
+            long[] w = words
+            int stride = width + 1
+            Strings longer = strings[c]
+            ArrowBuf data = columns.get(c).dataBuffer, offsets = columns.get(c).offsetBuffer
+            for (int row = start; row < end; row++) {
+                if (slots[row] != NONE || w[row * stride + c] != NEW) continue
+                int from = offsets.getInt(row * 4L)
+                w[row * stride + c] = LONGER | longer.id(data, from, offsets.getInt(row * 4L + 4L) - from)
+            }
+        }
+        int before = -1                                             // the row last added: data in the key's order has several alike in a row
+        for (int row = start; row < end; row++) {
+            if (slots[row] != NONE) continue
+            if (before >= 0 && same(before, row)) { slots[row] = slots[before]; continue }
+            int at = place(row), slot = table[at]
             slots[row] = slot >= 0 ? slot : add(row, at)
+            before = row
         }
     }
 
-    private void several(int[] slots, int n) {
-        int wide = width, stride = width + 1
-        long[][] w = words
-        long[] nul = nulls
-        for (int row = 0; row < n; row++) {
-            if (slots[row] < 0) continue
-            long h = nul[row]
-            for (int c = 0; c < wide; c++) h = (h ^ w[c][row]) * MIX + (h >>> 29)
-            int[] t = table
-            long[] k = keys
-            int mask = t.length - 1, at = spread(h) & mask, slot
-            while ((slot = t[at]) >= 0) {
-                int base = slot * stride
-                boolean same = k[base + wide] == nul[row]
-                for (int c = 0; same && c < wide; c++) same = k[base + c] == w[c][row]
-                if (same) break
-                at = (at + 1) & mask
-            }
-            slots[row] = slot >= 0 ? slot : add(row, at)
-        }
+    private boolean same(int a, int b) {
+        long[] w = words
+        int stride = width + 1, i = a * stride, j = b * stride
+        for (int c = 0; c < stride; c++) if (w[i + c] != w[j + c]) return false
+        true
     }
 
     private static int spread(long h) { (int) (h ^ (h >>> 32)) }
@@ -165,8 +232,7 @@ final class GroupKeys {
     private int add(int row, int at) {
         int slot = size++, stride = width + 1
         if ((long) size * stride > keys.length) keys = Arrays.copyOf(keys, Math.multiplyExact(keys.length, 2))
-        for (int c = 0; c < width; c++) keys[slot * stride + c] = words[c][row]
-        keys[slot * stride + width] = nulls[row]
+        for (int c = 0; c < stride; c++) keys[slot * stride + c] = words[row * stride + c]
         table[at] = slot
         if (size * 2 > table.length) grow()
         slot
@@ -177,13 +243,7 @@ final class GroupKeys {
         Arrays.fill(t, -1)
         int mask = t.length - 1, stride = width + 1
         for (int slot = 0; slot < size; slot++) {
-            long none = keys[slot * stride + width], h
-            if (width == 1) h = keys[slot * 2] * MIX
-            else {
-                h = none
-                for (int c = 0; c < width; c++) h = (h ^ keys[slot * stride + c]) * MIX + (h >>> 29)
-            }
-            int at = spread(h) & mask
+            int at = spread(hash(keys, slot * stride)) & mask
             while (t[at] >= 0) at = (at + 1) & mask
             t[at] = slot
         }
@@ -203,7 +263,7 @@ final class GroupKeys {
             if ((keys[slot * stride + width] & (1L << c)) != 0L) { out.setNull(slot); continue }
             if (isString[c]) {
                 int length = (int) (x >>> 56)
-                if (length == 0xFF) ((VarCharVector) out).setSafe(slot, strings[c].values[(int) x])
+                if (length == 0xFF) ((VarCharVector) out).setSafe(slot, strings[c].bytes((int) x))
                 else {
                     for (int b = 0; b < length; b++) small[b] = (byte) (x >>> (b * 8))
                     ((VarCharVector) out).setSafe(slot, small, 0, length)
@@ -224,38 +284,49 @@ final class GroupKeys {
     /** one column's distinct strings of 8 bytes or more, each with the next number */
     @CompileStatic
     private static final class Strings {
-        byte[][] values = new byte[64][]
+        private Text[] values = new Text[64]
         private int[] hashes = new int[64], table = new int[128]
         private int size
 
         Strings() { Arrays.fill(table, -1) }
 
-        long id(ArrowBuf data, int from, int length) {
-            long h = length
-            int whole = length & ~7
-            for (int b = 0; b < whole; b += 8) h = (h ^ data.getLong((long) from + b)) * MIX + (h >>> 29)
-            for (int b = whole; b < length; b++) h = (h ^ data.getByte((long) from + b)) * MIX + (h >>> 29)
-            int hash = spread(h), mask = table.length - 1, at = hash & mask, id
-            while ((id = table[at]) >= 0) {
-                if (hashes[id] == hash && same(values[id], data, from, length)) return id
-                at = (at + 1) & mask
-            }
+        /** the string's number, or -1 if it has none */
+        int find(ArrowBuf data, int from, int length) { table[place(data, from, length, hash(data, from, length))] }
+
+        /** the string's number, the next one if it has none */
+        int id(ArrowBuf data, int from, int length) {
+            int hash = hash(data, from, length), at = place(data, from, length, hash), id = table[at]
+            if (id >= 0) return id
             id = size++
             if (id == values.length) { values = Arrays.copyOf(values, id * 2); hashes = Arrays.copyOf(hashes, id * 2) }
             byte[] bytes = new byte[length]
             data.getBytes((long) from, bytes)
-            values[id] = bytes
+            values[id] = new Text(bytes)
             hashes[id] = hash
             table[at] = id
             if (size * 2 > table.length) grow()
             id
         }
 
-        private static boolean same(byte[] value, ArrowBuf data, int from, int length) {
-            if (value.length != length) return false
-            for (int b = 0; b < length; b++) if (value[b] != data.getByte((long) from + b)) return false
-            true
+        private static int hash(ArrowBuf data, int from, int length) {
+            long h = length
+            int whole = length & ~7
+            for (int b = 0; b < whole; b += 8) h = (h ^ data.getLong((long) from + b)) * MIX + (h >>> 29)
+            for (int b = whole; b < length; b++) h = (h ^ data.getByte((long) from + b)) * MIX + (h >>> 29)
+            spread(h)
         }
+
+        /** where the string is in the table, or the empty place it would have */
+        private int place(ArrowBuf data, int from, int length, int hash) {
+            int mask = table.length - 1, at = hash & mask, id
+            while ((id = table[at]) >= 0) {
+                if (hashes[id] == hash && values[id].same(data, from, length)) break
+                at = (at + 1) & mask
+            }
+            at
+        }
+
+        byte[] bytes(int id) { values[id].bytes }
 
         private void grow() {
             int[] t = new int[Math.multiplyExact(table.length, 2)]
@@ -267,6 +338,21 @@ final class GroupKeys {
                 t[at] = id
             }
             table = t
+        }
+    }
+
+    /** a string's bytes: an object, as taking one array from an array of them is a dynamic cast, where threads wait for each other */
+    @CompileStatic
+    private static final class Text {
+        final byte[] bytes
+
+        Text(byte[] bytes) { this.bytes = bytes }
+
+        boolean same(ArrowBuf data, int from, int length) {
+            byte[] value = bytes
+            if (value.length != length) return false
+            for (int b = 0; b < length; b++) if (value[b] != data.getByte((long) from + b)) return false
+            true
         }
     }
 }

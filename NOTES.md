@@ -349,7 +349,11 @@ roadmap item 11 has what Xolve would need.
   again, as a counter in their column names had moved on. Every run was equally slow, so nothing stood out. Count the compilations, not only the time.
 * *§5h: a planner's estimate is only as good as its guess for a join.* Calcite's default for an equality is 15% of all pairs, whatever the keys.
 * *§5zm: a cast inside a loop that several threads run is worse than slow.* `for (Layer l : layers)` casts each element, which Groovy does through a dynamic call site, and the
-  threads queue for its cache: over half of a HAVING's time. An array of the type has no cast.
+  threads queue for its cache: over half of a HAVING's time. An array of the type has no cast where its element is called (`layers[i].forget()`), but it has one
+  where the element is handed on (`eval(exprs[i])`) or indexed again (`words[c][row]`), and so does each use of a variable a lambda or closure took from around it. So: an object for
+  each element, with what it needs in fields, and one flat array for numbers. `javap -c | grep invokedynamic` shows them. That took a top ten of 1.5M groups from 750 to 240 ms.
+* *§5zm: `Arrays.parallelSort` with a Comparator isn't stable, though documented to be* (nor is a parallel stream's `sorted`; JDK 17 to 27-ea). 300,000 records with 500 different
+  keys had 44 out of order. A test with many equal keys found it; one with few would not have. Give each element its number if the order of equals matters.
 * *§5zz: count rows, not refusals.* Aggregates above Spark's joins were the most common thing Xolve refused in
   TPC-H, and looked like the next thing to build. Spark's own row counts showed they hold almost no time.
   A profile that mixes runs with and without Xolve misleads as well: record one mode at a time.

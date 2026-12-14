@@ -70,6 +70,20 @@ class GroupRowsTest {
             'SELECT g, SUM(v) AS s FROM t GROUP BY g HAVING SUM(v) > 120 ORDER BY s DESC, g LIMIT 50',
             'SELECT s + 1 AS t FROM (SELECT g, SUM(q) AS s FROM t GROUP BY g HAVING SUM(q) > 3 ORDER BY s, g LIMIT 700) WHERE s < 9',
             'SELECT q, big, q AS again FROM t WHERE g < 900 ORDER BY big, v LIMIT 400',                                  // no GROUP BY, but steps after the query
+            // the sort's keys have NULLs, and many rows alike, which must stay as they came
+            'SELECT g, SUM(q) AS s, COUNT(*) AS n FROM t GROUP BY g ORDER BY n DESC, s LIMIT 300',
+            'SELECT g, SUM(q) AS s, COUNT(*) AS n FROM t GROUP BY g ORDER BY n, s DESC LIMIT 25 OFFSET 900',
+            'SELECT g, name FROM t GROUP BY g, name ORDER BY name LIMIT 2000',
+            'SELECT g, name FROM t GROUP BY g, name ORDER BY name DESC NULLS LAST, g NULLS FIRST LIMIT 40',
+            'SELECT name, placed, MAX(v) AS m FROM t GROUP BY name, placed ORDER BY placed DESC, m NULLS FIRST LIMIT 70',
+            'SELECT name, SUM(v) AS s FROM t GROUP BY name HAVING COUNT(*) > 3 ORDER BY 2 DESC',                         // no LIMIT
+            'SELECT g, SUM(v) AS s FROM t GROUP BY g ORDER BY s NULLS FIRST, g OFFSET 15000',
+            'SELECT g, SUM(v) AS s FROM t GROUP BY g ORDER BY s, g LIMIT 1000000',
+            'SELECT g, SUM(v) AS s FROM t GROUP BY g ORDER BY s, g LIMIT 10 OFFSET 1000000',
+            'SELECT g, SUM(v) AS s FROM t GROUP BY g LIMIT 12 OFFSET 5000',
+            'SELECT g, SUM(v) AS s FROM t GROUP BY g ORDER BY s, g LIMIT 0',
+            'SELECT q, name, v FROM t ORDER BY q, name DESC LIMIT 500',
+            'SELECT g, v FROM t WHERE q = 3 LIMIT 100 OFFSET 7',
             'SELECT SUM(v) AS s, COUNT(*) + 1 AS n FROM t HAVING COUNT(*) > 5',
             'SELECT SUM(v) AS s FROM t HAVING COUNT(*) < 5']
 
@@ -79,7 +93,7 @@ class GroupRowsTest {
             def plan = sql.plan(q)
             def want = aRowAtATime(plan)
             assert sql.execute(q, new CpuBackend()).rows == want : q
-            assert want || q.contains('1000000') || q.contains('< 5') : q
+            assert want || q.contains('1000000') || q.contains('LIMIT 0') || q.contains('< 5') : q
         }
     }
 
@@ -90,6 +104,55 @@ class GroupRowsTest {
         def got = sql.execute(QUERIES[0], new CpuBackend()).rows
         assert want.size() > 1000 && got.size() == want.size()
         assert (got as Set) == want
+    }
+
+    /** many batches, with few enough different keys that most rows equal others: against a plain sort, which keeps those in order */
+    @Test
+    void theFirstRowsOfManyBatches() {
+        def r = new Random(5)
+        List<List<Integer>> all = (0..<60_000).collect { int at -> [r.nextInt(8) == 0 ? null : r.nextInt(12), r.nextInt(9) == 0 ? null : r.nextInt(40), at] }
+        def left = all.findAll { it[2] % 7 != 0 }                                    // the selection leaves some out
+        def col = { String c -> new xolve.expr.Col(c) }
+        def project = new XolveSql.ProjectStep(outputs: [x: col('a'), at: col('at'), y: col('b')])
+        [[true, false], [false, true]].each { List<Boolean> way ->
+            def (boolean down, boolean nullsFirst) = way
+            def byKey = { Integer m, Integer n, boolean desc, boolean first -> m == n ? 0 : m == null ? (first ? -1 : 1) : n == null ? (first ? 1 : -1) : desc ? n <=> m : m <=> n }
+            def sorted = left.toSorted { List<Integer> m, List<Integer> n -> byKey(m[0], n[0], down, nullsFirst) ?: byKey(m[1], n[1], !down, !nullsFirst) }
+            [[0, 1], [0, 10], [13, 10], [0, 3000], [2500, 9000], [0, 200_000], [100, -1], [0, 0]].each { List<Integer> some ->
+                def (int offset, int fetch) = some
+                def sort = new XolveSql.SortStep(keys: ['x', 'y'], descending: [down, !down] as boolean[], nullsFirst: [nullsFirst, !nullsFirst] as boolean[], offset: offset, fetch: fetch)
+                assert taken(all, [project, sort]).rows == sorted.drop(offset).take(fetch < 0 ? sorted.size() : fetch)*.getAt(2) : "$way $some"
+            }
+        }
+        // a LIMIT on its own needs no more batches than have its rows
+        def limit = new XolveSql.SortStep(keys: [], descending: [] as boolean[], nullsFirst: [] as boolean[], offset: 4000, fetch: 6000)
+        assert taken(all, [project, limit]) == [rows: left.subList(4000, 10_000)*.getAt(2), batches: 2]
+    }
+
+    /** the third column of what {@link GroupRows} keeps of rows in batches of 10,000, and how many batches it took */
+    private static Map<String, Object> taken(List<List<Integer>> all, List<XolveSql.HostStep> steps) {
+        def groups = GroupRows.of(['a', 'b', 'at'], steps)
+        assert groups.sorts && groups.taken == steps.size()
+        int batches = 0
+        new org.apache.arrow.memory.RootAllocator().withCloseable { allocator ->
+            all.collate(10_000).each { List<List<Integer>> some ->
+                if (groups.enough) return
+                batches++
+                new xolve.memory.DeviceBatch(10_000).withCloseable { batch ->
+                    ['a', 'b', 'at'].eachWithIndex { String c, int i ->
+                        def v = new org.apache.arrow.vector.IntVector(c, allocator)
+                        v.allocateNew(10_000)
+                        some.eachWithIndex { List<Integer> row, int at -> row[i] == null ? v.setNull(at) : v.set(at, row[i]) }
+                        batch.addVector(v)
+                    }
+                    batch.rowCount = some.size()
+                    batch.selection = new xolve.memory.DeviceBatch.Bitmap(allocator, batch.capacity)
+                    some.eachWithIndex { List<Integer> row, int at -> batch.selection.set(at, row[2] % 7 != 0) }
+                    groups.keep(batch)
+                }
+            }
+        }
+        [rows: groups.kept(new GroupRows.Made<Object>() { Object from(Object[] row) { row[1] } }), batches: batches]
     }
 
     /** Calcite makes one filter of two beside each other, but the steps may come in any order */
