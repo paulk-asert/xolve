@@ -193,11 +193,6 @@ class JitsqlEngineTest {
         assert second.plan.describe.any { it.startsWith('not jitSQL: 250,010 groups') }
     }
 
-    @Test
-    void theGpusModesNeedTheDevicesMemorySaid() {
-        assert assertThrows(IllegalArgumentException) { new JitsqlEngine('streamed') }.message.contains('tornado.device.memory')
-    }
-
     // ---- random queries
 
     static class Writer {

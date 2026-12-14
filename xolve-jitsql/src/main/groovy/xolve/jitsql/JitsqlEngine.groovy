@@ -70,13 +70,10 @@ class JitsqlEngine implements AggregateEngine, AutoCloseable {
 
     /**
      * {@code mode}: CPU reads the files for each query, STREAMED does so for the GPU, and the RESIDENT ones keep the columns a query has read in memory.
-     * The GPU's need {@code -Dtornado.device.memory} set (to 8GB, say): past TornadoVM's own limit of 1GB, a write to the device ends the JVM.
+     * A query that finds no room on the GPU is Xolve's: {@code -Dtornado.device.memory=8GB} gives it more than TornadoVM's 4 GB.
      */
     JitsqlEngine(Object mode = Engine.Mode.CPU, Options options = Options.defaults()) {
         this.mode = mode instanceof Engine.Mode ? (Engine.Mode) mode : Engine.Mode.valueOf(mode.toString().toUpperCase(Locale.ROOT))
-        if (!(this.mode in [Engine.Mode.CPU, Engine.Mode.CPU_RESIDENT]) && !System.getProperty('tornado.device.memory')) {
-            throw new IllegalArgumentException("jitSQL's mode ${this.mode} needs -Dtornado.device.memory set (to 8GB, say): the JVM ends when a device's memory runs out")
-        }
         this.options = options
     }
 
@@ -196,7 +193,10 @@ class JitsqlEngine implements AggregateEngine, AutoCloseable {
     private static final class Prepared {
         private final Supplier<List<Object[]>> query
         volatile int groups
-        /** why it failed, if it has: it isn't run again. jitSQL checks once that a join's keys are unique, and a second run would leave out rows without a word */
+        /**
+         * why it failed, if it has: it must not be run again. With TornadoVM 8.3.0 on Metal, a plan that found no room on the device ends the JVM
+         * when it is next run; and a join whose keys weren't unique left out rows, the second time (until jitSQL's pull request 1)
+         */
         volatile String failed
 
         Prepared(Supplier<List<Object[]>> query) { this.query = query }
@@ -208,7 +208,7 @@ class JitsqlEngine implements AggregateEngine, AutoCloseable {
                 groups = rows.size()
                 rows
             } catch (RuntimeException e) {
-                failed = e.message ?: e.toString()
+                failed = (e.message ?: e.toString()).readLines()[0].replaceAll(/\x1b\[\d*m/, '')          // (TornadoVM colours some)
                 throw e
             }
         }

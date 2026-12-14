@@ -4745,8 +4745,9 @@ TPC-H at scale 1, M4 Pro, JDK 25, from SQL text to rows (`./gradlew :xolve-jitsq
 Three of these read the files for each query, as Xolve does; the two that keep columns don't, so they compare with nothing here but each other. A query's first run takes longer, as jitSQL generates and
 compiles its kernels: 0.2 to 0.8 s here, and 2.9 s for q3. They are kept on disk for the next JVM (`~/.cache/jitsql`).
 
-**The GPU modes need `-Dtornado.device.memory`** (8GB here), and `JitsqlEngine` refuses them without it. With TornadoVM 8.3.0's default of 1 GB the JVM crashed in a write to the device in
-all six runs of these queries; with 8 GB it didn't in five. On the CPU, the default, none of this matters.
+**When the GPU's memory runs out**, the query is Xolve's. `-Dtornado.device.memory=8GB`, as in the timings, gives jitSQL more than TornadoVM's 4 GB; with 1 GB, most of these queries found no room, and
+all the answers were right. A query that has failed is never given to jitSQL again, and has to be so: with TornadoVM 8.3.0 on Metal, a plan that found no room throws an exception the
+first time, and the next time it is run the JVM crashes.
 
 `JitsqlEngineTest` runs each query with jitSQL and without, and wants the same rows: 250 random ones each time (`-Prandom=3000 -Pseed=1` for others). Of 3,000, jitSQL did 2,383, and all 3,000 agreed. What they found:
 * in jitSQL: an inner join whose key repeats on both sides failed the first time, as it should, and the second time left rows out without a word
