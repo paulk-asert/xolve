@@ -15,6 +15,7 @@
  */
 package xolve.ossie
 
+import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import xolve.io.ParquetFiles
 
@@ -31,19 +32,24 @@ class Suite {
         Map<String, Object> query
         List<String> columns
         List<List<String>> rows
+        /** whether it asks for the JSON result binding, and what that must be */
+        boolean asJson
+        Map<String, Object> json
     }
 
     static List<Case> cases() {
         ROOT.toFile().listFiles().findAll { it.name.endsWith('.ost') }.sort { it.name }.collect { File f ->
             String text = f.text
-            assert text.count('\nexecuteLower(') == 1: f.name
-            def call = text =~ /(?s)\nexecuteLower\("\w+", (\{.*?\n\})\);\n(.*)/
+            assert text.count('\nexecuteLower(') + text.count('\nexecuteJson(') == 1: f.name
+            def call = text =~ /(?s)\nexecute(?:Lower|Json)\("\w+", (\{.*?\n\})\);\n(.*)/
             assert call.find(): f.name
             String after = call.group(2)
             def error = after =~ /(?m)^> error: (\w+)/
-            def c = new Case(name: f.name - '.ost', model: (text =~ /modelFile\("\w+", "(.*?)"\)/)[0][1], query: new JsonSlurper().parseText(call.group(1)))
+            def c = new Case(name: f.name - '.ost', model: (text =~ /modelFile\("\w+", "(.*?)"\)/)[0][1], query: new JsonSlurper().parseText(call.group(1)), asJson: text.contains('\nexecuteJson('))
             if (error.find()) {
                 c.error = error.group(1)
+            } else if (c.asJson) {
+                c.json = new JsonSlurper().parseText((after =~ /(?s)> \{_\|(.*?)\|_} : string/)[0][1]) as Map<String, Object>
             } else {
                 def lines = after.readLines().findAll { it.startsWith('|') && it.endsWith('|') }.collect { it[1..-2].split(/\|/, -1)*.trim() }
                 c.columns = lines[0]
@@ -80,6 +86,13 @@ class Suite {
             if (at >= 0) left.remove(at)
             at >= 0
         }
+    }
+
+    /** what {@link XolveOssie#json} gives, as text and back, against what it must: columns in order, rows in any */
+    static boolean sameJson(Map<String, Object> got, Map<String, Object> expected) {
+        def given = new JsonSlurper().parseText(JsonOutput.toJson(got)) as Map<String, Object>
+        def rows = { Map<String, Object> j -> j.rows.collect { Map<String, Object> r -> r.collectEntries { k, v -> [k, v instanceof Number ? v as double : v] } }.countBy { it } }
+        given.keySet() == expected.keySet() && given.columns == expected.columns && rows(given) == rows(expected)
     }
 
     private static boolean cell(Object got, String expected) {

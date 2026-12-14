@@ -4568,10 +4568,16 @@ A relationship's cardinality is only the model's claim. If the customers table h
 counts that customer's orders twice. So each joined dataset's keys are checked first, at the cost of a GROUP
 BY for each join, and a repeated one is declined.
 
-**Checked.** `WideTableComplianceTest` runs Ossie's own suite, unchanged, at commit `ba526df` (13 December 2026,
-version 0.3.0.dev0). **All 53 cases pass**: 26 return rows, and 27 are questions that must be rejected with the right
-code. That is the whole suite for this layer, but not the whole language: any function below is still declined.
-The suite's tables have a few rows each, so `XolveOssieTest` (19 tests) compares with plain Groovy over 20,000: a chain
+**The JSON form.** `query` gives columns and rows by position, as SQL would, so two columns can have the same name. `json` gives
+the specification's JSON result binding: each column with its expression, and each row a map by name. There a column without an alias has its
+whole reference for a name (`orders.total_amount`), and two of the same name are an error.
+
+**Checked.** `WideTableComplianceTest` runs Ossie's own suite, unchanged, at commit `b8c7a8d` (15 December 2026,
+version 0.3.0.dev0), but for two old copies of cases that were renumbered. **Of its 61 cases, 58 pass** and 3 are declined, as the specification lets an engine do: 31 return rows, and 30 are questions that must be
+rejected with the right code. The 3 (a29 to a31, which came from here as Ossie's pull request 999) have customers with a key twice: an order should count
+once for each region its customer's rows are in, and Xolve says why it won't answer.
+That is the whole suite for this layer, but not the whole language: any function below is still declined.
+The suite's tables have a few rows each, so `XolveOssieTest` (27 tests) compares with plain Groovy over 20,000: a chain
 of datasets, a composite key, computed fields, sums past an INTEGER, repeated keys, two datasets with groups the other
 lacks, months and weeks, medians of each group. Leaving out any of five of the steps above makes a test fail. That found two wrong
 answers in Xolve itself, for large integers (§5d). Ossie's lists of valid and invalid expressions parse as they say.
@@ -4701,7 +4707,7 @@ the same to the last bit.
 `Gate` is a list of what may be handed over; all else is Xolve's. It leaves out, among others:
 * floating point, an outer join, `STDDEV`, a division inside a SUM, and any table but plain local Parquet files (a table format's deletes are its own scan's business);
 * two tables that both have a column of the same name that is read: jitSQL knows columns by name alone. `a.x < b.x` compared a column with itself, and `COUNT(x)` counted NULLs where another table of the
-  catalog had an `x`. So it is also given a catalog of just the query's own tables, and of them just the columns that are read.
+  catalog had an `x` ([jitSQL#2](https://github.com/beestream-ai/jitSQL/pull/2)). So it is also given a catalog of just the query's own tables, and of them just the columns that are read.
 
 jitSQL itself refuses a SUM or COUNT beside a MIN or MAX, and `<` on strings. And a query that gave more than 250,000 groups goes to Xolve from then on: jitSQL makes objects of each row of a result.
 

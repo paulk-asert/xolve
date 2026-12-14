@@ -316,7 +316,7 @@ Storage: Apache Iceberg, Apache Paimon, Apache Fluss, Apache Ignite, object stor
 ./gradlew :xolve-iceberg:icebergDemo -Pargs="rows=2000000"   # SQL over an Iceberg table, pruned, against Iceberg's own reader
 ./gradlew :xolve-paimon:paimonDemo -Pargs="rows=2000000"     # the same over a Paimon table, against Paimon's own reader
 ./gradlew :xolve-fluss:flussDemo                              # a Fluss log table (in-process cluster): Xolve over its Arrow batches, against its row scanner
-./gradlew :xolve-ossie:test                                   # Ossie's wide table compliance suite, all 53 cases
+./gradlew :xolve-ossie:test                                   # Ossie's wide table compliance suite, 61 cases
 ./gradlew :xolve-ignite:igniteDemo -Pargs="rows=3000000 nodes=3"   # a GROUP BY over an Ignite cache: Ignite's two SQL engines, and Xolve on each node
 ./gradlew :xolve-kafka:kafkaIcebergDemo                       # Avro records through Kafka and Iceberg's Kafka Connect sink (Docker), Xolve over the table
 ./gradlew :xolve-mcp:installDist                              # Xolve as an MCP server: then claude mcp add xolve -- <path>/xolve-mcp/build/install/xolve-mcp/bin/xolve-mcp sales=<path>/build/sales

@@ -88,8 +88,37 @@ class XolveOssie {
         query((Map<String, Object>) q)
     }
 
-    Answer query(Map<String, Object> q) {
+    Answer query(Map<String, Object> q) { answer(lower(q)) }
+
+    /**
+     * The answer as the specification's JSON result binding has it (its section 3.8.2), for JsonOutput: {@code columns}, each with
+     * its name, expression and name in SQL, and {@code rows}, each a map by name. A column without an alias is named
+     * by its whole reference, as the model spells it. Names must differ: {@code E_NAME_COLLISION}, if nothing else is wrong.
+     * A date or a time, which the specification leaves open, is an ISO string.
+     */
+    Map<String, Object> json(Map<String, Object> q) {
         def lowered = lower(q)
+        def named = entries(q, 'dimensions', 'field') + entries(q, 'metrics', 'metric')
+        List<Map<String, String>> columns = named.collect { Entry e ->
+            def m = model.resolveField(e.ref) ?: model.resolveMetric(e.ref)
+            String expression = (e.ref.size() == 2 ? [(String) model.datasets[e.ref[0]].yaml.name, m.name] : [m.name]).collect { declared(it) }.join('.')
+            [name: e.alias ? e.column : expression, expression: expression, sql_name: e.alias ? e.column : spelling(m.name)]
+        } as List<Map<String, String>>
+        // equal as they are written, or as identifiers: region and Region
+        Map<Object, Integer> seen = [:]
+        named.eachWithIndex { Entry e, int i ->
+            def before = [columns[i].name, e.alias ? [Expression.normalize(e.alias)] : e.ref].collect { Object key -> seen.putIfAbsent(key, i) }.find { it != null }
+            if (before != null) throw new OssieException('E_NAME_COLLISION', "columns ${before + 1} and ${i + 1} are both named ${columns[i].name} in the JSON result binding")
+        }
+        def rows = answer(lowered).rows.collect { List<Object> row ->
+            Map<String, Object> out = [:]
+            columns.eachWithIndex { Map<String, String> c, int i -> out[c.name] = row[i] instanceof java.time.temporal.Temporal ? row[i].toString() : row[i] }
+            out
+        }
+        [columns: columns, rows: rows] as Map<String, Object>
+    }
+
+    private Answer answer(Lowered lowered) {
         declining {
             lowered.joins.each { checkCardinality(it) }
             // one statement, however many SQL queries it takes: CURRENT_DATE and CURRENT_TIMESTAMP are the same in all of them
@@ -270,6 +299,8 @@ class XolveOssie {
     @CompileStatic
     private static class Entry {
         String text, column
+        /** as the query writes it, if it gives one */
+        String alias
         List<String> ref
     }
 
@@ -314,8 +345,14 @@ class XolveOssie {
                 alias = m.alias instanceof CharSequence ? m.alias.toString() : null
                 if (alias == null || Expression.reference(alias)?.size() != 1) throw invalid("$part: alias ${m.alias} isn't an identifier")
             }
-            new Entry(text: text, ref: ref, column: spelling(alias ?: text))
+            new Entry(text: text, ref: ref, alias: alias, column: spelling(alias ?: text))
         }
+    }
+
+    /** an identifier as the model declares it, in quotes only if it needs them */
+    private static String declared(String name) {
+        String value = Expression.normalize(name)
+        name.startsWith('"') && value ==~ /[A-Z_][A-Z0-9_]*/ ? value : name
     }
 
     /** the last identifier as the query spells it, without quotes */

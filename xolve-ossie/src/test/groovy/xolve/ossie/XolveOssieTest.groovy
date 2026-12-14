@@ -228,6 +228,39 @@ metrics:
                  { sum(it*.s_price.findAll { it != null && it > 50 }) }, { sum(it*.s_price) / it.size() }])
     }
 
+    /** the JSON result binding's names, for a model and queries that spell them in several ways */
+    @Test
+    void namesInTheJsonForm(@TempDir Path other) {
+        def model = OssieModel.parse('''
+version: 0.3.0.dev0
+name: lines
+datasets:
+  - name: '"Order Lines"'
+    source: lines
+    fields:
+      - {name: '"day sent"', expression: {sql: d}}
+      - {name: '"KIND"', expression: {sql: k}}
+    metrics:
+      - {name: total, expression: {sql: SUM(source.n)}}
+''')
+        def file = ParquetFiles.write(other.resolve('lines.parquet'), ParquetFiles.schema('message t { required int32 d (DATE); required binary k (UTF8); required int32 n; }'),
+                [[d: 20_000, k: 'a', n: 1], [d: 20_000, k: 'a', n: 2]].iterator())
+        def ossie = new XolveOssie(model).table('lines', file)
+        ossie.backend = Query.backend('cpu')
+        // quotes only where a name needs them, the model's spelling whatever the query's, and a date as text
+        assert ossie.json([dimensions: ['"Order Lines"."day sent"', '"Order Lines".kind'], metrics: ['"Order Lines".TOTAL', [metric: '"Order Lines".total', alias: 'Sum']]]) == [
+                columns: [[name: '"Order Lines"."day sent"', expression: '"Order Lines"."day sent"', sql_name: 'day sent'], [name: '"Order Lines".KIND', expression: '"Order Lines".KIND', sql_name: 'KIND'],
+                          [name: '"Order Lines".total', expression: '"Order Lines".total', sql_name: 'total'], [name: 'Sum', expression: '"Order Lines".total', sql_name: 'Sum']],
+                rows   : [['"Order Lines"."day sent"': '2024-10-04', '"Order Lines".KIND': 'a', '"Order Lines".total': 3, 'Sum': 3]]]
+        // the same as identifiers, though not as written; and the same as written, though not as identifiers
+        [['Amount', 'amount'], ['x', '"X"'], ['x', '"x"']].each { List<String> two ->
+            def e = assertThrows(OssieException) { ossie.json([metrics: two.collect { [metric: '"Order Lines".total', alias: it] }]) }
+            assert e.code == 'E_NAME_COLLISION' && e.message.contains('columns 1 and 2') : two
+        }
+        def quoted = assertThrows(OssieException) { ossie.json([dimensions: ['"Order Lines".kind'], metrics: ['"Order Lines".total', [metric: '"Order Lines".total', alias: '"""Order Lines"".total"']]]) }
+        assert quoted.code == 'E_NAME_COLLISION' && quoted.message.contains('columns 2 and 3')
+    }
+
     @Test
     void throughAChainOfDatasetsAndACompositeKey() {
         check([dimensions: ['cities.country', 'products.label'], metrics: ['sales.n', 'sales.revenue']],
