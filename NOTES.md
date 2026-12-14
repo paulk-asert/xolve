@@ -430,6 +430,9 @@ Answers that were wrong, and things that were refused or slow, with the day they
   * *§5h:* some conditions with a CASE gave the wrong answer for a NULL (Calcite's simplifier, below).
   * *§5zd:* a process kept every kernel it had compiled, about 30 KB each, and a test of thousands of random queries ran out of memory.
 
+* **15 December 2026**, later
+  * *§5h:* a scan looked its table up by the last part of its name. That was right while every table was registered by one name; with catalogs, a table could have stood in for another.
+
 ## Waiting on other projects
 
 Fixes and decisions elsewhere that Xolve works around or follows, as of 15 December 2026, and what to do here once they are released.

@@ -92,7 +92,8 @@ import java.util.function.UnaryOperator
  */
 @CompileStatic
 class XolveSql {
-    private final SchemaPlus schema = Frameworks.createRootSchema(true)
+    // not cached: a catalog's tables are as they are when a statement names them (CatalogSchema)
+    private final SchemaPlus schema = org.apache.calcite.jdbc.CalciteSchema.createRootSchema(true, false).plus()
     final Map<String, FileTable> tables = [:]
 
     /** every query's memory budget (see {@code Query.memory}); null: Xolve's default */
@@ -130,10 +131,12 @@ class XolveSql {
     public <T> T statement(Closure<T> body) {
         if (statementTime.get() != null) return body()
         statementTime.set(currentInstant())
+        lookedUp.set([:])
         try {
             body()
         } finally {
             statementTime.remove()
+            lookedUp.remove()
         }
     }
 
@@ -447,6 +450,41 @@ class XolveSql {
         this
     }
 
+    /** what the statement a thread is running has found in the catalogs: a table named twice is the same one, at the same snapshot */
+    private final ThreadLocal<Map<List<String>, Optional<Object>>> lookedUp = new ThreadLocal<>()
+    final Map<String, TableCatalog> catalogs = [:]
+    /** where a name is looked for first: a catalog, and perhaps a namespace of it */
+    private List<String> path = []
+
+    /**
+     * Every table of a catalog, by its full name: {@code lake.sales.orders} is {@code orders} in the namespace {@code sales}
+     * of the catalog registered as {@code lake}. Each query has the tables as the catalog has them then. See {@link #use}.
+     */
+    XolveSql catalog(String name, TableCatalog catalog) {
+        schema.add(name, new CatalogSchema(catalog, [], lookedUp))
+        catalogs[name] = catalog
+        this
+    }
+
+    /**
+     * Where names are looked for first: after {@code use('lake')} a query can say {@code sales.orders}, and after
+     * {@code use('lake', 'sales')}, {@code orders}. Full names and registered tables are still found; {@code use()} goes back to only those.
+     */
+    XolveSql use(String... path) {
+        if (path && !catalogs.containsKey(path[0])) throw new IllegalArgumentException("no catalog ${path[0]}; there are ${catalogs.keySet()}")
+        this.path = path.toList()
+        this
+    }
+
+    private SchemaPlus startingSchema() {
+        SchemaPlus from = schema
+        path.each { String name ->
+            from = from.getSubSchema(name)
+            if (from == null) throw new RexToXolve.Refused("no namespace $name in ${path.join('.')}")
+        }
+        from
+    }
+
     // ---- planning
 
     /** a query planned for Xolve: the device part as a Query, then host steps, then the output */
@@ -584,7 +622,9 @@ class XolveSql {
     }
 
     /** Calcite's logical plan for a query, after the rules that line it up for fusion */
-    RelNode rel(String sql) {
+    RelNode rel(String sql) { (RelNode) statement { optimized(sql) } }
+
+    private RelNode optimized(String sql) {
         // (the words without which no condition has to be kept: most queries are translated once)
         if (sql =~ /(?i)\b(CASE|COALESCE|NULLIF|TRUE|FALSE)\b/) {
             def written = translated(sql, false)
@@ -596,7 +636,7 @@ class XolveSql {
     /** the query in Calcite's algebra; {@code simplify}: with what it can work out, worked out */
     private RelNode translated(String sql, boolean simplify) {
         def config = Frameworks.newConfigBuilder()
-                .defaultSchema(schema)
+                .defaultSchema(startingSchema())
                 .typeSystem(TYPES)
                 // identifiers as written, matched case-insensitively; double quotes for quoting
                 .parserConfig(SqlParser.config().withLex(Lex.JAVA).withQuoting(org.apache.calcite.avatica.util.Quoting.DOUBLE_QUOTE)
@@ -872,9 +912,8 @@ class XolveSql {
     private Frame translate(RelNode rel, Plan plan) {
         switch (rel) {
             case TableScan:
-                def name = ((TableScan) rel).table.qualifiedName.last()
-                def table = tables[name] ?: tables.find { k, v -> k.equalsIgnoreCase(name) }?.value
-                if (table == null) throw new RexToXolve.Refused("table $name")
+                def table = ((TableScan) rel).table.unwrap(FileTable)
+                if (table == null) throw new RexToXolve.Refused("table ${((TableScan) rel).table.qualifiedName.join('.')}")
                 def scales = FileTable.scales(rel.rowType)
                 plan.query = Query.files(table.format, table.files as Object[]).sourceColumns(rel.rowType.fieldNames).decimals(scales)
                 plan.scales.putAll(scales)

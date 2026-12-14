@@ -98,7 +98,7 @@ class SqlToWayang {
 
         def scan = (TableScan) node
         String tableName = scan.table.qualifiedName.last()
-        def any = sql.tables[tableName] ?: sql.tables.find { k, v -> k.equalsIgnoreCase(tableName) }?.value
+        def any = scan.table.unwrap(xolve.sql.FileTable)
         // Wayang reads the table with its own Parquet source
         if (!(any instanceof ParquetTable)) throw new RexToXolve.Refused("Wayang's ParquetSource reads Parquet; $tableName is ${any?.format?.name}")
         ParquetTable table = (ParquetTable) any

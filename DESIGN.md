@@ -699,6 +699,12 @@ or a left join and `IS NULL` for `NOT EXISTS`. Then:
   renamed where a name is taken; an inner join's build key is the probe key, not carried twice;
 * a condition besides the key, across both sides, is a filter after the join (inner joins only).
 
+**Tables of a catalog** (`TableCatalog`, `CatalogSchema`). `sql.catalog('lake', catalog)` gives queries every table a catalog has, by its full name:
+`lake.sales.orders` is `orders` in the namespace `sales`. After `sql.use('lake', 'sales')`, `orders` will do. Nothing is listed or read until a query names
+it, and then it is asked for again in each statement, so a query has the table as it is now. Within a statement a table is looked up once:
+one that a query names twice, or that is planned twice, is at the same snapshot both times. Calcite's own cache of a schema's tables is off, as it would keep the first
+version for good. A scan uses the table that Calcite resolved, not one found by its last name, which a registered table can share.
+
 What a query computes is named `a0`, `e1` and so on, afresh in each query, skipping names its tables use. The names are in
 the kernels' source, which is what compiled kernels are kept by: names that counted on from one query to the next would have a query that is
 run again compile its kernels again (25 ms for TPC-H's q1).

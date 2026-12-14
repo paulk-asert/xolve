@@ -91,7 +91,10 @@ class Gate {
         needed.each { type(rel.rowType.fieldList[it].type, rel.rowType.fieldNames[it]) }
         switch (rel) {
             case TableScan:
-                String table = ((TableScan) rel).table.qualifiedName.last()
+                def names = ((TableScan) rel).table.qualifiedName
+                // a catalog's table, which one registered under its last name mustn't stand in for
+                if (names.size() > 1) throw no("${names.join('.')} is a catalog's table")
+                String table = names.last()
                 rows[table] = rel.rowType
                 read.computeIfAbsent(table) { new TreeSet<Integer>() }.addAll(needed)
                 break
