@@ -203,7 +203,8 @@ Query.parquet('build/sales')
   2.5 µs a call, every call: one such cast per row in the scan's null-handling loop made a native
   scan 19 times slower than the JVM's (§5zd). Per-value code keeps casts out of its loops: the
   `DeviceColumn` setters test with `instanceof`, and the decoder types the column's array once,
-  before the loop.
+  before the loop. An array's element handed on (`f(array[i])`) is such a cast as well, though one that is called
+  (`array[i].f()`) isn't, and so is each use of a variable that a closure or lambda took from around it (§5zm, `GroupRows`).
 * **Dynamic Groovy is not IEEE for boxed floats.** `0.0f != -0.0f` is true dynamically (it uses
   `equals`/`compareTo`) and false statically. The generated kernels are `@CompileStatic`, so they
   follow IEEE/SQL; the test oracle had to do the same.
@@ -2311,7 +2312,7 @@ Query.parquet('reviews').filter('stars <= 3')
 
 * **The SPI** (`SemanticClassifier`): a question, the labels and a batch of texts in; per text, a
   probability per label, or no answer. `ChatJudge` implements it, so Spring AI's and LangChain4j's
-  chat models classify with no adapter change. It asks for a JSON array of labels, one per text, and
+  chat models classify with no adapter change; LangChain4j's decision models do too, with a probability for each label. `ChatJudge` asks for a JSON array of labels, one per text, and
   asks each text on its own if the reply isn't exactly that. A reply that names no label, or more
   than one, is no answer; labels match case-insensitively, as whole words.
 * **jitLLM in-process** (`JitLlmJudge`): the labels are lettered options, and each text's
@@ -3463,8 +3464,9 @@ run on the CPU, as ROUND does (`HostMath`).
 | Xolve SQL directly | | 395 ms |
 
 The answers agree with Beam's own (within 2e-6). Xolve SQL directly is slower than `XolveRead`
-here: its GROUP BY on a string key hashes every row on one thread, while `XolveRead` runs a
-partial aggregate per file in parallel.
+here: its GROUP BY on a string key hashed every row on one thread, while `XolveRead` runs a
+partial aggregate per file in parallel. It has found its groups on several threads since 15 December 2026 (above); this
+table hasn't been measured again.
 
 ## 5zn. Built: Xolve as an MCP server for agents (`xolve-mcp`)
 
@@ -4749,9 +4751,10 @@ compiles its kernels: 0.2 to 0.8 s here, and 2.9 s for q3. They are kept on disk
 all the answers were right. A query that has failed is never given to jitSQL again, and has to be so: with TornadoVM 8.3.0 on Metal, a plan that found no room throws an exception the
 first time, and the next time it is run the JVM crashes.
 
-`JitsqlEngineTest` runs each query with jitSQL and without, and wants the same rows: 250 random ones each time (`-Prandom=3000 -Pseed=1` for others). Of 3,000, jitSQL did 2,383, and all 3,000 agreed. What they found:
+`JitsqlEngineTest` runs each query with jitSQL and without, and wants the same rows: 250 random ones each time (`-Prandom=3000 -Pseed=1` for others). Of 3,000, jitSQL did 2,383 and Xolve the rest, and the answers agreed on every
+one that could be compared: Xolve by itself refuses 29, such as products that might pass 64 bits by their types alone. What they found:
 * in jitSQL: an inner join whose key repeats on both sides failed the first time, as it should, and the second time left rows out without a word
-  ([jitSQL#1](https://github.com/beestream-ai/jitSQL/pull/1)). So a query that has failed here is never given to it again;
+  ([jitSQL#1](https://github.com/beestream-ai/jitSQL/pull/1), merged since). So a query that has failed here is never given to it again;
 * in Xolve SQL: a condition on one side of a join, used above it, failed (TPC-H's q14), and so did a join with a side that can have no rows. Both are mended.
 
 The module needs JDK 25, and jitSQL in `~/.m2` (its `build.gradle` says how), so it is only built where that is there, and isn't published. jitSQL was made with Calcite 1.36, and runs here with 1.41.

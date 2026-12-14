@@ -20,7 +20,7 @@ evaluationDependsOn(':xolve-sql')
 
 // jitSQL (beestream-ai/jitSQL, Apache-2.0) is not on Maven Central yet: build it locally, on a JDK 22+, with
 //   cd jitSQL && mvn install -DskipTests -Dtornadovm.version=8.3.0-jdk22plus -pl jitsql-calcite -am
-// once jitsql-runtime/pom.xml's tornado-cudf has that version too (it names 8.2.0, which isn't on Maven Central).
+// (from its commit 8ab34c4 of 14 December 2026 on: the ones before need TornadoVM built locally too).
 // It needs JDK 22+ and TornadoVM's -jdk22plus artifacts, so this module runs on JDK 25, like xolve-jitnn.
 def jitsqlVersion = '0.1.0-SNAPSHOT'
 def tornado22 = tornadoVersion.replace('-jdk21', '-jdk22plus')

@@ -20,8 +20,8 @@ import groovy.transform.CompileStatic
 /**
  * A model that puts each of a batch of texts into one of a fixed set of labels: what a semantic
  * classification asks ({@code Query.semanticClassify}). Adapters put a chat model behind it
- * ({@link ChatJudge}, so Spring AI's and LangChain4j's chat models), or a local one; the core
- * depends on none of them.
+ * ({@link ChatJudge}, so Spring AI's and LangChain4j's chat models), a decision model (LangChain4j's:
+ * see xolve-langchain4j), or a local one; the core depends on none of them.
  */
 @CompileStatic
 interface SemanticClassifier extends ParallelCalls {
