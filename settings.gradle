@@ -43,6 +43,11 @@ if (new File(System.getProperty('user.home'), '.m2/repository/ai/beestream/jitnn
     include 'xolve-jitnn'
 }
 
+// Xolve SQL's exact GROUP BYs run by jitSQL: needs jitSQL installed locally (ai.beestream.jitsql:*:0.1.0-SNAPSHOT) and JDK 25
+if (new File(System.getProperty('user.home'), '.m2/repository/ai/beestream/jitsql/jitsql-calcite/0.1.0-SNAPSHOT').exists()) {
+    include 'xolve-jitsql'
+}
+
 // Xolve under Spark SQL (a ColumnarRule extension, Gluten-style)
 include 'xolve-spark'
 

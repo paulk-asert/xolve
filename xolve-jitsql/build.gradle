@@ -1,0 +1,79 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+plugins { id 'groovy' }
+
+evaluationDependsOn(':xolve-sql')
+
+// jitSQL (beestream-ai/jitSQL, Apache-2.0) is not on Maven Central yet: build it locally, on a JDK 22+, with
+//   cd jitSQL && mvn install -DskipTests -Dtornadovm.version=8.3.0-jdk22plus -pl jitsql-calcite -am
+// once jitsql-runtime/pom.xml's tornado-cudf has that version too (it names 8.2.0, which isn't on Maven Central).
+// It needs JDK 22+ and TornadoVM's -jdk22plus artifacts, so this module runs on JDK 25, like xolve-jitnn.
+def jitsqlVersion = '0.1.0-SNAPSHOT'
+def tornado22 = tornadoVersion.replace('-jdk21', '-jdk22plus')
+
+repositories {
+    mavenLocal { content { includeGroup 'ai.beestream.jitsql' } }
+    mavenCentral()
+}
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(25) } }
+
+configurations {
+    tornadoRuntime
+}
+
+dependencies {
+    implementation rootProject
+    implementation project(':xolve-sql')
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    // its own Calcite is the older one Flink has; xolve-sql's is taken
+    implementation "ai.beestream.jitsql:jitsql-calcite:$jitsqlVersion"
+    implementation "ai.beestream.jitsql:jitsql-runtime:$jitsqlVersion"
+    implementation "ai.beestream.jitsql:jitsql-columnar:$jitsqlVersion"
+    implementation "io.github.beehive-lab:tornado-api:$tornado22"
+    testImplementation rootProject.project(':xolve-sql').sourceSets.test.output      // its Parquet writer
+    testImplementation "org.apache.parquet:parquet-hadoop:$parquetVersion"
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+
+    tornadoRuntime "io.github.beehive-lab:tornado-runtime:$tornado22"
+    tornadoRuntime "io.github.beehive-lab:tornado-drivers-${rootProject.ext.tornadoDriver}:$tornado22"
+}
+
+def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED',
+                '--add-modules', 'jdk.incubator.vector']
+
+tasks.named('test') {
+    useJUnitPlatform()
+    maxHeapSize = '4g'
+    jvmArgs jvmFlags
+    // -Prandom=5000 -Pseed=1: more random queries, or others
+    providers.gradleProperty('random').map { systemProperty 'xolve.random', it }.getOrNull()
+    providers.gradleProperty('seed').map { systemProperty 'xolve.seed', it }.getOrNull()
+}
+
+// some of TPC-H's queries by Xolve SQL, and with jitSQL for their GROUP BYs; TornadoVM is only for the GPU modes
+tasks.register('jitsqlBench', JavaExec) {
+    group = 'application'
+    description = 'TPC-H queries by Xolve SQL with and without jitSQL: -Pargs="dir=/path/to/tpch modes=cpu,cpu_resident,streamed,resident"'
+    mainClass = 'xolve.jitsql.JitsqlBench'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+    jvmArgs(jvmFlags + ['-Xmx12g', '-Dtornado.device.memory=8GB'])
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}

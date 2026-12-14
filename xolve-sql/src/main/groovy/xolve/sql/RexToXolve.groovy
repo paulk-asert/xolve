@@ -84,6 +84,8 @@ class RexToXolve {
 
     /** the columns that hold decimals as whole units, and their scales ({@link Decimals}); any other DECIMAL is in DOUBLE */
     Map<String, Integer> scales = [:]
+    /** the BOOLEAN columns that are numbers, 1 or 0 */
+    Set<String> flags = [] as Set
     /** the approximate search the last translation asked for, if any */
     VectorFunctions.Approximate approximate
 
@@ -120,6 +122,7 @@ class RexToXolve {
             case RexInputRef:
                 def ref = (RexInputRef) node
                 String column = names[ref.index], type = kernelType(ref.type)
+                if (type == 'bool' && column in flags) return new Typed(new Cmp('!=', new Col(column), new Lit(0, 'int')), type)
                 if (type != 'decimal') return new Typed(new Col(column), type)
                 return scales.containsKey(column) ? new Typed(new Col(column), type, scales[column]) : new Typed(new Col(column), 'double')
             case RexLiteral: return literal((RexLiteral) node)

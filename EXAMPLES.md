@@ -511,6 +511,18 @@ The data gives that region extra risk and the model has no region feature: compa
 expectations with outcomes, per segment, in the same query.
 [§5o](DESIGN.md#5o-built-analytics-and-ai-in-one-query-fraud-scoring)
 
+Xolve SQL can hand a GROUP BY that is exact (whole numbers, decimals, dates and strings) to another engine,
+jitSQL, and do the rest of the query itself:
+
+```groovy
+def sql = new XolveSql().table('lineitem', path).aggregates(new JitsqlEngine())
+sql.execute(q1).rows          // 24 ms, where Xolve alone takes 169: TPC-H's q1 at scale 1, on the CPU
+sql.explain(q1)               // Runs: jitSQL (CPU) does the GROUP BY and what is under it
+```
+
+The rows are the same to the last bit. What jitSQL doesn't take, Xolve runs, and `explain` gives the reason.
+[§5zzd](DESIGN.md#5zzd-built-exact-group-bys-by-jitsql-xolve-jitsql)
+
 Models from libraries run inside queries too: jitNN's k-means predicts over the Arrow buffers
 without copying, **157 ms** for 4M rows on Metal.
 [§5c](DESIGN.md#5c-built-jitnn-models-inside-queries-xolve-jitnn)

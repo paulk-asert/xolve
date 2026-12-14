@@ -182,6 +182,8 @@ Xolve is the engine they call for the work in the middle.
   Xolve's kernels.
 - **Ignite (a spike):** GROUP BYs run by Xolve on the nodes that hold a cache's partitions, and k-means
   by jitNN the same way, where Ignite's own machine learning library used to be.
+- **Calcite, with more than one engine under it:** Xolve SQL can offer a GROUP BY to another JVM engine, jitSQL,
+  which does the exact ones several times faster, with the same answers; Xolve does the rest.
 - **Pinot:** Xolve does the heavy work behind Pinot's user- and agent-facing analytics: it scores
   transactions with a fraud model and writes hourly rows with DataSketches sketches, which Pinot
   merges at query time in milliseconds, with answers that match Xolve's own.

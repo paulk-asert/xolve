@@ -62,13 +62,13 @@
       "id": "esql",
       "type": "frontend",
       "label": "Engines, by SQL",
-      "sublabel": "beam, wayang, hop, datafusion",
+      "sublabel": "beam, wayang, hop, datafusion, jitsql",
       "pos": [
-        580,
+        570,
         80
       ],
       "size": [
-        230,
+        250,
         64
       ],
       "icon": "none"

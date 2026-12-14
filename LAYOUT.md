@@ -61,6 +61,7 @@ Every module, in the groups of the [README's diagram](README.md#layout). The § 
 |---|---|
 | `xolve-beam/` | Xolve under Apache Beam: `XolveRead` (whole query per file, partial aggregates merged by Beam) and Beam SQL tables with filter push-down, see DESIGN.md §5i |
 | `xolve-wayang/` | Xolve as an Apache Wayang platform: Wayang places operators by cost, Xolve fuses its stages, see DESIGN.md §5g |
+| `xolve-jitsql/` | jitSQL doing Xolve SQL's exact GROUP BYs, with the filters and joins under them, on the CPU or a GPU (needs jitSQL installed locally and JDK 25), see DESIGN.md §5zzd |
 | `xolve-hop/` | Apache Hop (a spike): a Xolve query as a transform of a Hop pipeline, against Hop's own transforms, see DESIGN.md §5zs |
 | `xolve-datafusion/` | Apache DataFusion Java as a peer engine: DataFusion's SQL over Xolve tables (scans or whole Xolve queries), with filter pushdown and parallel partitions (by row group), see DESIGN.md §5n |
 

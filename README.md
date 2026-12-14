@@ -32,7 +32,7 @@ it, and [PITCH.md](PITCH.md) says why Apache projects might care.
 
 **Currently supported**: Apache Airflow, Arrow (including Flight SQL), Beam, Calcite, Celeborn, DataFusion, DataSketches, DolphinScheduler,
 Doris, Flink, Fluss, Gluten, Groovy, Hamilton, Hop, Iceberg, Ignite, Kafka, Kyuubi, OpenDAL, ORC, Ossie, Paimon, Parquet, Pinot, Sedona, Spark,
-Superset and Wayang; and LangChain4j, Spring AI, the Model Context Protocol (MCP), jitLLM, jitNN and TornadoVM.
+Superset and Wayang; and LangChain4j, Spring AI, the Model Context Protocol (MCP), jitLLM, jitNN, jitSQL and TornadoVM.
 
 <picture>
   <source srcset="docs/img/xolve-overview.svg" media="(prefers-color-scheme: light)">
@@ -203,7 +203,7 @@ in [EXAMPLES.md](EXAMPLES.md#why-a-query-runs-where-it-does).
 <!-- Drawn from docs/img/modules.json: docs/img/slim-archify.py says how to redraw it -->
 <picture>
   <source srcset="docs/img/modules.svg" media="(prefers-color-scheme: light)">
-  <img src="docs/img/modules-dark.svg" width="880" alt="Xolve's modules, with arrows to what each is built on. The core has the expressions, the kernel generator, the CPU and GPU backends and Parquet; it uses gpukernel, and xolve-groovy is on it. xolve-sql is on the core: Apache Calcite parses and plans, Xolve runs the plan. On xolve-sql: services (flight, kyuubi, ginq), agents and metrics (mcp, ossie, agent), engines (beam, wayang, hop, datafusion) and tables (iceberg, paimon, orc, kafka). On the core directly: engines (spark, gluten, flink), stores (fluss, ignite, pinot, opendal), models and AI (jitnn, jitllm, spring-ai, langchain4j) and scheduled jobs (airflow, dolphinscheduler).">
+  <img src="docs/img/modules-dark.svg" width="880" alt="Xolve's modules, with arrows to what each is built on. The core has the expressions, the kernel generator, the CPU and GPU backends and Parquet; it uses gpukernel, and xolve-groovy is on it. xolve-sql is on the core: Apache Calcite parses and plans, Xolve runs the plan. On xolve-sql: services (flight, kyuubi, ginq), agents and metrics (mcp, ossie, agent), engines (beam, wayang, hop, datafusion, jitsql) and tables (iceberg, paimon, orc, kafka). On the core directly: engines (spark, gluten, flink), stores (fluss, ignite, pinot, opendal), models and AI (jitnn, jitllm, spring-ai, langchain4j) and scheduled jobs (airflow, dolphinscheduler).">
 </picture>
 
 The core is in `src/main/groovy/xolve`; each module is a folder, `xolve-` and the name in the diagram. An engine, a
@@ -340,6 +340,12 @@ Orchestration: Apache DolphinScheduler (Apache Airflow: see xolve-airflow/README
 ```
 ./gradlew :xolve-dolphinscheduler:dolphinDemo   # the fraud workflow in DolphinScheduler (a standalone server in Docker, see DESIGN.md §5r)
 ./gradlew :xolve-hop:hopDemo -Pargs="rows=1000000 files=4"   # a GROUP BY on Hop's local engine: Hop's transforms against an XolveQuery transform (§5zs)
+```
+
+jitSQL for Xolve SQL's exact GROUP BYs (once jitSQL is in `~/.m2`, see DESIGN.md §5zzd):
+
+```
+./gradlew :xolve-jitsql:jitsqlBench -Pargs="dir=/path/to/tpch modes=cpu,cpu_resident"   # TPC-H queries with and without it
 ```
 
 jitNN models inside a query (once jitNN is in `~/.m2`, see DESIGN.md §5c):

@@ -311,7 +311,8 @@ class Query implements Cloneable {
         String name = options.name?.toString()
         if (name == null) {
             def first = build.files[0]
-            name = build.files.size() == 1 ? first.fileName.toString().replaceFirst(/\.[^.]+$/, '') : first.parent?.fileName?.toString() ?: 'build'
+            name = first == null ? 'build'                      // another engine's batches, or constant rows
+                    : build.files.size() == 1 ? first.fileName.toString().replaceFirst(/\.[^.]+$/, '') : first.parent?.fileName?.toString() ?: 'build'
         }
         steps << ([kind: 'join', build: build, probeKeys: probeKeys, buildKeys: buildKeys, type: type, columns: columns, name: name] as Map<String, Object>)
         this

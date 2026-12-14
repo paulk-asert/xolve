@@ -4681,14 +4681,63 @@ Each kernel also has its own copy of a zone's list, so tasks don't wait for each
   branches. Apache Burr covers agent and LLM state machines, Apache Wayang cross-platform
   placement (Xolve as a Wayang platform: §5g), and Apache Beam portable pipelines.
 
+## 5zzd. Built: exact GROUP BYs by jitSQL (xolve-jitsql)
+
+[jitSQL](https://github.com/beestream-ai/jitSQL) (Apache-2.0, by TornadoVM's lead) is a SQL engine whose operators are generated Java, compiled for the CPU with the Vector API or for a GPU by
+TornadoVM. It computes in whole numbers only: integers, decimals, dates and strings, no floating point. On the same files it was several times quicker than Xolve SQL, and
+`xolve-jitsql` puts it to work under Xolve SQL:
+
+```groovy
+new XolveSql().table('sales', path).aggregates(new JitsqlEngine())
+```
+
+**What it is given is a GROUP BY and what is under it**, not the query. `AggregateEngine` is a small interface in `xolve-sql`, which knows nothing of jitSQL: an engine is offered the aggregate, with its scan,
+filters, projections and joins, and may refuse it with a reason. The HAVING, the arithmetic over the results and the ORDER BY stay Xolve's, because there the two differ: in jitSQL
+a division by 0 is NULL (Xolve follows IEEE), and NULLs sort last whatever the query says. The sums come back exact, an AVG as a SUM and a COUNT, and Xolve rounds and divides them as it does its own. So an answer is
+the same to the last bit.
+
+**Xolve plans its own query as well**, and runs it when jitSQL refuses, or fails as it runs. `explain` says which engine does the work, and why not jitSQL if it doesn't.
+
+`Gate` is a list of what may be handed over; all else is Xolve's. It leaves out, among others:
+* floating point, an outer join, `STDDEV`, a division inside a SUM, and any table but plain local Parquet files (a table format's deletes are its own scan's business);
+* two tables that both have a column of the same name that is read: jitSQL knows columns by name alone. `a.x < b.x` compared a column with itself, and `COUNT(x)` counted NULLs where another table of the
+  catalog had an `x`. So it is also given a catalog of just the query's own tables, and of them just the columns that are read.
+
+jitSQL itself refuses a SUM or COUNT beside a MIN or MAX, and `<` on strings. And a query that gave more than 250,000 groups goes to Xolve from then on: jitSQL makes objects of each row of a result.
+
+TPC-H at scale 1, M4 Pro, JDK 25, from SQL text to rows (`./gradlew :xolve-jitsql:jitsqlBench -Pargs="dir=/path/to/tpch"`, median of 9 after 9 to warm up, ms):
+
+| | Xolve SQL | jitSQL, CPU | CPU, columns kept in memory | Metal GPU | GPU, kept on the device |
+|---|---|---|---|---|---|
+| q1 | 169 | 24 | 11 | 27 | 8 |
+| q3 | 211 | 64 | 80 | 82 | 59 |
+| q6 | 70 | 13 | 4 | 16 | 4 |
+| q12 | 191 | 18 | 6 | 23 | 10 |
+| q14 | 159 | 18 | 5 | 20 | 8 |
+| `SUM(l_quantity)` by `l_orderkey`, 1.5M groups | 214 | 210, by Xolve | 210 | 209 | 236 |
+
+Three of these read the files for each query, as Xolve does; the two that keep columns don't, so they compare with nothing here but each other. A query's first run takes longer, as jitSQL generates and
+compiles its kernels: 0.2 to 0.8 s here, and 2.9 s for q3. They are kept on disk for the next JVM (`~/.cache/jitsql`).
+
+**The GPU modes need `-Dtornado.device.memory`** (8GB here), and `JitsqlEngine` refuses them without it. With TornadoVM 8.3.0's default of 1 GB the JVM crashed in a write to the device in
+all six runs of these queries; with 8 GB it didn't in five. On the CPU, the default, none of this matters.
+
+`JitsqlEngineTest` runs each query with jitSQL and without, and wants the same rows: 250 random ones each time (`-Prandom=3000 -Pseed=1` for others). Of 3,000, jitSQL did 2,383, and all 3,000 agreed. What they found:
+* in jitSQL: an inner join whose key repeats on both sides failed the first time, as it should, and the second time left rows out without a word
+  ([jitSQL#1](https://github.com/beestream-ai/jitSQL/pull/1)). So a query that has failed here is never given to it again;
+* in Xolve SQL: a condition on one side of a join, used above it, failed (TPC-H's q14), and so did a join with a side that can have no rows. Both are mended.
+
+The module needs JDK 25, and jitSQL in `~/.m2` (its `build.gradle` says how), so it is only built where that is there, and isn't published. jitSQL was made with Calcite 1.36, and runs here with 1.41.
+
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zzc; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zzd; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
 1. **GPU hash aggregation** for keys without a small known range (the fused aggregate, §5d, covers
-   INT keys of up to 4096 values).
+   INT keys of up to 4096 values). jitSQL has one, and does exact GROUP BYs for Xolve SQL (§5zzd). Next there: its results as columns
+   (it makes rows), tables that aren't plain Parquet through its `TableSource`, and the HAVING with the aggregate when there are many groups.
 2. **Bigger units of GPU work:** per-backend batch sizes (1M rows suits the GPU and heavy CPU
    queries, §5t), several batches per `execute()`, and plan caching across queries (key: kernel
    source and capacity, with pooled batch buffers).

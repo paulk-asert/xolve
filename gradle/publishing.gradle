@@ -26,7 +26,7 @@ def unpublished = [
     'xolve-agent',      // a demo: no main classes
     'xolve-airflow',    // built as a Dag bundle, not a library
     // built against artifacts that are only in a local ~/.m2 (see settings.gradle)
-    'xolve-flink', 'xolve-jitnn', 'xolve-ginq'
+    'xolve-flink', 'xolve-jitnn', 'xolve-jitsql', 'xolve-ginq'
 ]
 
 allprojects { p ->

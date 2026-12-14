@@ -354,6 +354,10 @@ roadmap item 11 has what Xolve would need.
   each element, with what it needs in fields, and one flat array for numbers. `javap -c | grep invokedynamic` shows them. That took a top ten of 1.5M groups from 750 to 240 ms.
 * *§5zm: `Arrays.parallelSort` with a Comparator isn't stable, though documented to be* (nor is a parallel stream's `sorted`; JDK 17 to 27-ea). 300,000 records with 500 different
   keys had 44 out of order. A test with many equal keys found it; one with few would not have. Give each element its number if the order of equals matters.
+* *[§5zzd](DESIGN.md#5zzd-built-exact-group-bys-by-jitsql-xolve-jitsql): two engines that agree on the sums need not agree on what is done with them.* Division by 0, where NULLs sort and how an average is rounded all
+  differ between jitSQL and Xolve SQL. Handing over only the part that is exact, and keeping the rest, gave the same answers to the last bit.
+* *§5zzd: run what has failed a second time.* jitSQL checked a join's keys on a query's first run only, so the second gave a wrong answer. A test that runs each query once wouldn't see it.
+* *§5zzd: random queries against another engine test both.* They found two faults in Xolve SQL's joins that its own tests had not.
 * *§5zz: count rows, not refusals.* Aggregates above Spark's joins were the most common thing Xolve refused in
   TPC-H, and looked like the next thing to build. Spark's own row counts showed they hold almost no time.
   A profile that mixes runs with and without Xolve misleads as well: record one mode at a time.

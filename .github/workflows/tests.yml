@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # Runs Xolve's tests on Linux (Xolve's CPU backend: no GPU on the runner). Modules that need a local
-# build in ~/.m2 (xolve-flink: the gpu-offload Flink fork; xolve-jitnn: jitNN) aren't included there,
+# build in ~/.m2 (xolve-flink: the gpu-offload Flink fork; xolve-jitnn: jitNN; xolve-jitsql: jitSQL) aren't included there,
 # and tests that need a server (S3, DolphinScheduler) skip without one.
 name: Tests
 

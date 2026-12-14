@@ -258,6 +258,7 @@ class XolveSql {
     private RexToXolve rex(List<String> names, org.apache.calcite.rex.RexBuilder rb, Plan plan) {
         def r = new RexToXolve(names, rb)
         r.scales = plan.scales
+        r.flags = plan.flags
         r.zone = plan.zone
         r.now = statementTime.get()
         r.embedder = { RexCall c -> embedConstant(c) } as java.util.function.Function<RexCall, float[]>
@@ -461,6 +462,8 @@ class XolveSql {
         boolean aggregated
         /** the fields that hold decimals as whole units, and their scales ({@link Decimals}) */
         final Map<String, Integer> scales = [:]
+        /** the fields that hold a condition as 1 or 0: those that have come through a join */
+        final Set<String> flags = new HashSet<>()
         /** approximate similarities by the field that holds them: the ORDER BY's top-k probes the index */
         final Map<String, VectorFunctions.Approximate> approximate = [:]
         /** the session's time zone */
@@ -469,6 +472,8 @@ class XolveSql {
         List<String> columns
         List<SqlTypeName> types
         List<String> describe = []
+        /** the query's GROUP BY and what is under it, where another engine takes them; {@link #query} does if that fails */
+        AggregateEngine.Work taken
         /** for an EXPLAIN: the plan its rows are the text of */
         Plan explained
 
@@ -482,6 +487,7 @@ class XolveSql {
             if (explained != null) return explained.explain(backend)
             def host = this.host ? "\n  then, over the result's rows, on the JVM: ${this.host.collect { it.text.replaceFirst('^host ', '') }.join('; ')}" : ''
             String runs
+            if (taken != null) return "${explain()}\nRuns: ${taken.describe()}$host"
             try {
                 runs = "Runs ${checked { query.explain(backend) }}$host"
             } catch (RexToXolve.Refused e) {
@@ -901,6 +907,7 @@ class XolveSql {
                 plan.describe << "group by ${keys}: ${aggs.collect { "${it.fn}(${it.column ?: '*'}) AS ${it.alias}" }.join(', ')}".toString()
                 plan.fields = fields       // the device part ends here
                 plan.aggregated = true
+                if (engine != null && !plan.buildSide) offer(a, keys, aggs, frame.fields, plan)
                 return totals(a, frame.fields, new Frame(fields: fields, host: true), plan)
             case Join:
                 return join((Join) rel, plan)
@@ -936,6 +943,24 @@ class XolveSql {
         }
     }
 
+    private AggregateEngine engine
+
+    /** another engine to offer each query's GROUP BY to, with what is under it; null: none */
+    XolveSql aggregates(AggregateEngine engine) { this.engine = engine; this }
+
+    private void offer(Aggregate a, List<String> keys, List<HashAggregate.Agg> aggs, List<String> input, Plan plan) {
+        def at = a.groupSet.asList() + a.aggCallList.collect { it.argList ? it.argList[0] : null }
+        List<Integer> scales = at.collect { Integer i ->
+            i != null && a.input.rowType.fieldList[i].type.sqlTypeName == SqlTypeName.DECIMAL ? plan.scales[input[i]] : null
+        }
+        try {
+            plan.taken = engine.take(new AggregateEngine.Request(aggregate: a, tables: tables, keys: keys, aggs: aggs, scales: scales))
+            plan.describe << "${engine.name}: ${plan.taken.describe()}".toString()
+        } catch (Exception e) {                        // refused, or gone wrong: either way Xolve has a query of its own
+            plan.describe << "not ${engine.name}: ${e instanceof RexToXolve.Refused ? e.message : e}".toString()
+        }
+    }
+
     /** a decimal's aggregates are of its units: they were added exactly, and become the DOUBLE they stand for here */
     private Frame totals(Aggregate a, List<String> input, Frame frame, Plan plan) {
         int keys = a.groupSet.cardinality()
@@ -946,6 +971,18 @@ class XolveSql {
             def scale = plan.scales[input[call.argList[0]]]
             scale == null ? null : Decimals.over(new Col(frame.fields[i]), call.aggregation.kind in [SqlKind.VAR_SAMP, SqlKind.VAR_POP] ? 2 * scale : scale)
         }
+    }
+
+    /** a join's side: conditions (Calcite works one side's out below the join) as the numbers that columns hold */
+    private Frame flagged(Frame frame, RelDataType type, Plan plan) {
+        if (frame.host) return frame
+        def to = convert(frame, plan) { int i ->
+            if (type.fieldList[i].type.sqlTypeName != SqlTypeName.BOOLEAN || frame.fields[i] in plan.flags) return null
+            def condition = new Col(frame.fields[i])
+            new xolve.expr.Case([condition, new xolve.expr.Not(condition)] as List<Expr>, [new Lit(1, 'int'), new Lit(0, 'int')] as List<Expr>, null)
+        }
+        to.fields.eachWithIndex { String f, int i -> if (type.fieldList[i].type.sqlTypeName == SqlTypeName.BOOLEAN) plan.flags << f }
+        to
     }
 
     private Frame convert(Frame frame, Plan plan, Closure<Expr> value) {
@@ -979,7 +1016,10 @@ class XolveSql {
                     t = org.apache.arrow.vector.types.pojo.ArrowType.Utf8.INSTANCE; break
                 default:
                     // no rows (what WHERE FALSE leaves): any type will do, as there is nothing of it
-                    if (v.tuples.isEmpty() && f.type.sqlTypeName in [SqlTypeName.BIGINT, SqlTypeName.BOOLEAN]) {
+                    if (v.tuples.isEmpty() && f.type.sqlTypeName == SqlTypeName.BIGINT) {            // (but a join's key is a whole number)
+                        t = new org.apache.arrow.vector.types.pojo.ArrowType.Int(32, true); break
+                    }
+                    if (v.tuples.isEmpty() && f.type.sqlTypeName == SqlTypeName.BOOLEAN) {
                         t = new org.apache.arrow.vector.types.pojo.ArrowType.FloatingPoint(org.apache.arrow.vector.types.FloatingPointPrecision.DOUBLE); break
                     }
                     throw new RexToXolve.Refused("a constant of type ${f.type.sqlTypeName}")
@@ -1061,8 +1101,9 @@ class XolveSql {
 
         def probe = translate(probeRel, plan)
         if (probe.host) throw new RexToXolve.Refused('a join after a GROUP BY, ORDER BY or LIMIT')
+        probe = flagged(probe, probeRel.rowType, plan)
         def sub = new Plan(sql: plan.sql, buildSide: true, zone: plan.zone)
-        def build = translate(buildRel, sub)
+        def build = flagged(translate(buildRel, sub), buildRel.rowType, sub)
         if (sub.host) throw new RexToXolve.Refused('ORDER BY or LIMIT on the side of a join that is built into a table')
         List<String> probeKeys = pks.collect { int i -> probe.fields[i] }, buildKeys = bks.collect { int i -> build.fields[i] }
 
@@ -1081,6 +1122,7 @@ class XolveSql {
                 // a decimal is joined as the units it is in, unless a GROUP BY has made a DOUBLE of it
                 def scale = buildRel.rowType.fieldList[i].type.sqlTypeName == SqlTypeName.DECIMAL ? sub.scales[c] : null
                 if (scale == null) plan.scales.remove(out) else plan.scales[out] = scale
+                if (c in sub.flags) plan.flags << out
                 buildFields << out
             }
         }
@@ -1327,10 +1369,23 @@ class XolveSql {
         def finish = new Finished(outs)
         def asMap = new Mapped(groups == null ? [] : (0..<groups.outputs.size()).collect { int c -> new Named(groups.outputs[c], c) })
         new RootAllocator().withCloseable { BufferAllocator allocator ->
-            Operator root = Plan.checked { plan.query.build(backend, allocator) }
+            Operator root = null
+            DeviceBatch first = null
+            if (plan.taken != null) {
+                try {
+                    root = plan.taken.run(allocator)
+                    first = root.next()
+                } catch (RuntimeException e) {
+                    plan.describe << "${plan.taken.describe()} failed, so Xolve ran it: ${e.message}".toString()
+                    root?.close()
+                    root = null
+                }
+            }
+            if (root == null) root = Plan.checked { plan.query.build(backend, allocator) }
             try {
                 DeviceBatch b
-                while ((groups == null || !groups.enough) && (b = root.next()) != null) {
+                while ((groups == null || !groups.enough) && (b = first ?: root.next()) != null) {
+                    first = null
                     if (groups != null) {
                         fitting {
                             if (groups.sorts) groups.keep(b)

@@ -69,6 +69,48 @@ class JoinPlanTest {
         }
     }
 
+    /** Calcite works a condition on one side's columns out below the join: TPC-H's q14 tests a part's type so */
+    @Test
+    void conditionsWorkedOutBelowAJoin() {
+        def byKey = orders.collectEntries { [it.ok, it] }
+        def joined = lines.findAll { byKey.containsKey(it.lk) }.collect { byKey[it.lk] + [amount: it.amount] } as List<Map<String, Object>>
+        def one = { Map<String, Object> r -> r.note == null ? null : r.note.toString().startsWith('order 1') }
+        def from = 'FROM orders, lines WHERE lk = ok'
+        def run = { String q -> sql.execute(q, new CpuBackend()).rows }
+        // the side that is built into a table, where the condition is NULL for some rows, and the side that probes
+        assert run("SELECT SUM(CASE WHEN note LIKE 'order 1%' THEN amount ELSE 0 END) AS a, SUM(CASE WHEN NOT (note LIKE 'order 1%') THEN amount ELSE 0 END) AS b, COUNT(CASE WHEN amount > 50 THEN placed ELSE NULL END) AS c $from") ==
+                [[joined.findAll { one(it) }*.amount.sum() as long, joined.findAll { one(it) == false }*.amount.sum() as long, (long) joined.count { it.amount > 50 }]]
+        assert run("SELECT note LIKE 'order 1%' AS starts, COUNT(*) AS n $from GROUP BY note LIKE 'order 1%'") as Set ==
+                joined.countBy { one(it) }.collect { k, v -> [k, (long) v] } as Set
+        assert joined.any { one(it) == null }
+    }
+
+    /** another engine that is offered a GROUP BY: whatever goes wrong there, and whenever, the query is Xolve's */
+    @Test
+    void anEngineThatFails() {
+        def planning = [getName: { 'one' }, take: { AggregateEngine.Request r -> throw new IllegalStateException('lost') }] as AggregateEngine
+        def running = [getName: { 'two' }, take: { AggregateEngine.Request r ->
+            assert r.keys == ['placed'] && r.aggs*.fn == [xolve.ops.HashAggregate.Fn.COUNT_STAR] && r.fields.size() == 2
+            [describe: { 'two does it' }, run: { a -> throw new IllegalStateException('lost too') }] as AggregateEngine.Work
+        }] as AggregateEngine
+        def q = 'SELECT placed, COUNT(*) AS n FROM orders GROUP BY placed ORDER BY placed'
+        def want = sql.execute(q, new CpuBackend()).rows
+        assert want.size() > 500
+        [(planning): 'not one: java.lang.IllegalStateException: lost', (running): 'two does it failed, so Xolve ran it: lost too'].each { AggregateEngine engine, String said ->
+            def r = new XolveSql().table('orders', dir.resolve('orders.parquet')).aggregates(engine).execute(q, new CpuBackend())
+            assert r.rows == want && said in r.plan.describe : r.plan.describe
+        }
+        assert new XolveSql().table('orders', dir.resolve('orders.parquet')).aggregates(running).explain(q, new CpuBackend()).contains('Runs: two does it')
+    }
+
+    /** a condition that can't hold leaves no table there, only no rows */
+    @Test
+    void aSideWithoutRows() {
+        assert sql.execute('SELECT COUNT(*) AS n, SUM(placed) AS s FROM customers, orders WHERE ck = owner AND placed > 5 AND placed < 3', new CpuBackend()).rows == [[0L, null]]
+        assert sql.execute('SELECT COUNT(*) AS n, SUM(-owner + placed) AS s FROM orders WHERE placed > 5 AND placed < 3', new CpuBackend()).rows == [[0L, null]]
+        assert sql.execute("SELECT COUNT(*) AS n FROM customers, orders WHERE ck = owner AND segment = 'A' AND segment = 'B'", new CpuBackend()).rows == [[0L]]
+    }
+
     @Test
     void whatAJoinIsTakenToGive() {
         def rows = { String from -> XolveSql.rowEstimate(sql.rel("SELECT * FROM $from".toString())) }
