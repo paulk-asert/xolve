@@ -113,7 +113,26 @@ tasks.register('sparkDecimalGpu', JavaExec) {
     mainClass = 'xolve.spark.SparkDecimalTest'
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
-    jvmArgs(jvmFlags + extra)
+    jvmArgs(['-Dxolve.gpu.whenBusy=wait'] + jvmFlags + extra)
+}
+
+tasks.register('sparkTimeGpu', JavaExec) {
+    group = 'verification'
+    description = 'Checks dates and times on TornadoVM against Spark alone, in two time zones (no fp64 needed)'
+    mainClass = 'xolve.spark.SparkTimeTest'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = java21
+    jvmArgs(['-Dxolve.gpu.whenBusy=wait'] + jvmFlags + extra)
+}
+
+tasks.register('sparkTimeBench', JavaExec) {
+    group = 'application'
+    description = 'Dates and times over 20M rows: Spark alone, and Xolve on the CPU and by default: -Pargs="/path/for/data"'
+    mainClass = 'xolve.spark.SparkTimeBench'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = java21
+    jvmArgs(jvmFlags + extra + ['-Xmx8g'])
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
 }
 
 tasks.register('sparkVectorBench', JavaExec) {

@@ -76,6 +76,9 @@ class TimeFn {
         unit in TIME_PARTS ? momentLike(start, moment, zone) : TimeFn.moment(start, zone)
     }
 
+    /** the same, but a day too starts at the midnight with the moment's own offset, as Spark's and java.time's do */
+    static Expr truncMomentLike(String unit, Expr moment, String zone) { momentLike(trunc(unit, local(moment, zone)), moment, zone) }
+
     /** as {@link #add}: hours and shorter units are so much later; days and longer ones move the date, and keep the time the clock shows */
     static Expr addMoment(String unit, long n, Expr moment, String zone) {
         if (unit in TIME_PARTS) return instant(new LongArith('+', moment, new Lit(Math.multiplyExact(LENGTHS[unit], n), 'long')))

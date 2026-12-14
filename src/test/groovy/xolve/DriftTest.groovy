@@ -16,6 +16,17 @@ import org.junit.jupiter.api.Test
  * (Exprs.model) are allowed by default.
  */
 class DriftTest {
+    /** what of a kernel's cost is for dates and times */
+    @Test
+    void dateWorkIsCountedApart() {
+        def hour = xolve.expr.TimeFn.part('hour', xolve.expr.TimeFn.local(new xolve.expr.Col('ts'), 'America/New_York'))
+        def sin = new xolve.expr.Call('sin', [(xolve.expr.Expr) new xolve.expr.Col('x')])
+        def both = new xolve.expr.Arith('*', new xolve.expr.Cast(hour, 'float'), sin)
+        int all = xolve.codegen.KernelGenerator.cost(both), times = xolve.codegen.KernelGenerator.timeCost(both)
+        assert times > 20 && all - times < 25 && all - times >= 17
+        assert xolve.codegen.KernelGenerator.timeCost(sin) == 0 && xolve.codegen.KernelGenerator.timeCost(null) == 0
+    }
+
     @Test
     void aUsersTrigFunctionDrifts() {
         assert KernelGenerator.drift(ExprParser.parse('sin(price) * 2 + qty')) == 'sin'

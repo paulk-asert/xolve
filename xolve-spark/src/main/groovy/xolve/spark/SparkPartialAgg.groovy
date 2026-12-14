@@ -30,6 +30,8 @@ import org.apache.spark.sql.types.LongType
 import org.apache.spark.sql.types.LongType$
 import org.apache.spark.sql.types.StringType
 import org.apache.spark.sql.types.StructType
+import org.apache.spark.sql.types.TimestampNTZType
+import org.apache.spark.sql.types.TimestampType
 import org.apache.spark.sql.vectorized.ColumnVector
 import org.apache.spark.unsafe.types.UTF8String
 import xolve.io.StringCodes
@@ -145,13 +147,16 @@ class SparkPartialAgg implements Serializable {
     }
 
     private static boolean isKeyType(DataType t) {
-        t instanceof IntegerType || t instanceof DateType || t instanceof LongType || t instanceof StringType ||
+        t instanceof IntegerType || t instanceof DateType || isLong(t) || t instanceof StringType ||
                 t instanceof DecimalType && ((DecimalType) t).precision() <= Decimal.MAX_LONG_DIGITS()
     }
 
     private static boolean isNumber(DataType t) {
         t instanceof FloatType || t instanceof DoubleType || t instanceof IntegerType || t instanceof LongType
     }
+
+    /** a whole number in 64 bits: a timestamp is one */
+    private static boolean isLong(DataType t) { t instanceof LongType || t instanceof TimestampType || t instanceof TimestampNTZType }
 
     private static boolean isFloating(DataType t) { t instanceof FloatType || t instanceof DoubleType }
 
@@ -172,7 +177,8 @@ class SparkPartialAgg implements Serializable {
             if (decimal == null) throw new Refused("${f.prettyName()} is not one Xolve aggregates")
             return new Agg(kind: decimal, cols: [c] as int[], input: t)
         }
-        if (!isNumber(t)) throw new Refused("${f.sql()} over ${t.simpleString()}")
+        boolean time = t instanceof DateType || isLong(t) && !(t instanceof LongType)
+        if (!isNumber(t) && !(time && (f instanceof Min || f instanceof Max))) throw new Refused("${f.sql()} over ${t.simpleString()}")
         Kind kind
         if (f instanceof Sum) kind = isFloating(t) ? Kind.SUM_DOUBLE : Kind.SUM_LONG
         else if (f instanceof Average) kind = Kind.AVG
@@ -283,7 +289,7 @@ class SparkPartialAgg implements Serializable {
         private static Object key(ColumnVector cv, DataType t, int r) {
             if (cv.isNullAt(r)) return null
             if (t instanceof StringType) return cv.getUTF8String(r)
-            if (t instanceof LongType) return cv.getLong(r)
+            if (isLong(t)) return cv.getLong(r)
             if (t instanceof DecimalType) return Decimal.createUnsafe(XolveBatchIterator.unscaled(cv, r, (DecimalType) t), ((DecimalType) t).precision(), ((DecimalType) t).scale())
             cv.getInt(r)
         }
@@ -350,7 +356,7 @@ class SparkPartialAgg implements Serializable {
                 for (int i = 0; i < n; i++) { int r = sel == null ? i : sel[i]; dv[i] = anyNull && nv[i] ? 0d : (double) cv.getFloat(r) }
             } else if (t instanceof DoubleType) {
                 for (int i = 0; i < n; i++) { int r = sel == null ? i : sel[i]; dv[i] = anyNull && nv[i] ? 0d : cv.getDouble(r) }
-            } else if (t instanceof LongType) {
+            } else if (isLong(t)) {
                 for (int i = 0; i < n; i++) { int r = sel == null ? i : sel[i]; lv[i] = anyNull && nv[i] ? 0L : cv.getLong(r) }
             } else {
                 for (int i = 0; i < n; i++) { int r = sel == null ? i : sel[i]; lv[i] = anyNull && nv[i] ? 0L : (long) cv.getInt(r) }
@@ -588,7 +594,7 @@ class SparkPartialAgg implements Serializable {
                     }
                 }
             } else {
-                boolean lg = kt instanceof LongType
+                boolean lg = isLong(kt)
                 if (kt instanceof DecimalType) {
                     for (int i = 0; i < n; i++) {
                         int r = sel == null ? i : sel[i]
@@ -724,7 +730,7 @@ class SparkPartialAgg implements Serializable {
                                 if (!h) v[p++] = null
                                 else if (agg.input instanceof FloatType) v[p++] = (float) d[a][g]
                                 else if (agg.input instanceof DoubleType) v[p++] = d[a][g]
-                                else if (agg.input instanceof LongType) v[p++] = l[a][g]
+                                else if (isLong(agg.input)) v[p++] = l[a][g]
                                 else v[p++] = (int) l[a][g]
                         }
                     }

@@ -181,7 +181,7 @@ tasks.register('testGpu', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(arrowOpens + jvmExtra)
-    finalizedBy 'testFusionGpu', 'testJoinGpu', 'testVectorGpu', 'testDatesGpu', 'testTimesGpu', 'testZonesGpu', 'testRoundGpu', 'testBigintGpu'
+    finalizedBy 'testFusionGpu', 'testJoinGpu', 'testVectorGpu', 'testDatesGpu', 'testTimesGpu', 'testZonesGpu', 'testSharedGpu', 'testRoundGpu', 'testBigintGpu'
 }
 
 tasks.register('testFusionGpu', JavaExec) {
@@ -218,6 +218,15 @@ tasks.register('testTimesGpu', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(arrowOpens + jvmExtra + ['-Xmx4g', '-Dxolve.minGpuCost=0'])
+}
+
+tasks.register('testSharedGpu', JavaExec) {
+    group = 'verification'
+    description = "Queries on several threads that share buffers on TornadoVM ($tornadoDriver), each ending while others run"
+    mainClass = 'xolve.DeviceGateTest'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = java21
+    jvmArgs(arrowOpens + jvmExtra + ['-Xmx4g'])
 }
 
 tasks.register('testZonesGpu', JavaExec) {

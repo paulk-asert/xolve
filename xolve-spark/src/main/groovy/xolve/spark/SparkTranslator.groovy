@@ -9,6 +9,9 @@ import xolve.expr.Arith
 import xolve.expr.Case
 import xolve.expr.Cast as XCast
 import xolve.expr.Cmp
+import xolve.expr.DateFn
+import xolve.expr.Rewrites
+import xolve.expr.TimeFn
 import xolve.expr.Col
 import xolve.expr.Expr
 import xolve.expr.Functions
@@ -42,6 +45,10 @@ import scala.jdk.javaapi.CollectionConverters
  * A DECIMAL is computed as its unscaled value, in 64-bit whole numbers: exactly, or not at all. The
  * batch's largest values say whether that is enough ({@link xolve.expr.LongBounds}); if not, Spark evaluates the
  * batch (§5zz).
+ * <p>
+ * Dates and times (YEAR, HOUR, DATE_TRUNC, DATE_ADD, ts + INTERVAL, CAST between them) are whole-number
+ * arithmetic too, by the clock of the expression's own time zone ({@link xolve.expr.ZoneTable}). A batch with
+ * one past the year 9999 is evaluated by Spark.
  * <p>
  * Floating point comparisons use Spark's total order (NaN = NaN, NaN above everything).
  * <p>
@@ -159,6 +166,15 @@ class SparkTranslator {
                 t.computed["o$j".toString()] = v.expr
                 return
             }
+            if (e.dataType() instanceof IntegerType || isTime(e.dataType())) {
+                // a part of a date, a date, or a time that the kernel works out: whole numbers, written as they are
+                def v = tr.expr(e)
+                boolean whole = v.type == 'int' ? v.expr instanceof DateFn || TimeFn.isWhole(v.expr) : v.type == 'long' && t.exact && !(v.expr instanceof Lit)
+                if (!whole) throw new Refused("computed column of type ${e.dataType().simpleString()}")
+                t.passthrough << -1
+                t.computed["o$j".toString()] = v.expr
+                return
+            }
             String want = kernelType(e.dataType())
             if (!(want in ['float', 'double', 'bool'])) throw new Refused("computed column of type ${e.dataType().simpleString()}")
             t.passthrough << -1
@@ -193,9 +209,13 @@ class SparkTranslator {
                 t instanceof DateType || t instanceof TimestampType || t instanceof TimestampNTZType || t instanceof DecimalType
     }
 
+    private static boolean isStamp(DataType t) { t instanceof TimestampType || t instanceof TimestampNTZType }
+
+    private static boolean isTime(DataType t) { t instanceof DateType || isStamp(t) }
+
     static String kernelType(DataType t) {
         t instanceof FloatType ? 'float' : t instanceof DoubleType ? 'double' : t instanceof IntegerType || t instanceof DateType ? 'int' :
-                t instanceof LongType ? 'long' : t instanceof BooleanType ? 'bool' : null
+                t instanceof LongType || isStamp(t) ? 'long' : t instanceof BooleanType ? 'bool' : null
     }
 
     // ---- expressions ----
@@ -326,6 +346,7 @@ class SparkTranslator {
             case org.apache.spark.sql.catalyst.expressions.Cast:
                 def c = (org.apache.spark.sql.catalyst.expressions.Cast) e
                 def from = c.child()
+                if (isTime(from.dataType()) || isTime(e.dataType())) return castTime(c)
                 if (e.dataType() instanceof LongType && from.dataType() instanceof IntegerType) return fit(expr(from), 'long')
                 if (!(out in ['float', 'double'])) throw new Refused("CAST to ${e.dataType().simpleString()}")
                 if (from instanceof Literal && from.dataType() instanceof DecimalType) {
@@ -335,6 +356,37 @@ class SparkTranslator {
                 def v = expr(from)
                 if (v.type == 'bool') throw new Refused('CAST from BOOLEAN')
                 return fit(v, out)
+            case Hour: return timePart('hour', e)
+            case Minute: return timePart('minute', e)
+            case Second: return timePart('second', e)
+            case Year: return datePart('year', e)
+            case YearOfWeek: return datePart('isoyear', e)
+            case Quarter: return datePart('quarter', e)
+            case Month: return datePart('month', e)
+            case DayOfMonth: return datePart('day', e)
+            case DayOfYear: return datePart('dayofyear', e)
+            case WeekOfYear: return datePart('week', e)
+            case WeekDay: return weekday(e, 0L)
+            case DayOfWeek: return weekday(e, 2L)
+            case TruncDate: return new Typed(DateFn.trunc(unit(((TruncDate) e).format(), ['year', 'quarter', 'month', 'week'], e), date(((TruncDate) e).date())), 'int')
+            case TruncTimestamp:
+                def tt = (TruncTimestamp) e
+                String unit = unit(tt.format(), ['year', 'quarter', 'month', 'week', 'day', 'hour', 'minute', 'second'], e)
+                def at = stamp(tt.timestamp())
+                // where a clock shows a midnight twice: Spark takes a day back by the offset the time had, as an hour, and which
+                // midnight a month starts at depends on its version
+                boolean first = unit in ['year', 'quarter', 'month', 'week'] && FirstMidnight.MONTHS
+                return time(first ? TimeFn.truncMoment(unit, at, zone(e, tt.timestamp())) : TimeFn.truncMomentLike(unit, at, zone(e, tt.timestamp())))
+            case DateAdd: return new Typed(DateFn.add('day', count(((DateAdd) e).days(), e), date(((DateAdd) e).startDate())), 'int')
+            case DateSub: return new Typed(DateFn.add('day', -count(((DateSub) e).days(), e), date(((DateSub) e).startDate())), 'int')
+            case DateDiff: return new Typed(DateFn.diff('day', date(((DateDiff) e).startDate()), date(((DateDiff) e).endDate())), 'int')
+            case AddMonths: return new Typed(DateFn.add('month', count(((AddMonths) e).numMonths(), e), date(((AddMonths) e).startDate())), 'int')
+            case DateAddYMInterval: return new Typed(DateFn.add('month', count(((DateAddYMInterval) e).interval(), e), date(((DateAddYMInterval) e).date())), 'int')
+            case LastDay: return new Typed(DateFn.add('day', -1, DateFn.add('month', 1, DateFn.trunc('month', date(((LastDay) e).startDate())))), 'int')
+            case TimestampAddYMInterval:
+                def ym = (TimestampAddYMInterval) e
+                return time(TimeFn.addMoment('month', count(ym.interval(), e), stamp(ym.timestamp()), zone(e, ym.timestamp())))
+            case TimestampAddInterval: return plusInterval((TimestampAddInterval) e)
             case Sqrt: return fn('sqrt', e, out)
             case Exp: return fn('exp', e, out)
             case Pow: return fn('pow', e, out)
@@ -363,6 +415,114 @@ class SparkTranslator {
                 if (e.getClass().name.startsWith(SEDONA)) return spatial(e)
                 throw new Refused("${e.prettyName().toUpperCase()} is not supported")
         }
+    }
+
+    // ---- dates and times: a day count and microseconds, whole numbers in 64 bits (§5zzc) ----
+
+    /** the zone an expression goes by: its own, the session's; a TIMESTAMP_NTZ is what it says, as at UTC */
+    private static String zone(Expression e, Expression of) {
+        of.dataType() instanceof TimestampNTZType ? 'UTC' : ((TimeZoneAwareExpression) e).zoneId().id
+    }
+
+    /** a time as the count Spark's own columns hold: TimeFn's types are of Xolve's columns */
+    private Typed time(Expr e) { t.exact = true; new Typed(untyped(e), 'long') }
+
+    private static Expr untyped(Expr e) {
+        Rewrites.transform(e) { Expr n -> n instanceof XCast && ((XCast) n).type in ['timestamp', 'instant'] ? new XCast(untyped(((XCast) n).operand), 'long') : null }
+    }
+
+    /**
+     * Whether this Spark's DATE_TRUNC to a month (or a week, quarter or year) is to the first midnight of its first day
+     * where the clock shows two, as 4.2's is. 4.3's goes by the offset of the time, so it can be the second. Asked once
+     * of Spark itself, in a zone and month where they differ.
+     */
+    @CompileStatic
+    private static class FirstMidnight {
+        static final boolean MONTHS = ask()
+
+        private static boolean ask() {
+            def utils = Class.forName('org.apache.spark.sql.catalyst.util.DateTimeUtils$').getField('MODULE$').get(null)
+            def call = { String name, Object... args -> org.codehaus.groovy.runtime.InvokerHelper.invokeMethod(utils, name, args) }
+            def noon = java.time.Instant.parse('2026-11-01T17:00:00Z')
+            def level = call('parseTruncLevel', org.apache.spark.unsafe.types.UTF8String.fromString('MONTH'))
+            (long) call('truncTimestamp', TimeFn.micros(noon), level, java.time.ZoneId.of('America/Havana')) == TimeFn.micros(java.time.Instant.parse('2026-11-01T04:00:00Z'))
+        }
+    }
+
+    private Expr stamp(Expression e) {
+        if (!isStamp(e.dataType())) throw new Refused("${e.sql()} of type ${e.dataType().simpleString()}, not a TIMESTAMP")
+        expr(e).expr
+    }
+
+    private Expr date(Expression e) {
+        if (!(e.dataType() instanceof DateType)) throw new Refused("${e.sql()} of type ${e.dataType().simpleString()}, not a DATE")
+        t.exact = true
+        expr(e).expr
+    }
+
+    private Typed timePart(String part, Expression e) {
+        def child = CollectionConverters.asJava(e.children())[0]
+        new Typed(time(TimeFn.part(part, TimeFn.local(stamp(child), zone(e, child)))).expr, 'int')
+    }
+
+    private Typed datePart(String part, Expression e) { new Typed(DateFn.part(part, date(CollectionConverters.asJava(e.children())[0])), 'int') }
+
+    /** the days since the week began: on Monday, counted from 0 (WEEKDAY), or with 2, on Sunday, from 1 (DAYOFWEEK) */
+    private Typed weekday(Expression e, long sunday) {
+        Expr iso = new XCast(datePart('isodow', e).expr, 'long'), week = new Lit(7L, 'long')
+        // Monday 1 to Sunday 7: less 1; or Sunday 7 as 1, and one more than the rest
+        Expr day = sunday == 0L ? new LongArith('-', iso, new Lit(1L, 'long'))
+                : new LongArith('+', new LongArith('-', iso, new LongArith('*', new xolve.expr.FloorDiv(iso, 7L), week)), new Lit(1L, 'long'))
+        new Typed(new XCast(day, 'int'), 'int')
+    }
+
+    private static final Map<String, String> UNITS = [yyyy: 'year', yy: 'year', mon: 'month', mm: 'month', dd: 'day']
+
+    private static String unit(Expression format, List<String> known, Expression where) {
+        String f = stringLiteral(format)?.toLowerCase(Locale.ROOT)
+        String unit = UNITS[f] ?: f
+        if (!(unit in known)) throw new Refused("${where.prettyName().toUpperCase()} to ${format.sql()}")
+        unit
+    }
+
+    /** a constant number of days or months */
+    private static int count(Expression e, Expression where) {
+        def v = e instanceof Literal ? ((Literal) e).value() : null
+        if (!(v instanceof Number) || Math.abs(((Number) v).longValue()) > 1_000_000L) throw new Refused("${where.prettyName().toUpperCase()} by ${e.sql()}")
+        ((Number) v).intValue()
+    }
+
+    /** months, then days, then the rest, as Spark does: each 24 hours of a day-time interval are a day, by the zone's calendar */
+    private Typed plusInterval(TimestampAddInterval e) {
+        def value = e.interval() instanceof Literal ? ((Literal) e.interval()).value() : null
+        long months = 0L, days = 0L, micros
+        if (value instanceof Long) { days = ((long) value).intdiv(TimeFn.DAY) as long; micros = (long) value - days * TimeFn.DAY }
+        else if (value instanceof org.apache.spark.unsafe.types.CalendarInterval) {
+            def i = (org.apache.spark.unsafe.types.CalendarInterval) value
+            months = i.months; days = i.days; micros = i.microseconds
+        } else throw new Refused("an INTERVAL that isn't a constant: ${e.sql()}")
+        if (Math.abs(months) > 1_000_000L || Math.abs(days) > 1_000_000L) throw new Refused("so long an INTERVAL: ${e.sql()}")
+        String zone = zone(e, e.start())
+        Expr at = stamp(e.start())
+        if (months != 0L) at = TimeFn.addMoment('month', months, at, zone)
+        if (days != 0L) at = TimeFn.addMoment('day', days, at, zone)
+        time(TimeFn.addMicrosTo(micros, at))
+    }
+
+    private Typed castTime(org.apache.spark.sql.catalyst.expressions.Cast c) {
+        def from = c.child().dataType(), to = c.dataType()
+        String zone = ((TimeZoneAwareExpression) c).timeZoneId().isDefined() ? c.zoneId().id : null
+        boolean needs = from instanceof TimestampType || to instanceof TimestampType
+        if (needs && zone == null) throw new Refused("${c.sql()} with no time zone")
+        if (to instanceof DateType && isStamp(from)) {
+            def at = stamp(c.child())
+            return new Typed(time(TimeFn.date(from instanceof TimestampNTZType ? at : TimeFn.local(at, zone))).expr, 'int')
+        }
+        if (to instanceof TimestampType && from instanceof TimestampNTZType) return time(TimeFn.moment(stamp(c.child()), zone))
+        if (to instanceof TimestampType && from instanceof DateType) return time(TimeFn.moment(TimeFn.ofDate(date(c.child())), zone))
+        if (to instanceof TimestampNTZType && from instanceof TimestampType) return time(TimeFn.local(stamp(c.child()), zone))
+        if (to instanceof TimestampNTZType && from instanceof DateType) return time(TimeFn.ofDate(date(c.child())))
+        throw new Refused("CAST from ${from.simpleString()} to ${to.simpleString()}")
     }
 
     // ---- Spark 4.3's vector functions: an ARRAY<FLOAT> column against a constant (§5zv) ----

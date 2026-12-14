@@ -5,6 +5,7 @@ import org.apache.spark.sql.catalyst.expressions.Attribute
 import org.apache.spark.sql.catalyst.expressions.Expression
 import org.apache.spark.sql.catalyst.expressions.NamedExpression
 import xolve.codegen.KernelGenerator
+import xolve.expr.Expr
 import xolve.exec.TornadoBackend
 
 import org.apache.arrow.memory.RootAllocator
@@ -71,7 +72,7 @@ class XolvePlanning {
                                boolean allowDrift = false) {
         def d = decide(projectList, condition, input, ansi, backend, minCost, allowDrift)
         if (!d.accepted) return d
-        String problem = scanProblem ?: d.translation.exact ? "DECIMAL arithmetic may need Spark's evaluation of a batch" : problemReading(input, files)
+        String problem = scanProblem ?: d.translation.exact ? "whole-number arithmetic (a DECIMAL's, a time's) may need Spark's evaluation of a batch" : problemReading(input, files)
         if (problem) {
             log("  ...over Spark's scan: $problem")
             return d
@@ -101,6 +102,8 @@ class XolvePlanning {
         null
     }
 
+    private static final int TIMES_FLOOR = 10
+
     static Decision decide(List<NamedExpression> projectList, Expression condition, List<Attribute> input,
                            boolean ansi, String backend, int minCost, boolean allowDrift = false) {
         try {
@@ -120,6 +123,10 @@ class XolvePlanning {
             if (!kernel.gpuCapable) return refuse('too many columns for one TornadoVM task')
             if (kernel.usesDouble && !fp64()) return refuse("the expression computes in DOUBLE and the device has no fp64${vectors ? ' (spark.xolve.allowDrift=true computes vector similarities in float; spark.xolve.backend=cpu is exact)' : ''}")
             if (kernel.costPerRow < minCost) return refuse("cost/row ${kernel.costPerRow} is below spark.xolve.minCost=$minCost: Spark's codegen is faster")
+            // dates and times aren't a reason to take work from Spark: they are read through its scan, in batches too small to be
+            // worth a device unless there is much else to do to each row (SparkTimeBench, §5zzc)
+            int times = KernelGenerator.timeCost(t.filter) + (int) t.computed.values().sum(0) { Expr e -> KernelGenerator.timeCost(e) }
+            if (times > 0 && kernel.costPerRow - times < TIMES_FLOOR * minCost) return refuse("cost/row ${kernel.costPerRow}, ${times} of it for dates and times: with those, less than ${TIMES_FLOOR} times spark.xolve.minCost=$minCost besides isn't worth the device")
             accept(t, 'gpu', "cost/row ${kernel.costPerRow}${kernel.drift ? ", ${kernel.drift.toUpperCase()} may drift: allowed" : ''}")
         } catch (SparkTranslator.Refused r) {
             refuse(r.message)

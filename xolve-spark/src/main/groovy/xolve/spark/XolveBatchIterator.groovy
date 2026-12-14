@@ -320,7 +320,8 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
                 else if (type instanceof DecimalType) to.putDecimal(r, values.getDecimal(c, ((DecimalType) type).precision(), ((DecimalType) type).scale()), ((DecimalType) type).precision())
                 else if (type instanceof FloatType) to.putFloat(r, values.getFloat(c))
                 else if (type instanceof DoubleType) to.putDouble(r, values.getDouble(c))
-                else if (type instanceof LongType) to.putLong(r, values.getLong(c))
+                else if (type instanceof LongType || type instanceof TimestampType || type instanceof TimestampNTZType) to.putLong(r, values.getLong(c))
+                else if (type instanceof IntegerType || type instanceof DateType) to.putInt(r, values.getInt(c))
                 else if (type instanceof BooleanType) to.putBoolean(r, values.getBoolean(c))
                 else throw new IllegalStateException("a computed column of type $type")
                 c++
@@ -338,6 +339,19 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
         if (t.filter != null && !LongBounds.fits(t.filter, largest)) return false
         for (Expr e : t.computed.values()) if (!LongBounds.fits(e, largest)) return false
         true
+    }
+
+    private static double largestDate(DeviceColumn dc, int n) {
+        def seg = ((IntArray) dc.values).segment
+        boolean nulls = dc.vector.nullCount > 0
+        int most = 0, least = 0
+        for (int r = 0; r < n; r++) {
+            if (nulls && dc.vector.isNull(r)) continue
+            int v = seg.getAtIndex(ValueLayout.JAVA_INT, r)
+            most = Math.max(most, v)
+            least = Math.min(least, v)
+        }
+        Math.max((double) most, -(double) least)
     }
 
     private static double largest(DeviceColumn dc, int n) {
@@ -425,7 +439,7 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
         bySpark = false
         if (t.exact) {
             if (sparkBatch == null) throw new IllegalStateException('64-bit arithmetic over files Xolve scans itself')
-            deviceCols.each { Integer idx, DeviceColumn dc -> if (dc.kernelType in ['int', 'long'] && !(idx in t.nullTests)) largest.put(SparkTranslator.Translation.col(idx), largest(dc, n)) }
+            deviceCols.each { Integer idx, DeviceColumn dc -> if (dc.kernelType in ['int', 'long'] && !(idx in t.nullTests)) largest.put(SparkTranslator.Translation.col(idx), t.inputTypes[idx] instanceof DateType ? largestDate(dc, n) : largest(dc, n)) }
             if (!fits()) {
                 bySpark = true
                 evaluateBySpark(sparkBatch, n)
@@ -635,7 +649,8 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
                 if (values.isNullAt(c)) v.setNull(r)
                 else if (v instanceof org.apache.arrow.vector.Float4Vector) ((org.apache.arrow.vector.Float4Vector) v).set(r, values.getFloat(c))
                 else if (v instanceof org.apache.arrow.vector.Float8Vector) ((org.apache.arrow.vector.Float8Vector) v).set(r, values.getDouble(c))
-                else if (v instanceof IntVector) ((IntVector) v).set(r, values.getBoolean(c) ? 1 : 0)
+                else if (v instanceof IntVector) ((IntVector) v).set(r, t.outputTypes[j] instanceof BooleanType ? (values.getBoolean(c) ? 1 : 0) : values.getInt(c))
+                else if (v instanceof org.apache.arrow.vector.BigIntVector) ((org.apache.arrow.vector.BigIntVector) v).set(r, values.getLong(c))
                 else throw new IllegalStateException("a computed column of ${v.class.simpleName}")
                 c++
             }

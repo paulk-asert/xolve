@@ -28,7 +28,6 @@ final class ZoneTable {
     final long[] localAt
     /** offsets[i] holds until at[i], and the last one after them all */
     final long[] offsets
-    private LongArray[] arrays
 
     static ZoneTable of(String zone) { KNOWN.computeIfAbsent(zone) { String z -> new ZoneTable(z) } }
 
@@ -68,12 +67,60 @@ final class ZoneTable {
 
     long moment(long local) { local - offset(local, true) }
 
-    /** the changes (or the dates and times of them), and the offsets, for kernels */
-    LongArray array(String which) {
-        if (arrays == null) synchronized (this) {
-            if (arrays == null) arrays = [LongArray.fromArray(at), LongArray.fromArray(localAt), LongArray.fromArray(offsets)] as LongArray[]
+    /** the years a kernel looks up in one step: {@link Index} */
+    private static final long FROM = LocalDateTime.of(1900, 1, 1, 0, 0).toEpochSecond(ZoneOffset.UTC) * TimeFn.SECOND,
+                              UNTIL = LocalDateTime.of(2100, 1, 1, 0, 0).toEpochSecond(ZoneOffset.UTC) * TimeFn.SECOND
+
+    /**
+     * Where in a list of changes a time of the years people mostly have is, without a search: the years are cut
+     * into stretches of 2^shift microseconds, none with more than one change in it, and each has the number of
+     * changes before it. The time is after that many, or one more.
+     */
+    @CompileStatic
+    static final class Index {
+        final long base = FROM
+        final int shift
+        /** per stretch, the changes before it; empty if the zone's changes are too close together */
+        final int[] before
+
+        Index(long[] changes) {
+            for (int s = 41; s >= 36; s--) {                // 25 days, down to 19 hours
+                int[] counts = cut(changes, s)
+                if (counts != null) { shift = s; before = counts; return }
+            }
+            shift = 0
+            before = new int[0]
         }
-        arrays[which == 'at' ? 0 : which == 'localAt' ? 1 : 2]
+
+        private static int[] cut(long[] changes, int shift) {
+            int[] counts = new int[(int) ((UNTIL - FROM) >> shift)]
+            int i = 0
+            for (int b = 0; b < counts.length; b++) {
+                long start = FROM + ((long) b << shift), end = start + (1L << shift)
+                while (i < changes.length && changes[i] <= start) i++
+                counts[b] = i
+                if (i + 1 < changes.length && changes[i + 1] < end) return null
+            }
+            counts
+        }
+    }
+
+    private final Map<String, Index> indexes = new java.util.concurrent.ConcurrentHashMap<>()
+
+    Index index(String which) { indexes.computeIfAbsent(which) { String w -> new Index(w == 'at' ? at : localAt) } }
+
+    /**
+     * For one kernel: the offsets; or the changes (or the dates and times of them), with their index before
+     * them. A copy of its own, since queries that share a buffer wait for each other on a device.
+     */
+    LongArray array(String which) {
+        if (which == 'offsets') return LongArray.fromArray(offsets)
+        long[] changes = which == 'at' ? at : localAt
+        int[] before = index(which).before
+        long[] all = new long[before.length + changes.length]
+        for (int i = 0; i < before.length; i++) all[i] = before[i]
+        System.arraycopy(changes, 0, all, before.length, changes.length)
+        LongArray.fromArray(all)
     }
 
     /**

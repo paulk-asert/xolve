@@ -313,6 +313,9 @@ roadmap item 11 has what Xolve would need.
   same idea now serves whole-number arithmetic in Xolve SQL, by file statistics rather than by batch.
 * *[§5zm](DESIGN.md#5zm-built-string-predicates-and-date-columns): a constant can change its meaning inside another's optimizer.* Calcite's literal of a moment is at UTC, its TIMESTAMP is
   whoever's, and a rule that joins two comparisons into one range keeps only one type for both. Settle what a constant means before handing it over.
+* *[§5zzc](DESIGN.md#5zzc-built-dates-and-times-under-the-spark-rule): being able to take work isn't a reason to.* Dates and times gave Spark's answers long before they gave them faster, and the cost model, whose
+  numbers come from larger batches, said to take them. Measure the default, not only the backend you hope for.
+* *§5zzc: TornadoVM 8.3.0 on Metal isn't safe when one thread closes a plan while another runs one, even with no data in common (freed buffers are handed on):* a SIGSEGV in `objc_msgSend`, under `MetalObjects.waitForValue`.
 * *§5zm: a "GPU check" has to check that it was on the GPU.* A query with too many columns for one TornadoVM task runs on the CPU, gives the right answers, and proves nothing about the device.
 * *[§5h](DESIGN.md#5h-built-sql-through-apache-calcite-xolve-sql): a plan should ask the code that decides, not describe it.* `EXPLAIN` and the backend share one
   method for where a kernel runs, and a test compares what the plan said with what the profile then shows.

@@ -457,7 +457,7 @@ $hostPlan}
             case Arith: def a = (Arith) e; return (a.op.startsWith('/') ? 4 : 1) + cost(a.left) + cost(a.right)
             case LongArith: return 1 + cost(((LongArith) e).left) + cost(((LongArith) e).right)
             case FloorDiv: return 8 + cost(((FloorDiv) e).operand)
-            case ClockOffset: return 3 * steps(((ClockOffset) e).table) + cost(((ClockOffset) e).operand)
+            case ClockOffset: return 10 + cost(((ClockOffset) e).operand)
             case Cmp: return 1 + cost(((Cmp) e).left) + cost(((Cmp) e).right)
             case Logic: return 1 + cost(((Logic) e).left) + cost(((Logic) e).right)
             case Not: return 1 + cost(((Not) e).operand)
@@ -473,6 +473,22 @@ $hostPlan}
             case DateFn: return 40 + (int) ((DateFn) e).args.sum(0) { Expr x -> cost(x) }
             default: return 1
         }
+    }
+
+    /** how much of {@link #cost} is for dates and times */
+    static int timeCost(Expr e) {
+        int[] total = new int[1]
+        def count = { Expr x ->
+            Rewrites.transform(x) { Expr n ->
+                // the node's own cost: what is under it is visited too
+                if (n instanceof DateFn) total[0] += cost(n) - (int) ((DateFn) n).args.sum(0) { Expr a -> cost(a) }
+                else if (n instanceof ClockOffset) total[0] += cost(n) - cost(((ClockOffset) n).operand)
+                else if (n instanceof FloorDiv) total[0] += cost(n) - cost(((FloorDiv) n).operand)
+                null
+            }
+        }
+        if (e != null) count(e)
+        total[0]
     }
 
     private String hostPlan(String className) {
@@ -818,16 +834,25 @@ $hostPlan}
 
     private static int steps(ZoneTable t) { 32 - Integer.numberOfLeadingZeros(t.at.length) }
 
-    /** how many of the zone's changes have been: a binary search whose number of steps is the list's, as a device wants */
+    /**
+     * How many of the zone's changes have been: from the index, for the years it has, and else by a binary search
+     * whose number of steps is the list's, as a device wants.
+     */
     private Val clockOffset(ClockOffset o) {
         def x = emit(o.operand)
         def z = o.table
-        String changes = zoneParam(z, o.local ? 'localAt' : 'at'), offsets = zoneParam(z, 'offsets')
+        String which = o.local ? 'localAt' : 'at', changes = zoneParam(z, which), offsets = zoneParam(z, 'offsets')
         String t = fresh(), p = t + 'p', s = t + 's', q = t + 'q', i = t + 'i'
         line "long ${t}x = ${conv(x, 'long')}"
         line "int $p = 0"
+        def index = z.index(which)
+        int n = index.before.length
+        String base = literal(new Lit(index.base, 'long')).value, most = literal(new Lit((long) n, 'long')).value, b = t + 'b'
+        line "long $b = (${t}x - $base) >> ${index.shift}"
+        line "if (($b >= 0L) && ($b < $most)) { $p = (int) ${changes}.get((int) $b); if ($p < ${z.at.length}) { if (${changes}.get($n + $p) <= ${t}x) { $p = $p + 1 } } } else {"
         line "int $s = ${1 << (steps(z) - 1)}"
-        line "for (int $i = 0; $i < ${steps(z)}; $i++) { int $q = $p + $s; if ($q <= ${z.at.length}) { if (${changes}.get($q - 1) <= ${t}x) { $p = $q } }; $s = $s >> 1 }"
+        line "for (int $i = 0; $i < ${steps(z)}; $i++) { int $q = $p + $s; if ($q <= ${z.at.length}) { if (${changes}.get($n + $q - 1) <= ${t}x) { $p = $q } }; $s = $s >> 1 }"
+        line '}'
         line "long $t = ${offsets}.get($p)"
         new Val(t, x.valid, 'long')
     }

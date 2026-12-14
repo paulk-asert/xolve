@@ -3136,12 +3136,14 @@ first: in rows that are already in time order, each one enters the heap.
 from 1970 at UTC. It doesn't keep the zone it was written in. What date and time it is goes by the session's zone (`XolveSql.timeZone(...)`, or the JVM's), and results are `OffsetDateTime`s there.
 * **INT96.** Spark still writes its timestamps as this unless told otherwise (`spark.sql.parquet.outputTimestampType`, in 4.3 too), so a reader of the
   standard type alone would miss most of Spark's files. It is read as fast as the rest, but files have no statistics for it, so no row groups are skipped: `TIMESTAMP_MICROS` is worth setting.
-* **A zone's clock** is two sorted lists (`ZoneTable`): the moments it changed, and how far it was from UTC after each, by `java.time`'s rules up to the year 9999. A kernel finds its place by a
-  binary search with a fixed number of steps, so `EXTRACT(HOUR FROM ts)` is exact on Metal too. Zones that never change, UTC among them, are a constant.
+* **A zone's clock** is two sorted lists (`ZoneTable`): the moments it changed, and how far it was from UTC after each, by `java.time`'s rules up to the year 9999. A kernel finds its place
+  in one step for the years 1900 to 2100, from an index of stretches of 25 days, and by a binary search for the rest, so `EXTRACT(HOUR FROM ts)` is exact on Metal too. Zones that never
+  change, UTC among them, are a constant.
 * **Comparing** with a TIMESTAMP, a DATE or a string takes that as the session's clock shows it, so a constant is one number, and the filter prunes as any
   other. `TIMESTAMP '2026-01-31 10:30:00+02:00'` is a moment whatever the session, and so is one that ends in `Europe/Paris`.
 * **Where a clock changes**, a time it skips is moved on by as much, and one it shows twice is the first, as in Spark and `java.time`. An hour truncated in the second 01:30
-  is the second 01:00. A day starts when its midnight first shows, so in Havana, whose clock goes back at 1:00 to a second midnight, a day is still one group.
+  is the second 01:00. A day starts when its midnight first shows, so in Havana, whose clock goes back at 1:00 to a second midnight, a day is still one group
+  (Spark makes two of it: §5zzc).
 * **`+ INTERVAL '1' DAY`** keeps the time of day, so that day may have 23 hours or 25; `INTERVAL '24' HOUR` has 24. PostgreSQL draws the same line; Spark takes 24 hours for a day as well.
 * **`CAST(ts AS DATE) = DATE '2025-11-02'`** still skips row groups: such a filter is worked out as a range of moments, or as two where the clock went back over its end.
   `FLOOR(ts TO DAY) = ...` isn't.
@@ -3161,10 +3163,10 @@ Over 4M rows on the CPU, best of 10 (ms):
 
 | | a range | hours 9 to 17 | by hour, a sum | by day |
 |---|---|---|---|---|
-| TIMESTAMP | 22 | 23 | 73 | 60 |
-| WITH TIME ZONE, in UTC | 16 | 18 | 68 | 59 |
-| WITH TIME ZONE, in New York | 15 | 35 | 85 | 113 |
-| the same, as INT96 | 29 | 50 | 77 | 96 |
+| TIMESTAMP | 22 | 27 | 87 | 60 |
+| WITH TIME ZONE, in UTC | 15 | 20 | 75 | 50 |
+| WITH TIME ZONE, in New York | 16 | 20 | 96 | 78 |
+| the same, as INT96 | 27 | 32 | 62 | 47 |
 
 **Constants in any script.** Calcite takes strings to be ISO-8859-1, and refused `WHERE name = '日本'`. Its setting for
 that belongs to the whole JVM, so Xolve leaves it alone, and its planner (`Utf8Planner`) has a type factory that says UTF-8.
@@ -4482,6 +4484,44 @@ runs of one small model on questions that use the example model's synonyms: they
 * Sources are matched by name to tables given in code. Ossie has no way to name a Parquet file yet (its issue 104).
 * No speed has been measured, and the queries of one question run one after another.
 
+## 5zzc. Built: dates and times under the Spark rule
+
+TIMESTAMP, TIMESTAMP_NTZ and the parts of a DATE were Spark's alone. Now `YEAR` to `SECOND`, `WEEKOFYEAR`, `DAYOFWEEK` and `WEEKDAY`, `DATE_TRUNC` and `TRUNC`,
+`DATE_ADD`, `DATEDIFF`, `ADD_MONTHS`, `LAST_DAY`, `ts + INTERVAL` and casts between the three types run in Xolve's kernels, by the session's clock (`ZoneTable`, §5zm). Times can also
+be compared, be the key of a partial aggregate, and have a MIN and a MAX.
+
+**Spark's answers, row for row.** `SparkTimeTest` compares 50 expressions and 12 filters in five time zones, over two years of moments, so on both sides of every change of their clocks. It runs against Spark 4.3 and,
+for Gluten, 4.2; `sparkTimeGpu` does two zones on the device. Where Spark's rules aren't Xolve SQL's, Spark's are followed:
+* **24 hours are a day** in a day-time interval, so `ts + INTERVAL '24' HOUR` keeps the time of day.
+* **A day that has two midnights.** `date_trunc('DAY', ts)` goes by the offset the time had, so in Havana on 1 November 2026 it gives two days, both shown as
+  `2026-11-01 00:00:00`. In 4.3 `date_trunc('MONTH', ts)` does the same, and that November is two groups; by 4.2's source it is one. Xolve asks the Spark it is in, once.
+* **Times past the year 9999**, which Spark allows, are beyond the zone's list: a batch with one is evaluated by Spark, as a DECIMAL's overflow is (§5zz).
+
+Left to Spark, with the reason: `CAST(ts AS DOUBLE)` and the like, `DATE_FORMAT`, parts finer than a second, and a number of days that isn't a constant.
+
+**What it is worth** (`sparkTimeBench`: 20M rows, New York time, local[4], Apple M4 Pro, best of 5, ms):
+
+| | Spark alone | Xolve, `backend=cpu` | Xolve, default |
+|---|---|---|---|
+| by hour, a sum | 249 | **174** | 246 (kept) |
+| by day, a sum | 253 | **153** | 251 (kept) |
+| by month, `date_trunc` | 547 | 529 | 577 (kept) |
+| office hours on weekdays, a sum | 324 | **174** | 273 (kept) |
+| by year and month of a DATE | **149** | 427 | 132 (kept) |
+| the hour in a heavy expression (40 terms) | **255** | 439 | 285 (kept) |
+| the hour in one five times as heavy | 35,741 | 14,316 | **1,102** |
+| a range of times, a sum | 84 | 116 | 98 (kept) |
+
+* **The default takes little of it, on purpose.** At first it took all of it, and most queries were slower. Times are read through Spark's scan, in batches of 4,096 rows, and are no reason to go to a device:
+  the rest of the work has to come to ten times `spark.xolve.minCost`. "Kept" columns differ from Spark alone only by noise.
+* **The second to last row** is mostly Spark's trouble: an expression that long is probably past what it compiles. An hour among a query's inputs used to keep all of it on Spark.
+* **Two keys are slow** in Xolve's partial aggregate: each row's are put in a list.
+
+**A crash in TornadoVM's Metal driver** (8.3.0) turned up on the way, and any queries on the GPU at the same time could meet it before. A closed query's buffers are
+given to others, which first wait for its last work on them; if it is being closed just then, what they wait on is freed, and the JVM goes down. Nothing has to be shared: forty lines of plain
+TornadoVM, with data of their own, crash every time. So a query now leaves the device only while no batch is on it (`DeviceGate.alone`), and a batch that comes then waits for it and doesn't go to the CPU.
+Each kernel also has its own copy of a zone's list, so tasks don't wait for each other over it. `testSharedGpu`, six threads of short queries, crashed in one run of three before, and in none of ten after.
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -4521,7 +4561,7 @@ runs of one small model on questions that use the example model's synonyms: they
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zzb; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zzc; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -4540,8 +4580,9 @@ builds on.
    * string-filtered GROUP BYs fused with the aggregate (§5d), with the codes' answers on the device;
    * functions of two string columns, and string-to-string comparisons;
    * casts of strings to numbers, and of floating point and timestamps to strings (the others are built, §5zm);
-   * TIMESTAMP, with a time zone and without, is built in Xolve's own queries (§5zm). Next for it: both, and the parts of dates, under the
-     Spark rule; ORC's and Fluss's with a time zone; and pruning by `FLOOR(ts TO DAY) = ...`;
+   * TIMESTAMP, with a time zone and without, is built in Xolve's own queries (§5zm). Both, and the parts of dates, are built under
+     the Spark rule (§5zzc). Next: ORC's and Fluss's with a time zone; pruning by `FLOOR(ts TO DAY) = ...`; and times through Xolve's own
+     scan under Spark, whose larger batches would suit a device;
    * whole-number arithmetic and BIGINT columns are built in Xolve's own queries (§5zm). Next: the Spark rule's, and aggregates of DOUBLE fused into the kernel (§5d; filters and projections in double run on GPUs with fp64).
 6. **Drift-aware placement** is built (§4): drift-sensitive functions stay off the GPU unless drift
    is allowed, except in a model's expressions. `EXPLAIN` gives where

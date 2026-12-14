@@ -292,6 +292,9 @@ class LongBounds {
     /** below 2^63 by more than the rounding of a few double operations */
     private static final double LIMIT = 9.2e18d
 
+    /** the dates and times whose arithmetic is checked against java.time: to the end of the year 9999, and as far back */
+    private static final double DAYS = 2_932_897d, MICROS = DAYS * 86_400_000_000d
+
     static boolean fits(Expr e, Map<String, Double> largest) { bound(e, largest) <= LIMIT }
 
     /** the largest magnitude of a whole-number expression; infinite if anything inside it may not fit */
@@ -304,8 +307,19 @@ class LongBounds {
                 double l = bound(a.left, largest), r = bound(a.right, largest)
                 return checked(a.op == '*' ? l * r : l + r)
             case Cast: return bound(((Cast) e).operand, largest)
-            case FloorDiv: return bound(((FloorDiv) e).operand, largest)
-            case ClockOffset: return checked(bound(((ClockOffset) e).operand, largest))
+            case FloorDiv: return bound(((FloorDiv) e).operand, largest) / Math.abs((double) ((FloorDiv) e).by) + 1d
+            case ClockOffset: return bound(((ClockOffset) e).operand, largest) > MICROS ? Double.POSITIVE_INFINITY : 18d * 3_600_000_000d
+            case DateFn:
+                def f = (DateFn) e
+                double days = 0d
+                for (Expr x : f.args) {
+                    double d = bound(x, largest)
+                    if (d > DAYS) return Double.POSITIVE_INFINITY
+                    days += d
+                }
+                // trunc_month, add_days, diff_week: a day count, or a number of days at most; the rest are parts
+                if (f.function.contains('_')) return days + Math.abs((double) f.amount) * 31d + 400d
+                return 10_000d
             case Case:
                 def c = (Case) e
                 double most = 0d

@@ -4,6 +4,7 @@ import groovy.transform.CompileStatic
 
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantReadWriteLock
 
 /**
  * Shares the device among the queries of one JVM: a Kyuubi engine, a Spark executor or a Flight SQL
@@ -22,6 +23,8 @@ class DeviceGate {
     final int slots
     final boolean cpuWhenBusy
     private final Semaphore free
+    /** batches on the device share it; a query leaving has it alone. Fair, so neither keeps the other out */
+    private final ReentrantReadWriteLock leaving = new ReentrantReadWriteLock(true)
     final AtomicLong onDevice = new AtomicLong(), waited = new AtomicLong(), waitNanos = new AtomicLong(), toCpu = new AtomicLong()
 
     DeviceGate(int slots, boolean cpuWhenBusy) {
@@ -45,11 +48,31 @@ class DeviceGate {
             waitNanos.addAndGet(System.nanoTime() - t0)
         }
         try {
-            onDevice.incrementAndGet()
-            device.run()
-            true
+            leaving.readLock().lock()                     // a query that is leaving is soon gone: not a reason to use the CPU
+            try {
+                onDevice.incrementAndGet()
+                device.run()
+                true
+            } finally {
+                leaving.readLock().unlock()
+            }
         } finally {
             free.release()
+        }
+    }
+
+    /**
+     * Runs something with no batch on the device: each is let finish, and none starts until it is done. For a
+     * query giving back what it has there: TornadoVM gives its buffers to other queries, which first wait for
+     * its last work on them; and the Metal driver (8.3.0) frees what they wait on as the query is closed, which
+     * took the JVM down. The queries needn't have any data in common.
+     */
+    void alone(Runnable release) {
+        leaving.writeLock().lock()
+        try {
+            release.run()
+        } finally {
+            leaving.writeLock().unlock()
         }
     }
 
