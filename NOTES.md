@@ -358,6 +358,8 @@ roadmap item 11 has what Xolve would need.
   differ between jitSQL and Xolve SQL. Handing over only the part that is exact, and keeping the rest, gave the same answers to the last bit.
 * *§5zzd: run what has failed a second time.* jitSQL checked a join's keys on a query's first run only, so the second gave a wrong answer. A test that runs each query once wouldn't see it.
 * *§5zzd: random queries against another engine test both.* They found two faults in Xolve SQL's joins that its own tests had not.
+* *[§5za](DESIGN.md#5za-built-semantic-filters-a-models-yesno-per-row): write an adapter's test with the data a table has.* One blank review failed a whole query, as LangChain4j's decision
+  models refuse blank text. The demos' twelve reviews had none.
 * *§5zz: count rows, not refusals.* Aggregates above Spark's joins were the most common thing Xolve refused in
   TPC-H, and looked like the next thing to build. Spark's own row counts showed they hold almost no time.
   A profile that mixes runs with and without Xolve misleads as well: record one mode at a time.

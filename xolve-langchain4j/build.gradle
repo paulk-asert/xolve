@@ -59,3 +59,33 @@ tasks.register('decisionDemo', JavaExec) {
     jvmArgs jvmFlags
     args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
 }
+
+// The same steps with models in this JVM: jinfer (qxoticai/qxotic, Apache-2.0, pure Java with an optional native library),
+// through its LangChain4j provider. jinfer needs JDK 25, so its demo is a source set of its own and the module stays on 21.
+def jinferVersion = '0.4.1'
+def jdk25 = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+sourceSets { jinfer { } }
+dependencies {
+    jinferImplementation sourceSets.main.output
+    jinferImplementation rootProject
+    jinferImplementation "org.apache.groovy:groovy:$groovyVersion"
+    jinferImplementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    jinferImplementation "org.apache.parquet:parquet-hadoop:$parquetVersion"
+    jinferImplementation "io.github.beehive-lab:tornado-api:${tornadoVersion.replace('-jdk21', '-jdk22plus')}"
+    jinferImplementation "com.qxotic:jinfer-langchain4j:$jinferVersion"
+    jinferRuntimeOnly "com.qxotic:jinfer-models-all:$jinferVersion"
+    jinferRuntimeOnly "com.qxotic:jam-native:$jinferVersion"
+}
+tasks.named('compileJinferGroovy') { javaLauncher = jdk25 }
+
+tasks.register('jinferDemo', JavaExec) {
+    group = 'application'
+    description = 'Filters, labels and searches reviews with models in this JVM (jinfer): -Pargs="decide=<GGUF> embed=<GGUF>"'
+    mainClass = 'xolve.langchain4j.JinferDemo'
+    classpath = sourceSets.jinfer.runtimeClasspath
+    javaLauncher = jdk25
+    // i8mm: on Apple silicon, the CPU only, which is quicker for short texts than its Metal kernels (-PjvmFlags="-Djam.native.isa=auto" for those)
+    jvmArgs(['--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED', '--add-modules', 'jdk.incubator.vector'] +
+            (org.gradle.internal.os.OperatingSystem.current().macOsX ? ['-Djam.native.isa=i8mm'] : []) + providers.gradleProperty('jvmFlags').map { it.tokenize() }.getOrElse([]))
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}

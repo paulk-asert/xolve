@@ -32,7 +32,7 @@ it, and [PITCH.md](PITCH.md) says why Apache projects might care.
 
 **Currently supported**: Apache Airflow, Arrow (including Flight SQL), Beam, Calcite, Celeborn, DataFusion, DataSketches, DolphinScheduler,
 Doris, Flink, Fluss, Gluten, Groovy, Hamilton, Hop, Iceberg, Ignite, Kafka, Kyuubi, OpenDAL, ORC, Ossie, Paimon, Parquet, Pinot, Sedona, Spark,
-Superset and Wayang; and LangChain4j, Spring AI, the Model Context Protocol (MCP), jitLLM, jitNN, jitSQL and TornadoVM.
+Superset and Wayang; and LangChain4j, Spring AI, the Model Context Protocol (MCP), jinfer, jitLLM, jitNN, jitSQL and TornadoVM.
 
 <picture>
   <source srcset="docs/img/xolve-overview.svg" media="(prefers-color-scheme: light)">

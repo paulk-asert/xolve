@@ -657,7 +657,8 @@ agreed with the hand labels on all 10 reviews the star filter kept. A LangChain4
 (local `tev1`, calibrated probabilities against the threshold) agreed on all 10 too, in 6 s. And
 in-process: `JitLlmJudge` runs Mistral 7B through jitLLM on the same GPU as the query. It scores
 the whole batch at once, reading P(yes) from the next-token logits, with no service: 4.8 s for the
-query, 10 of 10 at threshold 0.4.
+query, 10 of 10 at threshold 0.4. With no GPU, jinfer does it in this JVM too, behind LangChain4j: all 10, and
+1.1 s for 12 reviews with a 2B decision model (`./gradlew :xolve-langchain4j:jinferDemo`, JDK 25).
 
 Classification is the same step's other half: a label per row from a fixed list, with its
 probability, which later steps can filter on.

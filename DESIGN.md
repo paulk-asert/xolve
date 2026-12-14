@@ -2238,6 +2238,26 @@ threshold then decides on. A refusal is no answer. A decision model is asked onc
 `gradle :xolve-langchain4j:decisionDemo -Pargs="model=tev1"`, on the same reviews: all 10 agree with
 the labels, in 6 s against 25 s for `qwen3:8b` as a chat model.
 
+A decision model classifies too (`semanticClassify`, below), by a choice question: a probability per label, and what each label means if the query says. And
+`LangChain4jSemanticModels.embedder(embeddingModel)` puts any LangChain4j `EmbeddingModel` behind `Query.embed`, with `queryEmbedder` for what is searched for, as a model made for search puts the two
+differently. LangChain4j takes no blank text: one has no answer, and no vector, where until 15 December 2026 it made a decision model's whole query fail.
+
+**jinfer, in the query's own JVM with no GPU** ([qxotic](https://github.com/qxoticai/qxotic), Apache-2.0, pure Java with an optional native library, by way of its LangChain4j
+provider): nothing here is written for it. `gradle :xolve-langchain4j:jinferDemo -Pargs="decide=d1-2B-Q8_0.gguf embed=Qwen3-Embedding-0.6B-Q8_0.gguf"` filters, labels and searches the same reviews, on JDK 25, which jinfer
+needs (the module stays on 21). On an M4 Pro, beside the other ways to ask, the 12 reviews each time, after a first run:
+
+| | jinfer, native CPU kernels | jinfer, Vector API only | jitLLM on the GPU | Ollama, through LangChain4j |
+|---|---|---|---|---|
+| model | d1-2B, Q8 | d1-2B, Q8 | Qwen3 8B | tev1 |
+| yes or no | 12 right, 1.1 s | 12 right, 5.6 s | 12 right, 5.1 s | 12 right, 1.1 s |
+| one of four topics | 12 right, 1.2 s | 12 right, 5.9 s | 9 right, 12 told what each means, 5.2 s | 12 right |
+| embedding 300 texts, Qwen3-Embedding 0.6B | 58 a second | 11 a second | 28 a second | |
+
+The models differ, so only the last row compares the engines, and there the vectors are the same. Told what each label means, d1 gets 11 topics: it gives "Fast delivery, lovely product!" to taste, at 0.34.
+jinfer's Metal kernels, which it uses by default, are slower here (2.2 s for the yes or no, 49 texts a second), as the texts are short, so the demo leaves them off. It has none for
+NVIDIA, where jitLLM is the one to use. It ran beside Xolve's own kernels on the same GPU without a wrong answer from either (about 400 queries in each of three runs). d1's licence is
+its maker's own, not an open one; jinfer runs others.
+
 **jitLLM, in the query's own JVM** (`xolve-jitllm`): `JitLlmJudge` runs a GGUF model through
 jitLLM's `DecisionSession`, which scores instead of generating:
 * each row's text is a branch of one score call, behind a shared prefix (the instructions and the

@@ -98,7 +98,7 @@ Every module, in the groups of the [README's diagram](README.md#layout). The § 
 | `xolve-jitnn/` | jitNN models inside queries: zero-copy tensors over Arrow columns, k-means demo (needs jitNN installed locally and JDK 25, see DESIGN.md §5c) |
 | `xolve-jitllm/` | jitLLM in the query's own JVM: yes/no judgements (DESIGN.md §5za), embeddings (§5zo) and, untested, free text (`JitLlmModel`) |
 | `xolve-spring-ai/` | Xolve as a Spring AI `VectorStore` (filtered similarity search over Parquet in one kernel, CPU or GPU) and Spring AI chat models behind semantic filters, see DESIGN.md §5z, §5za |
-| `xolve-langchain4j/` | Xolve as a LangChain4j `EmbeddingStore`, and LangChain4j's chat and decision models behind semantic filters, see DESIGN.md §5z, §5za |
+| `xolve-langchain4j/` | Xolve as a LangChain4j `EmbeddingStore`, and LangChain4j's chat, decision and embedding models in queries (semantic filters, labels, `Query.embed`), with a demo on jinfer, which runs models in pure Java, see DESIGN.md §5z, §5za |
 
 ## On the core: scheduled jobs
 
