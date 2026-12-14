@@ -1,0 +1,279 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Xolve's modules",
+    "subtitle": "Each arrow points at what a module is built on",
+    "output": "modules.html",
+    "animation": "none",
+    "legend": {
+      "mode": "auto",
+      "entries": {
+        "backend": {
+          "label": "Xolve itself"
+        },
+        "frontend": {
+          "label": "For engines and jobs"
+        },
+        "database": {
+          "label": "For tables and files"
+        },
+        "messagebus": {
+          "label": "For services and agents"
+        },
+        "security": {
+          "label": "Models and AI"
+        }
+      }
+    }
+  },
+  "components": [
+    {
+      "id": "services",
+      "type": "messagebus",
+      "label": "Services",
+      "sublabel": "flight, kyuubi, ginq",
+      "pos": [
+        60,
+        80
+      ],
+      "size": [
+        230,
+        64
+      ],
+      "icon": "none"
+    },
+    {
+      "id": "agents",
+      "type": "messagebus",
+      "label": "Agents and metrics",
+      "sublabel": "mcp, ossie, agent",
+      "pos": [
+        320,
+        80
+      ],
+      "size": [
+        230,
+        64
+      ],
+      "icon": "none"
+    },
+    {
+      "id": "esql",
+      "type": "frontend",
+      "label": "Engines, by SQL",
+      "sublabel": "beam, wayang, hop, datafusion",
+      "pos": [
+        580,
+        80
+      ],
+      "size": [
+        230,
+        64
+      ],
+      "icon": "none"
+    },
+    {
+      "id": "tsql",
+      "type": "database",
+      "label": "Tables, by SQL",
+      "sublabel": "iceberg, paimon, orc, kafka",
+      "pos": [
+        840,
+        80
+      ],
+      "size": [
+        230,
+        64
+      ],
+      "icon": "none"
+    },
+    {
+      "id": "sql",
+      "type": "backend",
+      "label": "xolve-sql",
+      "sublabel": "Apache Calcite parses and plans, Xolve runs the plan",
+      "pos": [
+        320,
+        230
+      ],
+      "size": [
+        490,
+        70
+      ],
+      "icon": "none",
+      "emphasis": true
+    },
+    {
+      "id": "core",
+      "type": "backend",
+      "label": "The core",
+      "sublabel": "expressions, kernel generator, CPU and GPU backends, Parquet",
+      "pos": [
+        320,
+        380
+      ],
+      "size": [
+        490,
+        70
+      ],
+      "icon": "none",
+      "emphasis": true
+    },
+    {
+      "id": "groovy",
+      "type": "backend",
+      "label": "xolve-groovy",
+      "sublabel": "queries as closures",
+      "pos": [
+        60,
+        383
+      ],
+      "size": [
+        200,
+        64
+      ],
+      "icon": "none"
+    },
+    {
+      "id": "gk",
+      "type": "backend",
+      "label": "gpukernel",
+      "sublabel": "@GpuKernel for TornadoVM",
+      "pos": [
+        870,
+        383
+      ],
+      "size": [
+        200,
+        64
+      ],
+      "icon": "none"
+    },
+    {
+      "id": "engines",
+      "type": "frontend",
+      "label": "Engines",
+      "sublabel": "spark, gluten, flink",
+      "pos": [
+        60,
+        530
+      ],
+      "size": [
+        230,
+        64
+      ],
+      "icon": "none"
+    },
+    {
+      "id": "stores",
+      "type": "database",
+      "label": "Stores",
+      "sublabel": "fluss, ignite, pinot, opendal",
+      "pos": [
+        320,
+        530
+      ],
+      "size": [
+        230,
+        64
+      ],
+      "icon": "none"
+    },
+    {
+      "id": "ai",
+      "type": "security",
+      "label": "Models and AI",
+      "sublabel": "jitnn, jitllm, spring-ai, langchain4j",
+      "pos": [
+        575,
+        530
+      ],
+      "size": [
+        260,
+        64
+      ],
+      "icon": "none"
+    },
+    {
+      "id": "jobs",
+      "type": "frontend",
+      "label": "Scheduled jobs",
+      "sublabel": "airflow, dolphinscheduler",
+      "pos": [
+        860,
+        530
+      ],
+      "size": [
+        210,
+        64
+      ],
+      "icon": "none"
+    }
+  ],
+  "connections": [
+    {
+      "from": "services",
+      "to": "sql",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "agents",
+      "to": "sql",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "esql",
+      "to": "sql",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "tsql",
+      "to": "sql",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "sql",
+      "to": "core",
+      "variant": "emphasis",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "groovy",
+      "to": "core"
+    },
+    {
+      "from": "core",
+      "to": "gk"
+    },
+    {
+      "from": "engines",
+      "to": "core",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "from": "stores",
+      "to": "core",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "from": "ai",
+      "to": "core",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "from": "jobs",
+      "to": "core",
+      "fromSide": "top",
+      "toSide": "bottom"
+    }
+  ]
+}
