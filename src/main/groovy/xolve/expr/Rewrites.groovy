@@ -30,7 +30,11 @@ class Rewrites {
             case Cmp: def c = (Cmp) e; return new Cmp(c.op, substitute(c.left, columns), substitute(c.right, columns), c.totalOrder)
             case Logic: def g = (Logic) e; return new Logic(g.op, substitute(g.left, columns), substitute(g.right, columns))
             case Not: return new Not(substitute(((Not) e).operand, columns))
-            case IsNull: def n = (IsNull) e; return new IsNull(substitute(n.operand, columns), n.negated)
+            case IsNull:
+                def n = (IsNull) e
+                def of = n.operand instanceof Col ? columns[((Col) n.operand).name] : null
+                if (isJoinedString(of)) return joinedTest(new StrPred('', n.negated ? 'isnotnull' : 'isnull', []), (JoinValue) of)
+                return new IsNull(substitute(n.operand, columns), n.negated)
             case Call: def c = (Call) e; return new Call(c.function, c.args.collect { substitute(it, columns) }, c.type, c.model)
             case DateFn: return ((DateFn) e).over(((DateFn) e).args.collect { substitute(it, columns) })
             case LongArith: def a = (LongArith) e; return new LongArith(a.op, substitute(a.left, columns), substitute(a.right, columns))
@@ -46,6 +50,7 @@ class Rewrites {
                 def to = columns[sp.column]
                 if (to == null) return e
                 if (to instanceof Col) return new StrPred(((Col) to).name, sp.op, sp.values)
+                if (isJoinedString(to)) return joinedTest(sp, (JoinValue) to)
                 throw new UnsupportedOperationException("a string predicate over a computed value: $e with ${sp.column} = $to")
             case JoinMatch: def m = (JoinMatch) e; return new JoinMatch(m.table, substitute(m.key, columns))
             case JoinValue: def j = (JoinValue) e; return new JoinValue(j.table, substitute(j.key, columns), j.column)
@@ -56,6 +61,21 @@ class Rewrites {
                 return c instanceof Col ? new VectorSimilarity(vs.metric, c, vs.query, vs.dialect) : vs   // only a renamed column substitutes
         }
         throw new UnsupportedOperationException("can't rewrite $e")
+    }
+
+    private static boolean isJoinedString(Expr e) { e instanceof JoinValue && ((JoinValue) e).table.column(((JoinValue) e).column).type == 'string' }
+
+    /**
+     * A test of a string column that a join brings in, for a kernel: the join's table holds the test's answer for each of its rows. A
+     * row that the join finds no match for has NULL there, so that IS NULL is true of it and any other test is NULL.
+     */
+    private static Expr joinedTest(StrPred test, JoinValue of) {
+        Expr yes = new Cmp('==', new JoinValue(of.table, of.key, of.table.tested(new StrPred(of.column, test.op, test.values))), new Lit(1, 'int'))
+        switch (test.op) {
+            case 'isnull': return new Logic('or', new Not(new JoinMatch(of.table, of.key)), yes)
+            case 'isnotnull': return new Logic('and', new JoinMatch(of.table, of.key), yes)
+            default: return yes
+        }
     }
 
     /**

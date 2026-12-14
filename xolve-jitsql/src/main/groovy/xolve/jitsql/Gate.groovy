@@ -33,6 +33,7 @@ import org.apache.calcite.rex.RexNode
 import org.apache.calcite.sql.SqlKind
 import org.apache.calcite.sql.type.SqlTypeName
 import xolve.sql.RexToXolve
+import xolve.sql.XolveSql
 
 /**
  * What jitSQL may be handed: only what it and Xolve SQL give the same answer to. jitSQL refuses much by itself,
@@ -54,6 +55,7 @@ class Gate {
     static Gate of(Aggregate a) {
         def gate = new Gate()
         gate.aggregate(a)
+        if (XolveSql.conditionsToKeep(a)) throw no("a condition that Calcite's simplifier, which jitSQL uses, can get wrong")
         Map<String, String> owner = [:]
         gate.read.each { String table, SortedSet<Integer> columns ->
             columns.each { int c ->

@@ -333,6 +333,9 @@ roadmap item 11 has what Xolve would need.
   numbers come from larger batches, said to take them. Measure the default, not only the backend you hope for.
 * *§5zzc: TornadoVM 8.3.0 on Metal isn't safe when one thread closes a plan while another runs one, even with no data in common (freed buffers are handed on):* a SIGSEGV in `objc_msgSend`, under `MetalObjects.waitForValue` ([TornadoVM #1428](https://github.com/beehive-lab/TornadoVM/issues/1428)).
 * *§5zm: a "GPU check" has to check that it was on the GPU.* A query with too many columns for one TornadoVM task runs on the CPU, gives the right answers, and proves nothing about the device.
+* *[§5h](DESIGN.md#5h-built-sql-through-apache-calcite-xolve-sql): an optimizer may simplify a condition to one with another answer for NULL.* Calcite 1.41 and 1.42 can, inside an `IS NOT FALSE` or an `IS NOT TRUE`,
+  also one they write themselves for a CASE. The wrong condition is in the plan, so every engine that takes its plan from Calcite gets it. Random conditions over a join found it, checked against three-valued
+  logic in plain Groovy; comparing with Calcite's own answers wouldn't have. Turning one rule off wasn't enough, as `RelBuilder` simplifies too, in SQL's translation and inside other rules.
 * *[§5h](DESIGN.md#5h-built-sql-through-apache-calcite-xolve-sql): a plan should ask the code that decides, not describe it.* `EXPLAIN` and the backend share one
   method for where a kernel runs, and a test compares what the plan said with what the profile then shows.
 * *[§5zm](DESIGN.md#5zm-built-string-predicates-and-date-columns): a column type nobody handles should fail, not fall through.* Parquet keeps a short DECIMAL

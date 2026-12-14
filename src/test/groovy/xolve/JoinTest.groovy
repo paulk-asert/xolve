@@ -179,6 +179,21 @@ class JoinTest {
         }
     }
 
+    /** a test of the other side's string, with one of this side's number in an OR: both in one kernel, and an order without a customer has a NULL name */
+    @Test
+    void joinedStringsAreTestedAnywhereInAFilter() {
+        def cs = byKey(customers, 'cust_id')
+        def ids = { String type, String where ->
+            ordersQ().join(customersQ(), on: [cust: 'cust_id'], type: type, columns: [who: 'name']).filter(where).project(id: 'id').execute(backend()).rows*.id as Set }
+        def want = { boolean left, Closure<Boolean> of -> orders.findAll { (left || cs[it.cust as Integer]) && of(cs[it.cust as Integer]?.name, it.amount) }*.id as Set }
+        ['inner', 'left'].each { String type ->
+            boolean left = type == 'left'
+            assertEquals(want(left) { n, a -> n?.startsWith('customer 1') || a != null && (float) a > 900 }, ids(type, "who.like('customer 1%') || amount > 900"), type)
+            assertEquals(want(left) { n, a -> n == null || a != null && (float) a > 900 }, ids(type, 'who == null || amount > 900'), type)
+            assertEquals(want(left) { n, a -> n != null && !n.startsWith('customer 1') || a != null && (float) a > 900 }, ids(type, "!who.like('customer 1%') || amount > 900"), type)
+        }
+    }
+
     @Test
     void semiAndAntiJoinsSplitTheRows() {
         def cs = byKey(customers, 'cust_id')

@@ -164,7 +164,8 @@ Query.parquet('orders')
 A broadcast hash join: the small side is built once into a table kernels can probe (an array for
 dense keys, a hash table otherwise), and the probe becomes part of the same fused kernel, on the CPU
 or the GPU, so the whole query is still one `FusedAggregate`. Inner, left, semi and anti joins;
-string build columns are added on the host. Build keys may repeat (customers joined to their
+string build columns are added on the host, and a condition on one (`"name.like('A%') || amount > 90"`, or the same in SQL) is worked out
+once for each row of the small table, so it can go anywhere in a filter over both sides. Build keys may repeat (customers joined to their
 orders): each probe row then comes out once per match, and the filters and aggregates after the
 join still run as kernels. Keys may be BIGINTs, strings or several columns (`on: ['region',
 'channel']`): they are mapped to the build side's dense ids on the host, and the rest of the join

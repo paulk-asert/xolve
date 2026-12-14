@@ -129,6 +129,7 @@ class JitsqlEngineTest {
          'SELECT flag, STDDEV(cents) AS n FROM sales GROUP BY flag'                                                              : 'STDDEV',
          'SELECT flag, MIN(placed) AS f, MAX(due) AS l, COUNT(*) AS n FROM sales GROUP BY flag'                                     : 'MIXED',
          'SELECT flag, MAX(due) AS l FROM sales GROUP BY flag'                                                                   : '',
+         'SELECT flag, COUNT(*) AS n FROM sales WHERE CASE WHEN qty > 3 THEN disc ELSE cents END > 2 GROUP BY flag'                : 'simplifier',
          'SELECT flag, COUNT(price) AS n FROM sales LEFT JOIN items ON item = item_id GROUP BY flag'                             : 'a LEFT join',
          'SELECT flag, COUNT(*) AS n FROM sales WHERE NOT EXISTS (SELECT 1 FROM items WHERE item_id = item AND price > 400) GROUP BY flag': 'a LEFT join',
          'SELECT a.flag, COUNT(*) AS n FROM sales a JOIN (SELECT id, cents AS c2 FROM sales WHERE qty = 3) b ON a.id = b.id GROUP BY a.flag': null].each { String sql, String why ->

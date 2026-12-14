@@ -52,6 +52,9 @@ def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-a
 tasks.named('test') {
     useJUnitPlatform()
     jvmArgs jvmFlags
+    // -Prandom=2000 -Pseed=7: more random conditions (JoinedConditionsTest), or others
+    if (providers.gradleProperty('random').present) systemProperty 'xolve.random', providers.gradleProperty('random').get()
+    if (providers.gradleProperty('seed').present) systemProperty 'xolve.seed', providers.gradleProperty('seed').get()
 }
 
 // SQL over the sales files: plans, results and where each kernel ran
@@ -80,6 +83,15 @@ tasks.register('testExplainGpu', JavaExec) {
     group = 'verification'
     description = 'Checks that kernels run where EXPLAIN says they will, with TornadoVM'
     mainClass = 'xolve.sql.ExplainTest'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags
+}
+
+tasks.register('testJoinedGpu', JavaExec) {
+    group = 'verification'
+    description = 'Checks conditions over both sides of a join, strings among them, on TornadoVM'
+    mainClass = 'xolve.sql.JoinedConditionsTest'
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags

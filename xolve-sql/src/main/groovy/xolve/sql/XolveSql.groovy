@@ -21,7 +21,9 @@ import org.apache.arrow.memory.RootAllocator
 import org.apache.arrow.vector.FieldVector
 import org.apache.arrow.vector.util.Text
 import org.apache.calcite.config.Lex
+import org.apache.calcite.plan.RelOptRule
 import org.apache.calcite.plan.RelOptUtil
+import org.apache.calcite.plan.RelRule
 import org.apache.calcite.plan.hep.HepPlanner
 import org.apache.calcite.plan.hep.HepProgramBuilder
 import org.apache.calcite.rel.RelFieldCollation
@@ -46,7 +48,10 @@ import org.apache.calcite.schema.SchemaPlus
 import org.apache.calcite.sql.SqlKind
 import org.apache.calcite.sql.parser.SqlParser
 import org.apache.calcite.sql.type.SqlTypeName
+import org.apache.calcite.sql2rel.SqlToRelConverter
 import org.apache.calcite.tools.Frameworks
+import org.apache.calcite.tools.RelBuilder
+import org.apache.calcite.tools.RelBuilderFactory
 import xolve.Query
 import xolve.Result
 import xolve.exec.Backend
@@ -62,6 +67,7 @@ import xolve.ops.Operator
 
 import java.nio.file.Path
 import java.util.function.Consumer
+import java.util.function.UnaryOperator
 
 /**
  * SQL for Xolve. Apache Calcite parses, validates and plans the query against Parquet tables; the
@@ -579,6 +585,16 @@ class XolveSql {
 
     /** Calcite's logical plan for a query, after the rules that line it up for fusion */
     RelNode rel(String sql) {
+        // (the words without which no condition has to be kept: most queries are translated once)
+        if (sql =~ /(?i)\b(CASE|COALESCE|NULLIF|TRUE|FALSE)\b/) {
+            def written = translated(sql, false)
+            if (conditionsToKeep(written)) return arranged(written, false)
+        }
+        arranged(translated(sql, true), true)
+    }
+
+    /** the query in Calcite's algebra; {@code simplify}: with what it can work out, worked out */
+    private RelNode translated(String sql, boolean simplify) {
         def config = Frameworks.newConfigBuilder()
                 .defaultSchema(schema)
                 .typeSystem(TYPES)
@@ -597,14 +613,18 @@ class XolveSql {
                         VectorFunctions.TABLE,
                         // dates truncated, added to and counted between, with one meaning each
                         DateFunctions.TABLE))
+                .sqlToRelConverterConfig(SqlToRelConverter.CONFIG.withRelBuilderConfigTransform({ RelBuilder.Config c -> c.withSimplify(simplify) } as UnaryOperator<RelBuilder.Config>))
                 .build()
         def planner = new Utf8Planner(config)
-        RelNode rel
         try {
-            rel = withMoments(planner.rel(planner.validate(times(planner.parse(sql)))).project(), clock.zone.id)
+            withMoments(planner.rel(planner.validate(times(planner.parse(sql)))).project(), clock.zone.id)
         } finally {
             planner.close()
         }
+    }
+
+    /** the plan after the rules that line it up for fusion; {@code simplify}: its conditions too */
+    private RelNode arranged(RelNode rel, boolean simplify) {
         // IN and EXISTS over a subquery become joins: against the subquery's distinct keys, or (correlated,
         // once decorrelated) a semi or anti join
         def subqueries = new HepPlanner(new HepProgramBuilder()
@@ -613,28 +633,65 @@ class XolveSql {
                 .build())
         subqueries.root = rel
         rel = org.apache.calcite.sql2rel.RelDecorrelator.decorrelateQuery(subqueries.findBestExp(),
-                org.apache.calcite.rel.core.RelFactories.LOGICAL_BUILDER.create(rel.cluster, null))
+                (simplify ? org.apache.calcite.rel.core.RelFactories.LOGICAL_BUILDER : AS_WRITTEN).create(rel.cluster, null))
         rel = withCurrentTime(rel, currentTimestamp())
-        def hep = new HepPlanner(new HepProgramBuilder()
-                .addRuleInstance(CoreRules.FILTER_PROJECT_TRANSPOSE)   // filters first: they fuse with what follows
+        List<RelOptRule> rules = [
+                CoreRules.FILTER_PROJECT_TRANSPOSE,   // filters first: they fuse with what follows
                 // a join's conditions on one side run in that side's query (a dimension's filter is
                 // applied once, while the table is built), and each side reads only what is used
-                .addRuleInstance(CoreRules.FILTER_INTO_JOIN)
-                .addRuleInstance(CoreRules.JOIN_CONDITION_PUSH)
-                .addRuleInstance(CoreRules.PROJECT_JOIN_TRANSPOSE)
-                .addRuleInstance(CoreRules.FILTER_MERGE)
+                CoreRules.FILTER_INTO_JOIN,
+                CoreRules.JOIN_CONDITION_PUSH,
+                CoreRules.PROJECT_JOIN_TRANSPOSE,
+                CoreRules.FILTER_MERGE,
                 // filter conditions simplified: x IS NOT DISTINCT FROM 'a' (Groovy's null-safe ==, as GINQ's
                 // SQL provider writes it) expands to x = 'a' OR (x IS NULL AND 'a' IS NULL), and the second
                 // half, never true, goes. Filters only: projections, whose values must match, aren't folded
-                .addRuleInstance(CoreRules.FILTER_REDUCE_EXPRESSIONS)
+                CoreRules.FILTER_REDUCE_EXPRESSIONS,
                 // merge projections however large the merged expressions get: Calcite's default (bloat
                 // 100) keeps a model's projection apart from the features it uses many times, but Xolve's
                 // kernel generator computes common subexpressions once, so merging only enables fusion
-                .addRuleInstance(org.apache.calcite.rel.rules.ProjectMergeRule.Config.DEFAULT.withBloat(1_000_000).toRule())
-                .addRuleInstance(CoreRules.PROJECT_REMOVE)
-                .build())
+                org.apache.calcite.rel.rules.ProjectMergeRule.Config.DEFAULT.withBloat(1_000_000).toRule(),
+                CoreRules.PROJECT_REMOVE] as List<RelOptRule>
+        if (!simplify) {
+            rules = rules.findAll { !it.is(CoreRules.FILTER_REDUCE_EXPRESSIONS) }.collect { ((RelRule) it).config.withRelBuilderFactory(AS_WRITTEN).toRule() } as List<RelOptRule>
+        }
+        def program = new HepProgramBuilder()
+        rules.each { program.addRuleInstance(it) }
+        def hep = new HepPlanner(program.build())
         hep.root = rel
         hep.findBestExp()
+    }
+
+    /** a builder, for rules, that leaves conditions as they are */
+    private static final RelBuilderFactory AS_WRITTEN = RelBuilder.proto(org.apache.calcite.plan.Contexts.of(RelBuilder.Config.DEFAULT.withSimplify(false)))
+
+    /**
+     * Whether a plan has conditions that Calcite mustn't simplify. Its simplifier treats NULL as false where a filter would, and can do so inside
+     * an IS NOT FALSE or an IS NOT TRUE, where it isn't: {@code (NOT (k IS NULL OR k < 5)) IS NOT FALSE} becomes {@code (k >= 5) IS NOT FALSE},
+     * which a NULL k passes (Calcite 1.41 and 1.42). It writes those itself for a CASE in a condition. Of ANDs, ORs and NOTs alone it
+     * makes no such mistake, nor of an IS TRUE of one comparison, as IS NOT DISTINCT FROM has.
+     */
+    static boolean conditionsToKeep(RelNode rel) {
+        boolean found = false
+        int inside = 0                                     // conditions we are in
+        def look = new org.apache.calcite.rex.RexShuttle() {
+            org.apache.calcite.rex.RexNode visitCall(RexCall c) {
+                boolean condition = c.type.sqlTypeName == SqlTypeName.BOOLEAN
+                if (c.kind in [SqlKind.IS_TRUE, SqlKind.IS_NOT_TRUE, SqlKind.IS_FALSE, SqlKind.IS_NOT_FALSE] && !(c.operands[0].kind in SqlKind.COMPARISON)) found = true
+                if (c.kind == SqlKind.CASE && (condition || inside > 0)) found = true
+                if (condition) inside++
+                super.visitCall(c)
+                if (condition) inside--
+                c
+            }
+        }
+        new org.apache.calcite.rel.RelVisitor() {
+            void visit(RelNode node, int ordinal, RelNode parent) {
+                node.accept(look)
+                super.visit(node, ordinal, parent)
+            }
+        }.go(rel)
+        found
     }
 
     /**

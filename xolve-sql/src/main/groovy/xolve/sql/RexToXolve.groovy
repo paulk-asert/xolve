@@ -330,6 +330,11 @@ class RexToXolve {
                 // kernels read numeric columns only (a string column's validity isn't device memory yet)
                 if (operand.type == 'string') throw new Refused("IS NULL on a string column: $c")
                 return new Typed(new IsNull(operand.expr, kind == SqlKind.IS_NOT_NULL), 'bool')
+            // never NULL: what isn't true is false, or NULL
+            case SqlKind.IS_TRUE: return new Typed(new Case([predicate(c.operands[0])], [(Expr) new PredLit(true)], new PredLit(false)), 'bool')
+            case SqlKind.IS_NOT_TRUE: return new Typed(new Case([predicate(c.operands[0])], [(Expr) new PredLit(false)], new PredLit(true)), 'bool')
+            case SqlKind.IS_FALSE: return new Typed(new Case([(Expr) new Not(predicate(c.operands[0]))], [(Expr) new PredLit(true)], new PredLit(false)), 'bool')
+            case SqlKind.IS_NOT_FALSE: return new Typed(new Case([(Expr) new Not(predicate(c.operands[0]))], [(Expr) new PredLit(false)], new PredLit(true)), 'bool')
             case SqlKind.CAST: return cast(c, type)
             case SqlKind.CASE: return caseWhen(c, type)
         }
@@ -535,6 +540,10 @@ class RexToXolve {
     private Typed cmp(String op, RexCall c) {
         String lc = stringColumn(c.operands[0]), rc = stringColumn(c.operands[1])
         String lv = stringLiteral(c.operands[0]), rv = stringLiteral(c.operands[1])
+        // a column with itself, as Calcite writes what can't be true: so or not, but NULL where the column is
+        if (lc != null && lc == rc) {
+            return new Typed(new Case([(Expr) new StrPred(lc, 'isnotnull', [])], [(Expr) new PredLit(op in ['==', '<=', '>='])], new PredLit(null)), 'bool')
+        }
         if (lc != null && rv != null) return new Typed(new StrPred(lc, op, [rv]), 'bool')
         if (rc != null && lv != null) return new Typed(new StrPred(rc, FLIP[op], [lv]), 'bool')
         def l = translate(c.operands[0]), r = translate(c.operands[1])

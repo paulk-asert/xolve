@@ -1708,7 +1708,12 @@ fusion already handles:
 
 What kernels can't carry (string and BIGINT build columns) `JoinColumnsOperator` adds on the host,
 probing the same table row by row for selected rows only; numeric build columns and the join's
-filter still run in kernels. A leading filter's join-free conjuncts still go to the scan for
+filter still run in kernels. **A test of such a string** (`town LIKE 'Ba%'`, `IN`, `IS NULL`, a regular expression) is worked out once for each row of the
+table, when a query first asks, and kept there as a column of 1, 0 or NULL that a kernel reads like any other (`JoinTable.tested`). So it can stand
+anywhere in a condition over both sides, inside an OR or a NOT, and is never asked of a probe row. A row that a left join finds no match for has NULL there, which is right for every test but `IS NULL`
+and `IS NOT NULL`: those ask whether there was a match too. Until 15 December 2026 such a condition was refused after a left join, and after some inner ones.
+
+A leading filter's join-free conjuncts still go to the scan for
 statistics pruning (§5q, §5m). A build column with the same name as a probe column is refused
 (`columns: [newName: 'buildColumn']` renames).
 
@@ -1769,6 +1774,8 @@ one-to-many inner, left, semi and anti joins
 (customers to orders, in batches of 64 so a customer's orders span output batches; a left join's
 customers without orders). `testJoinGpu` (run by `testGpu`) runs the fused array and hash joins
 and a one-to-many join on the device: on Metal, the same answers as the CPU, exactly.
+`JoinedConditionsTest` makes random conditions over both sides of eight joins, inner and left, and checks each, as a filter and inside a `SUM`, against three-valued logic
+in plain Groovy (`-Prandom=300 -Pseed=5000` for others; 1,500 over each join agreed). `:xolve-sql:testJoinedGpu` does so on the device.
 
 **Not done:** expanding on the device (a count, prefix sum and scatter); looking mapped keys up
 in kernels (BIGINT and composite keys hashed on the device, so they fuse into `FusedAggregate`
@@ -3004,6 +3011,11 @@ compile time only, for a named dialect. Xolve needed two changes for this:
     second half can never be true, but it reached Xolve's kernels as an extra `IS NULL` test.
   * Calcite's `FILTER_REDUCE_EXPRESSIONS` now simplifies filter conditions. It's applied to filters
     only: projections, whose values must match bit for bit, aren't constant-folded.
+  * **Not every condition may be simplified.** Calcite's simplifier takes NULL for false where a filter would, and can do so inside an
+    `IS NOT FALSE` or an `IS NOT TRUE`, where the two differ: `(NOT (k IS NULL OR k < 5)) IS NOT FALSE` becomes `(k >= 5) IS NOT FALSE`, which a NULL `k` passes.
+    It writes those itself for a CASE inside a condition, so a query needn't have one. `XolveSql.conditionsToKeep` looks for both, and such a
+    query is planned with its conditions as they were written. The others, with AND, OR, NOT and comparisons alone, are simplified as before:
+    in 8,000 random ones, each as a filter and as a projection, no answer changed. jitSQL uses the same simplifier, so `xolve-jitsql` leaves those queries to Xolve.
   * The tests of every module that uses Xolve's SQL pass with it (74 tests in ten modules).
 
 **The demo** (`xolve-ginq`, `GinqSqlDemo`, `./gradlew :xolve-ginq:ginqSqlDemo`):
@@ -3109,7 +3121,7 @@ the host and its answer handed to the kernel as a number:
   `#str1`...), and a `StringPredicateOperator` fills it on the host with 1, 0 or NULL. The kernel
   sees `#str0 == 1`.
 * **What follows from that:**
-  * a string predicate combines with the rest of the filter or a CASE in one kernel: AND, OR, NOT
+  * a string predicate combines with the rest of the filter or a CASE in one kernel: AND, OR, NOT, `IS [NOT] TRUE` and `IS [NOT] FALSE`
     and three-valued logic, on the CPU or the GPU;
   * the hidden columns are the planner's own and never reach the output.
 * **Once per distinct string.** Where the scan gives scan-wide string codes (`StringCodes`: each
@@ -4749,7 +4761,8 @@ compiles its kernels: 0.2 to 0.8 s here, and 2.9 s for q3. They are kept on disk
 
 **When the GPU's memory runs out**, the query is Xolve's. `-Dtornado.device.memory=8GB`, as in the timings, gives jitSQL more than TornadoVM's 4 GB; with 1 GB, most of these queries found no room, and
 all the answers were right. A query that has failed is never given to jitSQL again, and has to be so: with TornadoVM 8.3.0 on Metal, a plan that found no room throws an exception the
-first time, and the next time it is run the JVM crashes.
+first time, and the next time it is run the JVM crashes. [TornadoVM #1432](https://github.com/beehive-lab/TornadoVM/pull/1432) (open, 15 December 2026) fixes that. Built here for
+Metal, it let the same plan run again as soon as there was room, with the right numbers. Once it is in a release, a query that found no room could be tried again.
 
 `JitsqlEngineTest` runs each query with jitSQL and without, and wants the same rows: 250 random ones each time (`-Prandom=3000 -Pseed=1` for others). Of 3,000, jitSQL did 2,383 and Xolve the rest, and the answers agreed on every
 one that could be compared: Xolve by itself refuses 29, such as products that might pass 64 bits by their types alone. What they found:

@@ -27,6 +27,8 @@ import org.apache.arrow.vector.types.pojo.ArrowType
 import org.apache.arrow.vector.types.pojo.Field
 import xolve.Query
 import xolve.exec.Backend
+import xolve.expr.StrPred
+import xolve.expr.StringMatcher
 import xolve.memory.DeviceBatch
 import xolve.memory.DeviceColumn
 import uk.ac.manchester.tornado.api.types.arrays.ByteArray
@@ -127,7 +129,8 @@ class JoinTable {
     final int mask, maxProbe
     /** array mode: the row of key (minKey + i), or -1; hash mode: (key, row) pairs, row -1 if empty */
     final IntArray table
-    final Map<String, Column> columns
+    /** by name; never changed, only replaced ({@link #tested}), as the probes of several threads read it */
+    private volatile Map<String, Column> columns
     /** the distinct keys */
     final int keys
     private final int[] hostTable
@@ -143,6 +146,8 @@ class JoinTable {
         this.counts = counts
         this.columns = columns
     }
+
+    Map<String, Column> getColumns() { columns }
 
     /** every key once: a probe row matches at most one build row */
     boolean isUnique() { counts == null }
@@ -511,6 +516,28 @@ class JoinTable {
         def c = columns[name]
         if (c == null) throw new IllegalArgumentException("join: no build column '$name' in ${columns.keySet()}")
         c
+    }
+
+    /**
+     * The name of an INT column that answers a test of the string column it names: 1, 0 or NULL in each row. It is
+     * worked out here, once for each row of the table, the first time it is asked for, and kernels then read it as they
+     * do any other column. (For a key with no row it is NULL, as a column is: whoever asks IS NULL sees to that.)
+     */
+    synchronized String tested(StrPred test) {
+        String name = test.toString()
+        if (columns.containsKey(name)) return name
+        def matcher = new StringMatcher(test)
+        byte[][] strings = column(test.column).utf8Values
+        Object[] answers = new Object[strings.length]
+        for (int r = 0; r < answers.length; r++) {
+            Boolean b = matcher.test(strings[r])
+            if (b != null) answers[r] = b.booleanValue() ? 1 : 0
+        }
+        Map<String, Column> more = new LinkedHashMap<>(columns)
+        more.put(name, column(name, DeviceColumn.int32(name), answers))
+        columns = more
+        estimated = -1L
+        name
     }
 
     /**

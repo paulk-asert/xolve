@@ -271,6 +271,8 @@ datasets:
     void aFilterOnAnotherDatasetDropsRowsWithoutAMatch() {
         check([dimensions: ['shops.name'], metrics: ['sales.n'], filters: ["cities.country <> 'country1'"]],
                 { it.c != null && it.c.c_country != 'country1' }, { [it.h?.h_name] }, [{ it.size() }])
+        check([dimensions: ['shops.name'], metrics: ['sales.n'], filters: ["cities.country IS DISTINCT FROM 'country1'"]],
+                { it.c?.c_country != 'country1' }, { [it.h?.h_name] }, [{ it.size() }])
         check([dimensions: ['shops.name'], metrics: ['sales.n'], filters: ['cities.id IS DISTINCT FROM 1']],
                 { it.c?.c_id != 1 }, { [it.h?.h_name] }, [{ it.size() }])
         check([dimensions: ['shops.name'], metrics: ['sales.n'], filters: ['NOT (cities.id IS NOT DISTINCT FROM 1)']],
@@ -541,9 +543,7 @@ datasets:
             def e = assertThrows(OssieException) { shop().query(metrics: ["sales.$m"]) }
             assert e.code == OssieException.DECLINED && e.message.contains(why)
         }
-        def e = assertThrows(OssieException) { shop().query(metrics: ['sales.n'], filters: ["cities.country IS DISTINCT FROM 'country1'"]) }
-        assert e.code == OssieException.DECLINED && e.message.contains('a string predicate over a computed value')
-        e = assertThrows(OssieException) { shop().query(dimensions: ['sales.elsewhere'], metrics: ['sales.n']) }
+        def e = assertThrows(OssieException) { shop().query(dimensions: ['sales.elsewhere'], metrics: ['sales.n']) }
         assert e.code == OssieException.DECLINED
         e = assertThrows(OssieException) { new XolveOssie(OssieModel.parse(MODEL)).query(metrics: ['sales.n']) }
         assert e.code == OssieException.DECLINED && e.message.contains('no table registered for raw.sales')
