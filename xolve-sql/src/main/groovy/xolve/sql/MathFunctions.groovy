@@ -19,7 +19,8 @@ import org.apache.calcite.sql.validate.SqlNameMatcher
 /**
  * Functions of numbers beside the standard's: GREATEST and LEAST (NULL if any argument is, as SQL:2023 has
  * them; Calcite makes a CASE of them, so they take dates, times and strings too), TRUNC (the standard's is called TRUNCATE), TANH, and MOD of any numbers, where Calcite's takes whole ones.
- * {@code XOLVE_LOG(base, x)} has a name of its own, since engines put LOG's base first or last.
+ * SQRT is the standard's, but stays itself: Calcite makes {@code POWER(x, 0.5)} of its own, which may drift on a device,
+ * where a square root doesn't. {@code XOLVE_LOG(base, x)} has a name of its own, since engines put LOG's base first or last.
  */
 @CompileStatic
 class MathFunctions {
@@ -30,10 +31,13 @@ class MathFunctions {
     static final SqlFunction LOG = new SqlFunction('XOLVE_LOG', SqlKind.OTHER_FUNCTION, ReturnTypes.DOUBLE_NULLABLE, null,
             OperandTypes.NUMERIC_NUMERIC, SqlFunctionCategory.NUMERIC)
 
-    static final SqlOperatorTable TABLE = SqlOperatorTables.of(MOD, TRUNC, LOG, SqlLibraryOperators.TANH, SqlLibraryOperators.GREATEST, SqlLibraryOperators.LEAST)
+    static final SqlFunction SQRT = new SqlFunction('SQRT', SqlKind.OTHER_FUNCTION, ReturnTypes.DOUBLE_NULLABLE, null,
+            OperandTypes.NUMERIC, SqlFunctionCategory.NUMERIC)
 
-    /** the standard's functions, but those Xolve SQL has its own of: MOD here, and {@link SpreadFunctions} */
-    static final SqlOperatorTable STANDARD = new Without((['MOD'] + SpreadFunctions.KINDS.keySet()) as Set<String>)
+    static final SqlOperatorTable TABLE = SqlOperatorTables.of(MOD, TRUNC, LOG, SQRT, SqlLibraryOperators.TANH, SqlLibraryOperators.GREATEST, SqlLibraryOperators.LEAST)
+
+    /** the standard's functions, but those Xolve SQL has its own of: MOD and SQRT here, and {@link SpreadFunctions} */
+    static final SqlOperatorTable STANDARD = new Without((['MOD', 'SQRT'] + SpreadFunctions.KINDS.keySet()) as Set<String>)
 
     @CompileStatic
     private static class Without implements SqlOperatorTable {

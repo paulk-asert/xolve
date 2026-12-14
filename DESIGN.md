@@ -679,8 +679,10 @@ exactly, floating point within 1e-5. Kernels can't read a string column's validi
 `review IS NOT NULL` is refused.
 
 Notes from the demo (`./gradlew :xolve-sql:sqlDemo`, 4M rows, CPU):
-* Calcite rewrites `SQRT(x)` as `POWER(x, 0.5)` in DOUBLE. The front end follows Calcite's plan
-  rather than second-guessing it, so that expression needs fp64 on the GPU;
+* Calcite rewrites `SQRT(x)` as `POWER(x, 0.5)`, which Xolve keeps off the GPU, as a device's `pow` may drift. So SQL has a
+  `SQRT` of its own (`MathFunctions`), which Calcite leaves alone: a square root is rounded the same way everywhere, and can go to a device with fp64
+  (it is a DOUBLE, so not to Metal). `EXPLAIN` showed this up. On the CPU nothing changes for ordinary numbers: 4M prices gave the same answers either
+  way, in the same time. The two differ at -0.0 and -Infinity, where `SQRT` now has IEEE's answers (-0.0 and NaN);
 * the DSL's demo query written in SQL differs in one column, by design. SQL division by zero is
   IEEE (Infinity), not NULL, so `COUNT(SQRT(price) / (qty - 5))` counts every row;
 * a GROUP BY with no keys fuses (§5d) when its values are REAL or INTEGER; `AVG(price * 1.1)`

@@ -54,6 +54,8 @@ class ExplainTest {
             'SELECT region * 2, COUNT(*) FROM sales GROUP BY region * 2': ['HashAggregate', 'the key is computed'],
             'SELECT region, STDDEV(price) FROM sales GROUP BY region': ['HashAggregate', 'a variance or standard deviation is worked out in double'],
             'SELECT SIN(price) FROM sales': ['FilterProject', 'on the CPU: it calls SIN, whose device result may differ'],
+            'SELECT SQRT(price) FROM sales': ['FilterProject', 'on the CPU: it computes in DOUBLE, and the device has no fp64'],
+            'SELECT POWER(price, 0.5) FROM sales': ['FilterProject', 'on the CPU: it calls POW, whose device result may differ'],
             'SELECT ROUND(price, 1) FROM sales': ['FilterProject', 'on the CPU: it calls a function only the CPU has'],
             'SELECT region, kind FROM sales': ['ParquetScan', 'on the JVM']]
 

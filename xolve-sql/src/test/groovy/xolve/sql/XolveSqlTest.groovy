@@ -475,6 +475,25 @@ class XolveSqlTest {
         assert sql.explain('SELECT b * b FROM whole').contains('(b * b)')
     }
 
+    /** a square root rounded once, to the bit, rather than the POWER(x, 0.5) Calcite makes of it */
+    @Test
+    void squareRoots() {
+        def r = new Random(7)
+        def rows = [[id: 0, d: -0d, f: 4f, b: 2L], [id: 1, d: Double.NEGATIVE_INFINITY, f: 0f, b: 49L], [id: 2, d: -1d, f: null, b: 0L]] + (3..<20_000).collect { [id: it, d: r.nextDouble() * 1e6, f: r.nextInt(7) ? (float) (r.nextFloat() * 100f) : null, b: r.nextLong() >>> 12] }
+        write(dir.resolve('roots.parquet'), 'message f { required int32 id; required double d; optional float f; required int64 b; }', rows as List<Map<String, Object>>)
+        def sql = new XolveSql().table('roots', dir.resolve('roots.parquet'))
+        def got = sql.execute('SELECT id, SQRT(d), SQRT(f), SQRT(b), SQRT(id), SQRT(id * 0.25) FROM roots', new CpuBackend()).rows.toSorted { it[0] }
+        rows.eachWithIndex { row, i ->
+            def want = [Math.sqrt(row.d), row.f == null ? null : Math.sqrt((double) row.f), Math.sqrt((double) row.b), Math.sqrt(i), Math.sqrt(i / 4d)]
+            want.eachWithIndex { v, k -> assert v == null ? got[i][k + 1] == null : Double.doubleToLongBits((double) got[i][k + 1]) == Double.doubleToLongBits((double) v), "$row: ${got[i]}, not $want" }
+        }
+        // over a constant, in a filter, over a GROUP BY's results, and in a subquery that is joined
+        def one = { String q -> sql.execute(q, new CpuBackend()).rows }
+        assert one('SELECT COUNT(*) FROM roots WHERE SQRT(d) > SQRT(250000.0)')[0][0] == rows.count { Math.sqrt(it.d) > 500d }
+        assert one('SELECT SQRT(COUNT(*)) FROM roots WHERE id < 144') == [[12d]] && one('SELECT SQRT(2) FROM roots WHERE id = 5') == [[Math.sqrt(2d)]]
+        assert one('SELECT a.id, b.s FROM roots a JOIN (SELECT id, SQRT(b) AS s FROM roots WHERE id < 2) b ON a.id = b.id').toSorted { it[0] } == [[0, Math.sqrt(2d)], [1, 7d]]
+    }
+
     @Test
     void mathsCalcitesStandardHasNot() {
         write(dir.resolve('maths.parquet'), 'message f { required int32 id; optional float x; required double d; optional int32 sold (DATE); required int64 ts (TIMESTAMP(MICROS,false)); }',
