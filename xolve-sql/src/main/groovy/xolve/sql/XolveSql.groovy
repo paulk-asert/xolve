@@ -727,7 +727,14 @@ class XolveSql {
         if (!of.is(sql)) return new Plan(sql: sql, explained: planned(of), columns: ['PLAN'], types: [SqlTypeName.VARCHAR])
         RelNode rel = rel(sql)
         def plan = new Plan(sql: sql, calcitePlan: Utf8Planner.describe(rel), zone: clock.zone.id)
-        def frame = doubles(translate(rel, plan), rel.rowType, plan)
+        def before = names.get()
+        names.set(new Names(rel))
+        Frame frame
+        try {
+            frame = doubles(translate(rel, plan), rel.rowType, plan)
+        } finally {
+            names.set(before)
+        }
         if (memoryBudget != null) plan.query.memory(memoryBudget)   // a join's build side inherits it
         if (plan.fields == null) plan.fields = frame.fields
         plan.outputFields = frame.fields
@@ -748,9 +755,31 @@ class XolveSql {
         boolean host
     }
 
-    private int names = 0
+    /**
+     * Names for what a query computes: a0, e1... They are in its kernels' source, so they start again with each
+     * query. Numbered on from one query to the next, a query run again had new kernels to compile every time.
+     */
+    private static class Names {
+        private int next
+        /** the columns of the tables it reads, which can have names like these */
+        private final Set<String> taken = new HashSet<>()
 
-    private String fresh(String prefix) { "${prefix}${names++}".toString() }
+        Names(RelNode rel) {
+            if (rel instanceof org.apache.calcite.rel.core.TableScan) taken.addAll(rel.table.rowType.fieldNames)
+            rel.inputs.each { taken.addAll(new Names(it).taken) }
+        }
+
+        String fresh(String prefix) {
+            String name = "${prefix}${next++}"
+            while (name in taken) name = "${prefix}${next++}"
+            name
+        }
+    }
+
+    /** the names of the query this thread is planning */
+    private final ThreadLocal<Names> names = new ThreadLocal<>()
+
+    private String fresh(String prefix) { names.get().fresh(prefix) }
 
     /** a filter's conditions without AI functions: in the query (pruning files first, straight over a table), or on the host after a GROUP BY */
     private void cheapFilter(Filter f, org.apache.calcite.rex.RexNode cond, Frame frame, Plan plan) {
@@ -1020,12 +1049,11 @@ class XolveSql {
                 throw new RexToXolve.Refused("a join of ${l.name} (${l.type.sqlTypeName}) with ${r.name} (${r.type.sqlTypeName})")
             }
         }
-        // the probe side: the preserved one, or for an inner join the larger (by Calcite's estimate)
+        // the probe side: the preserved one, or for an inner join the larger
         boolean probeLeft
         if (type == JoinRelType.RIGHT) probeLeft = false
         else if (type == JoinRelType.INNER) {
-            def mq = j.cluster.metadataQuery
-            Double l = mq.getRowCount(j.left), r = mq.getRowCount(j.right)
+            Double l = rowEstimate(j.left), r = rowEstimate(j.right)
             probeLeft = l == null || r == null || l >= r
         } else probeLeft = true
         RelNode probeRel = probeLeft ? j.left : j.right, buildRel = probeLeft ? j.right : j.left
@@ -1069,6 +1097,31 @@ class XolveSql {
             plan.describe << "filter $condition".toString()
         }
         new Frame(fields: fields, host: false)
+    }
+
+    /**
+     * About how many rows a plan gives: Calcite's estimate, but for joins. Calcite takes an inner join to keep 15% of
+     * all the pairs, so two joined tables look larger than any third one, however large, which was then built into the
+     * table. On an equality one side is nearly always the other's key, and then there is a row for each of the larger side's.
+     */
+    static Double rowEstimate(RelNode rel) {
+        def mq = rel.cluster.metadataQuery
+        if (rel instanceof org.apache.calcite.rel.core.Project) return rowEstimate(((org.apache.calcite.rel.core.Project) rel).input)
+        if (rel instanceof org.apache.calcite.rel.core.Filter) {
+            def f = (org.apache.calcite.rel.core.Filter) rel
+            Double in = rowEstimate(f.input), part = mq.getSelectivity(f.input, f.condition)
+            return in == null || part == null ? mq.getRowCount(rel) : (Double) (in * part)
+        }
+        if (rel instanceof Join) {
+            def j = (Join) rel
+            Double l = rowEstimate(j.left), r = rowEstimate(j.right)
+            if (l == null || r == null || j.analyzeCondition().leftKeys.isEmpty()) return mq.getRowCount(rel)
+            switch (j.joinType) {
+                case JoinRelType.SEMI: case JoinRelType.ANTI: return l
+                default: return (Double) Math.max(l, r)
+            }
+        }
+        mq.getRowCount(rel)
     }
 
     private HashAggregate.Agg aggregate(AggregateCall call, List<String> input, List<String> fields) {

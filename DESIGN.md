@@ -686,8 +686,10 @@ a dimension's filter runs once while its table is built, and trim each side to t
 (`PROJECT_JOIN_TRANSPOSE`). `IN` and `EXISTS` over subqueries become joins first
 (`FILTER_SUB_QUERY_TO_CORRELATE`, then Calcite's decorrelator): against the subquery's distinct keys,
 or a left join and `IS NULL` for `NOT EXISTS`. Then:
-* the probe side is the larger input by Calcite's row count estimate (the footers' counts), so
-  `FROM regions JOIN sales` still probes `sales`; an outer join's preserved side probes (a RIGHT
+* the probe side is the larger input by an estimate from the footers' row counts, so
+  `FROM regions JOIN sales` still probes `sales`. Calcite estimates the filters. A join is taken to give as many
+  rows as its larger side, as one side is nearly always the other's key: Calcite expects 15% of all the pairs,
+  which made two joined tables look larger than any third, and TPC-H's q3 built its table from 3.2M lines; an outer join's preserved side probes (a RIGHT
   join is a left join the other way round); FULL joins are refused;
 * the probe side continues the query being built; the build side is translated as a query of its
   own (any scan, filter, projection or GROUP BY; after a GROUP BY its projections and filters go
@@ -695,6 +697,10 @@ or a left join and `IS NULL` for `NOT EXISTS`. Then:
 * the joined row's fields are the probe's then the build's, in Calcite's order, with build columns
   renamed where a name is taken; an inner join's build key is the probe key, not carried twice;
 * a condition besides the key, across both sides, is a filter after the join (inner joins only).
+
+What a query computes is named `a0`, `e1` and so on, afresh in each query, skipping names its tables use. The names are in
+the kernels' source, which is what compiled kernels are kept by. Until 14 December 2026 they counted on from one query to
+the next, so a query run again compiled its kernels again (25 ms for TPC-H's q1), and the old ones were never dropped.
 
 The core planner's rewrites keep it fused: projections merge (and absorb a join's extend), and
 filters move ahead of projections. So the star-schema query
@@ -1671,7 +1677,7 @@ Query.parquet('orders')
      .aggregate(['region'], sum('v'), count())
 ```
 
-**The build side** is any query (a dimension's files, or an aggregate), run once and laid out by
+**The build side** is any query (a dimension's files, or an aggregate), run once, collected by column, and laid out by
 `JoinTable`, as Velox's hash table is, in one of two ways:
 * **array mode**, when the keys span at most 4 slots per row: the key minus the smallest key
   indexes an `IntArray` of build rows, one load per probe;

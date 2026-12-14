@@ -1311,6 +1311,18 @@ class Query implements Cloneable {
         target
     }
 
+    /** the result by column, for a join to build its table from: no map for each row */
+    JoinTable.Columns byColumn(Backend backend) {
+        new RootAllocator().withCloseable { BufferAllocator allocator ->
+            build(backend, allocator).withCloseable { Operator root ->
+                def all = new JoinTable.Columns(new LinkedHashMap<>(root.outputFields))
+                DeviceBatch b
+                while ((b = root.next()) != null) all.add(b)
+                all
+            }
+        }
+    }
+
     Result execute(Backend backend = backend('auto'), int limit = Integer.MAX_VALUE) {
         new RootAllocator().withCloseable { BufferAllocator allocator ->
             build(backend, allocator).withCloseable { Operator root ->

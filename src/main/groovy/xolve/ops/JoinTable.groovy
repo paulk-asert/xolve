@@ -16,11 +16,18 @@
 package xolve.ops
 
 import groovy.transform.CompileStatic
+import org.apache.arrow.vector.BigIntVector
+import org.apache.arrow.vector.DateDayVector
+import org.apache.arrow.vector.FieldVector
+import org.apache.arrow.vector.IntVector
+import org.apache.arrow.vector.TimeStampMicroTZVector
+import org.apache.arrow.vector.TimeStampMicroVector
+import org.apache.arrow.vector.VarCharVector
 import org.apache.arrow.vector.types.pojo.ArrowType
 import org.apache.arrow.vector.types.pojo.Field
 import xolve.Query
-import xolve.Result
 import xolve.exec.Backend
+import xolve.memory.DeviceBatch
 import xolve.memory.DeviceColumn
 import uk.ac.manchester.tornado.api.types.arrays.ByteArray
 import uk.ac.manchester.tornado.api.types.arrays.DoubleArray
@@ -156,8 +163,55 @@ class JoinTable {
      * as it is; otherwise the keys are mapped to dense ids (see {@link #ids}).
      */
     static JoinTable build(String name, Query query, List<String> keyColumns, Map<String, String> wanted, Backend backend, boolean direct) {
-        Result result = query.execute(backend)
-        fromRows(name, result.rows, result.outputFields, keyColumns, wanted, direct)
+        Columns side = query.byColumn(backend)
+        fromColumns(name, side.rows, side.values, side.fields, keyColumns, wanted, direct)
+    }
+
+    /** a query's result by column: a number (a date's days, a time's microseconds), a String, or whatever else Arrow has for it, or null */
+    @CompileStatic
+    static final class Columns {
+        final Map<String, Field> fields
+        final Map<String, Object[]> values = new LinkedHashMap<>()
+        int rows
+
+        Columns(Map<String, Field> fields) {
+            this.fields = fields
+            for (String c : fields.keySet()) values.put(c, new Object[1024])
+        }
+
+        /** the selected rows of a batch */
+        void add(DeviceBatch b) {
+            int n = b.rowCount, kept = 0
+            int[] from = new int[n]
+            for (int r = 0; r < n; r++) if (b.isSelected(r)) from[kept++] = r
+            for (String c : fields.keySet()) {
+                Object[] to = values.get(c)
+                if (rows + kept > to.length) {
+                    to = Arrays.copyOf(to, Math.max(rows + kept, (int) Math.min((long) Integer.MAX_VALUE - 8L, to.length * 2L)))
+                    values.put(c, to)
+                }
+                read(b.vector(c), from, kept, to, rows)
+            }
+            rows += kept
+        }
+
+        private static void read(FieldVector v, int[] from, int n, Object[] to, int at) {
+            if (v instanceof IntVector) {
+                IntVector i = v
+                for (int k = 0; k < n; k++) if (!i.isNull(from[k])) to[at + k] = Integer.valueOf(i.get(from[k]))
+            } else if (v instanceof DateDayVector) {
+                DateDayVector d = v
+                for (int k = 0; k < n; k++) if (!d.isNull(from[k])) to[at + k] = Integer.valueOf(d.get(from[k]))
+            } else if (v instanceof BigIntVector || v instanceof TimeStampMicroVector || v instanceof TimeStampMicroTZVector) {
+                def data = v.dataBuffer
+                for (int k = 0; k < n; k++) if (!v.isNull(from[k])) to[at + k] = Long.valueOf(data.getLong(from[k] * 8L))
+            } else if (v instanceof VarCharVector) {
+                VarCharVector s = v
+                for (int k = 0; k < n; k++) if (!s.isNull(from[k])) to[at + k] = new String(s.get(from[k]), java.nio.charset.StandardCharsets.UTF_8)
+            } else {
+                for (int k = 0; k < n; k++) to[at + k] = v.getObject(from[k])
+            }
+        }
     }
 
     /**

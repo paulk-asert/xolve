@@ -29,6 +29,7 @@ import xolve.memory.DeviceBatch
 import xolve.memory.DeviceColumn
 
 import java.nio.charset.StandardCharsets
+import java.util.stream.IntStream
 
 /**
  * A join's key, when it isn't one INT column on both sides (a BIGINT, a string, several columns),
@@ -108,14 +109,24 @@ class JoinKeyOperator implements Operator {
         out
     }
 
-    /** one INT or BIGINT key: read on raw memory, looked up without an object */
+    /** rows looked up at a time by one thread: a multiple of 8, as two must not write one byte of the validity bits */
+    private static final int ROWS_PER_TASK = 8 * 1024
+
+    /** one INT or BIGINT key: read on raw memory, looked up without an object, on several threads */
     private void lookUp(FieldVector v, DeviceBatch in, int n) {
         if (n == 0) return
         def table = this.table.longIds
         boolean wide = v instanceof BigIntVector, nulls = v.nullCount > 0, all = in.selection == null
         def values = java.lang.foreign.MemorySegment.ofAddress(v.dataBuffer.memoryAddress()).reinterpret(n * (wide ? 8L : 4L))
+        int tasks = (n + ROWS_PER_TASK - 1).intdiv(ROWS_PER_TASK) as int
+        found += IntStream.range(0, tasks).parallel().mapToLong { int t ->
+            lookUp(v, in, table, values, wide, nulls, all, t * ROWS_PER_TASK, Math.min(n, (t + 1) * ROWS_PER_TASK))
+        }.sum()
+    }
+
+    private long lookUp(FieldVector v, DeviceBatch in, JoinTable.LongIds table, java.lang.foreign.MemorySegment values, boolean wide, boolean nulls, boolean all, int from, int to) {
         long hits = 0L
-        for (int r = 0; r < n; r++) {
+        for (int r = from; r < to; r++) {
             int id = -1
             if ((all || in.isSelected(r)) && !(nulls && v.isNull(r))) {
                 id = table.get(wide ? values.getAtIndex(java.lang.foreign.ValueLayout.JAVA_LONG, r) : (long) values.getAtIndex(java.lang.foreign.ValueLayout.JAVA_INT, r))
@@ -123,7 +134,7 @@ class JoinKeyOperator implements Operator {
             if (id < 0) ids.setNull(r)
             else { ids.setInt(r, id); hits++ }
         }
-        found += hits
+        hits
     }
 
     /** one key column's value, as the table's map holds it (see JoinTable.keyPart) */
