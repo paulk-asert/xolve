@@ -3333,11 +3333,11 @@ the DSL read a short one as its units, without a word: 1.00 was 100.
 
 | | DECIMAL(12,2) | DOUBLE | REAL |
 |---|---|---|---|
-| `SUM(price * (1 - disc))` | 73 | 58 | 16 |
-| two sums, 8 groups | 65 | 77 | 29 |
-| a sum, 500,000 groups | 692 | 417 | 431 |
-| a sum of 3% of the rows | 26 | 32 | 17 |
-| `ORDER BY price DESC LIMIT 10` | 33 | 34 | 31 |
+| `SUM(price * (1 - disc))` | 49 | 37 | 28 |
+| two sums, 8 groups | 41 | 47 | 34 |
+| a sum, 500,000 groups | 123 | 127 | 137 |
+| a sum of 3% of the rows | 33 | 36 | 23 |
+| `ORDER BY price DESC LIMIT 10` | 30 | 35 | 31 |
 
 The first total is 189,975,165,499.5038. DECIMAL gives that, DOUBLE is out by 0.007 and REAL by 6,956. REAL is quicker because its sums fuse into
 the kernel (§5d). The measurement also showed two slow paths in the hash aggregate, for a SUM of DOUBLEs and for a total with no GROUP BY: the DOUBLE column's
@@ -3354,7 +3354,22 @@ order, so a DOUBLE sum is the same to the last bit as one thread's. On TPC-H's l
 | `SUM(l_quantity)` by `l_orderkey`, 1.5M groups | 907 ms | 128 ms |
 
 The results come out a column at a time. BOOLEAN keys work too (they used to fail), and a type that can't be a key is refused by name. `GroupKeysTest` compares every type of
-key, alone and together, with a plain map of rows. What is slow now is after the aggregate: a HAVING, and the projection behind it, still go row by row over objects.
+key, alone and together, with a plain map of rows.
+
+**After the aggregate** (`GroupRows`), a HAVING and the projections around it are worked out from the result's columns, on several threads, and only as far as a
+group needs: one the HAVING leaves out never becomes a row. They used to take a Java map for each group through every step. With TPC-H's 1.5M orders and a HAVING that keeps
+57 of them, the whole query went from 2,040 to 250 ms. They are not kernels: the values come from the same row evaluator as before (`GroupRowsTest` runs each query both ways),
+and a query of a few groups has nothing to compile. An ORDER BY, and what follows it, still takes rows.
+
+**Whole queries** on TPC-H's tables at scale 1 (CPU backend, M4 Pro, ms, before and after that day's work on groups, joins (§5h) and this):
+
+| | before | after |
+|---|---|---|
+| q1 | 810 | 205 |
+| q3 | 1,630 | 280 |
+| q6 | 110 | 67 |
+| q12 | 290 | 210 |
+| `SUM(l_quantity)` by `l_orderkey`, HAVING over 300 | 2,860 | 250 |
 
 **Casts** (`CastsTest`, against `BigDecimal` and `java.time`):
 * **To INTEGER, BIGINT, SMALLINT and TINYINT**, the nearest whole number, with a half going away from zero. The standard leaves rounding or cutting to

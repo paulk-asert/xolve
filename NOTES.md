@@ -348,6 +348,8 @@ roadmap item 11 has what Xolve would need.
 * *[§5h](DESIGN.md#5h-built-sql-through-apache-calcite-xolve-sql): a warm benchmark can hide work done every time.* Each repeat of a SQL query compiled its kernels
   again, as a counter in their column names had moved on. Every run was equally slow, so nothing stood out. Count the compilations, not only the time.
 * *§5h: a planner's estimate is only as good as its guess for a join.* Calcite's default for an equality is 15% of all pairs, whatever the keys.
+* *§5zm: a cast inside a loop that several threads run is worse than slow.* `for (Layer l : layers)` casts each element, which Groovy does through a dynamic call site, and the
+  threads queue for its cache: over half of a HAVING's time. An array of the type has no cast.
 * *§5zz: count rows, not refusals.* Aggregates above Spark's joins were the most common thing Xolve refused in
   TPC-H, and looked like the next thing to build. Spark's own row counts showed they hold almost no time.
   A profile that mixes runs with and without Xolve misleads as well: record one mode at a time.

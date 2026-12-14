@@ -1313,25 +1313,41 @@ class XolveSql {
             return []
         }
         List<String> profile = null
-        List<Map<String, Object>> collected = plan.host ? [] : null
+        // after a GROUP BY: the HAVING and projections straight from the batches, and rows for the steps after them
+        def groups = plan.host ? GroupRows.of(plan.fields, plan.host) : null
+        boolean rowsNext = groups != null && groups.taken < plan.host.size()
+        List<Map<String, Object>> collected = rowsNext ? [] : null
+        List<String> finished = rowsNext ? null : plan.outputFields
         new RootAllocator().withCloseable { BufferAllocator allocator ->
             Operator root = Plan.checked { plan.query.build(backend, allocator) }
             try {
                 DeviceBatch b
                 while ((b = root.next()) != null) {
+                    if (groups != null) {
+                        fitting {
+                            if (rowsNext) collected.addAll(groups.each(b, { Object[] values ->
+                                Map<String, Object> row = new LinkedHashMap<>()
+                                for (int c = 0; c < values.length; c++) row.put(groups.outputs[c], values[c])
+                                row
+                            } as GroupRows.Made<Map<String, Object>>))
+                            else {
+                                int[] from = finished.collect { groups.outputs.indexOf(it) } as int[]
+                                groups.each(b, { Object[] values ->
+                                    Object[] row = new Object[from.length]
+                                    for (int c = 0; c < row.length; c++) row[c] = coerce(values[from[c]], plan.types[c], plan.zone)
+                                    row
+                                } as GroupRows.Made<Object[]>).each { Object[] row -> out.accept(row) }
+                            }
+                        }
+                        continue
+                    }
                     FieldVector[] vectors = plan.fields.collect { b.vector(it) } as FieldVector[]
                     int n = b.rowCount
                     for (int r = 0; r < n; r++) {
                         if (!b.isSelected(r)) continue
-                        if (collected != null) {
-                            Map<String, Object> row = [:]
-                            for (int c = 0; c < vectors.length; c++) row[plan.fields[c]] = value(vectors[c], r)
-                            collected << row
-                        } else {
-                            Object[] row = new Object[vectors.length]
-                            for (int c = 0; c < vectors.length; c++) row[c] = coerce(value(vectors[c], r), plan.types[c], plan.zone)
-                            out.accept(row)
-                        }
+                        Object[] row = new Object[vectors.length]
+                        for (int c = 0; c < vectors.length; c++) row[c] = coerce(value(vectors[c], r), plan.types[c], plan.zone)
+                        out.accept(row)
                     }
                 }
                 profile = new Result([], 0, root, backend.name).profile
@@ -1341,11 +1357,7 @@ class XolveSql {
         }
         if (collected != null) {
             List<Map<String, Object>> rows = collected
-            try {
-                plan.host.each { HostStep s -> rows = s.apply(rows) }
-            } catch (ArithmeticException e) {
-                throw new RexToXolve.Refused("whole-number arithmetic that doesn't fit: ${e.message}")
-            }
+            fitting { plan.host.drop(groups.taken).each { HostStep s -> rows = s.apply(rows) } }
             List<String> fields = plan.outputFields
             rows.each { Map<String, Object> r ->
                 Object[] row = new Object[fields.size()]
@@ -1356,7 +1368,15 @@ class XolveSql {
         profile
     }
 
-    private static Object value(FieldVector v, int r) {
+    private static void fitting(Closure work) {
+        try {
+            work.call()
+        } catch (ArithmeticException e) {
+            throw new RexToXolve.Refused("whole-number arithmetic that doesn't fit: ${e.message}")
+        }
+    }
+
+    static Object value(FieldVector v, int r) {
         def o = v.getObject(r)
         if (o != null && v instanceof org.apache.arrow.vector.DateDayVector) return java.time.LocalDate.ofEpochDay(((Integer) o).longValue())
         o instanceof Text ? o.toString() : o
