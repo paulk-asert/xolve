@@ -65,7 +65,8 @@ class DeviceGate {
      * Runs something with no batch on the device: each is let finish, and none starts until it is done. For a
      * query giving back what it has there: TornadoVM gives its buffers to other queries, which first wait for
      * its last work on them; and the Metal driver (8.3.0) frees what they wait on as the query is closed, which
-     * took the JVM down. The queries needn't have any data in common.
+     * took the JVM down. The queries needn't have any data in common. Not needed once that is fixed:
+     * https://github.com/beehive-lab/TornadoVM/issues/1428
      */
     void alone(Runnable release) {
         leaving.writeLock().lock()

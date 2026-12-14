@@ -4517,7 +4517,7 @@ Left to Spark, with the reason: `CAST(ts AS DOUBLE)` and the like, `DATE_FORMAT`
 * **The second to last row** is mostly Spark's trouble: an expression that long is probably past what it compiles. An hour among a query's inputs used to keep all of it on Spark.
 * **Two keys are slow** in Xolve's partial aggregate: each row's are put in a list.
 
-**A crash in TornadoVM's Metal driver** (8.3.0) turned up on the way, and any queries on the GPU at the same time could meet it before. A closed query's buffers are
+**A crash in TornadoVM's Metal driver** (8.3.0, reported as [TornadoVM #1428](https://github.com/beehive-lab/TornadoVM/issues/1428)) turned up on the way, and any queries on the GPU at the same time could meet it before. A closed query's buffers are
 given to others, which first wait for its last work on them; if it is being closed just then, what they wait on is freed, and the JVM goes down. Nothing has to be shared: forty lines of plain
 TornadoVM, with data of their own, crash every time. So a query now leaves the device only while no batch is on it (`DeviceGate.alone`), and a batch that comes then waits for it and doesn't go to the CPU.
 Each kernel also has its own copy of a zone's list, so tasks don't wait for each other over it. `testSharedGpu`, six threads of short queries, crashed in one run of three before, and in none of ten after.
