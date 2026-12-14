@@ -2651,7 +2651,17 @@ As the scan, one caveat that predates this: Xolve's scan has a partition per fil
 while Spark orders files by size and packs small ones together. The final aggregate can then merge
 the same partial sums in another order, and a DOUBLE result can differ from Spark alone's in its
 last bits. The benchmark's files are the same size, so it doesn't show; splitting and ordering
-files as Spark does is roadmap item 13.
+files as Spark does is roadmap item 13. In the same way MIN and MAX can give 0.0 for Spark's -0.0, or the
+reverse: the two are equal, and the first one merged is kept.
+
+**Random queries.** `SparkRandomQueriesTest` draws filters, projections and GROUP BYs over a table of awkward
+values (NaN, -0.0, the ends of INTEGER and BIGINT, changes of clock, NULLs), in several time zones, with ANSI mode
+on and off, over both scans, and asks each of Spark with Xolve and without: the same rows to the last bit, or an
+error from both. [Hegel](https://hegel.dev) draws the queries and cuts one that fails down to a few words. CI asks
+150, always the same ones; `./gradlew :xolve-spark:sparkRandom -Pargs="cases=5000 seed=7 backend=gpu"` asks others.
+Its first 7,500 on the CPU agreed, MIN's zeros apart. On this Mac's GPU it found that tiny FLOATs are taken for 0, which
+isn't fixed yet ([NOTES.md](NOTES.md#dependency-pitfalls)); without those, 4,500 agreed. Joins, ORDER BY ... LIMIT
+and strings computed from strings aren't drawn yet.
 
 **Results.** Spark's comparison (`./gradlew :xolve-spark:sparkDemo`), 10M rows, `local[2]`, best of
 5, rows identical to Spark alone's:

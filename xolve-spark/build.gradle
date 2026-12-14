@@ -55,6 +55,8 @@ dependencies {
     testImplementation 'org.apache.sedona:sedona-spark-shaded-4.1_2.13:1.9.1'
     // TPC-H data and queries, generated in the JVM (SparkTpch)
     testImplementation 'io.trino.tpch:tpch:1.4'
+    // property-based testing, which cuts a failing query down to a small one (MIT; a beta, so pinned). The -jna one is for JDK 21
+    testImplementation 'dev.hegel:hegel-jna:0.14.7'
     testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
@@ -130,6 +132,17 @@ tasks.register('sparkDecimalGpu', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(['-Dxolve.gpu.whenBusy=wait'] + jvmFlags + extra)
+}
+
+// random queries against Spark alone: -Pargs="cases=5000 seed=7 backend=gpu"; a failure is cut down and printed
+tasks.register('sparkRandom', JavaExec) {
+    group = 'verification'
+    description = 'Checks random queries with Xolve against Spark alone (cases=N seed=N backend=cpu|gpu)'
+    mainClass = 'xolve.spark.SparkRandomQueriesTest'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = java21
+    jvmArgs(['-Dxolve.gpu.whenBusy=wait'] + jvmFlags + extra)
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
 }
 
 tasks.register('sparkTimeGpu', JavaExec) {
