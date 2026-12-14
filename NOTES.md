@@ -410,6 +410,41 @@ roadmap item 11 has what Xolve would need.
   vavr-test and Zazr's zazr-test don't, and Zazr needs Java 25. Hegel is a beta with a native library (none for Intel
   Macs), so its version is pinned, and only the drawing of queries in `SparkRandomQueriesTest` depends on it.
 
+## What changed, and when
+
+Answers that were wrong, and things that were refused or slow, with the day they were mended. [DESIGN.md](DESIGN.md) has only how they are now.
+
+* **13 December 2026**
+  * *§5n:* a distinct-count sketch over DataFusion's four partitions gave four times the count.
+  * *§5zm:* `CAST(s AS VARCHAR(2))` ignored the length in Xolve SQL, so a filter on one could miss rows.
+  * *§5zm:* `MIN` and `MAX` of a BIGINT went through a double, so one past 2^53 could be off by one.
+* **14 December 2026**
+  * *§5h:* the names of what a query computes counted on from one query to the next, so a query that was run again compiled its kernels again.
+  * *§5zm:* the DSL read a short DECIMAL column as its units, without a word: 1.00 was 100. It refuses one now.
+  * *§5zm:* an INTEGER cast to a SMALLINT stayed as it was, however large. One that doesn't fit is NULL now.
+  * *§5zm:* GROUP BY with several keys, or a string, made an object for each row, and a BOOLEAN key failed.
+* **15 December 2026**
+  * *§5zm:* a GROUP BY's groups are found on several threads, and ORDER BY with a LIMIT holds only the rows it may need. The Beam table (§5zm) was measured before that.
+  * *§5za:* one blank text made a decision model's whole query fail.
+  * *§5u:* a condition on a joined string column was refused after a left join, and after some inner ones.
+  * *§5h:* some conditions with a CASE gave the wrong answer for a NULL (Calcite's simplifier, below).
+  * *§5zd:* a process kept every kernel it had compiled, about 30 KB each, and a test of thousands of random queries ran out of memory.
+
+## Waiting on other projects
+
+Fixes and decisions elsewhere that Xolve works around or follows, as of 15 December 2026, and what to do here once they are released.
+
+| What | State | Then, in Xolve |
+|---|---|---|
+| A plan that is closed while another runs crashes the JVM on Metal ([TornadoVM #1428](https://github.com/beehive-lab/TornadoVM/issues/1428)) | fixed by [#1429](https://github.com/beehive-lab/TornadoVM/pull/1429), open; tested here, and Xolve's GPU tests pass on it without the workaround | drop `DeviceGate.alone` (§5zzc) |
+| A plan that is run again after it ran out of device memory crashes the JVM | fixed by [#1432](https://github.com/beehive-lab/TornadoVM/pull/1432), open; tested here on Metal, and the plan runs as soon as there is room | `xolve-jitsql` can try such a query again (§5zzd) |
+| Calcite simplifies some conditions to ones with another answer for NULL (§5zk) | 1.43's snapshot of 14 December has `(NOT (k IS NULL OR k < 5)) IS NOT FALSE` right, but `CASE WHEN (CASE WHEN k IS NULL THEN TRUE ELSE (k = 9) IS TRUE END) THEN FALSE ELSE TRUE END` still keeps a NULL `k`. It drops an `IS NOT NULL` and leaves a cast to NOT NULL alone, as in [CALCITE-7987](https://issues.apache.org/jira/browse/CALCITE-7987), which is open | drop `XolveSql.conditionsToKeep`, if random conditions agree without it |
+| jitSQL's `COUNT(x)` goes by another table's `x` | [jitSQL#2](https://github.com/beestream-ai/jitSQL/pull/2), open ([#1](https://github.com/beestream-ai/jitSQL/pull/1), a join's repeated keys, is merged) | build from its main, and see whether a query still needs a catalog of its own tables (§5zzd) |
+| The parts of a second in Ossie's `EXTRACT` and `DATE_PART` | its pull request 873, open on 14 December: `SECOND` is to keep its fraction, exactly, where Xolve gives a whole number; `MILLISECOND` (0 to 999), `MICROSECOND` and `NANOSECOND` are to count within the second, where Xolve declines them. `SECOND()` stays as it is | follow it (§5zzb; item 24 of §7) |
+
+Settled: Ossie took the cases a29 to a31 from here (its pull request 999), and has removed two old copies of renumbered ones (1035), which Xolve's copy of the suite had left out.
+It has also specified NULL for `GREATEST` and `LEAST` (933).
+
 ## Upstream asks
 
 Changes in other projects that would make Xolve's integrations simpler or faster.

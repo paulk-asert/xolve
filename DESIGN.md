@@ -700,8 +700,8 @@ or a left join and `IS NULL` for `NOT EXISTS`. Then:
 * a condition besides the key, across both sides, is a filter after the join (inner joins only).
 
 What a query computes is named `a0`, `e1` and so on, afresh in each query, skipping names its tables use. The names are in
-the kernels' source, which is what compiled kernels are kept by. Until 14 December 2026 they counted on from one query to
-the next, so a query run again compiled its kernels again (25 ms for TPC-H's q1), and the old ones were never dropped.
+the kernels' source, which is what compiled kernels are kept by: names that counted on from one query to the next would have a query that is
+run again compile its kernels again (25 ms for TPC-H's q1).
 
 The core planner's rewrites keep it fused: projections merge (and absorb a join's extend), and
 filters move ahead of projections. So the star-schema query
@@ -1210,7 +1210,7 @@ Pushdown pays where what DataFusion does next with each row is expensive (joins,
 and it is what lets a Xolve table carry DataFusion's filters into a fused GPU query.
 
 A GROUP BY with a variance, a standard deviation or a sketch is computed in one partition, since their parts can't be
-added up. (Until 13 December 2026 a sketch's were: four partitions gave four times the distinct count.)
+added up: with a sketch's, four partitions would give four times the distinct count.
 
 **Not done:** real partitions once DataFusion Java supports them, partitions finer than a row
 group (page ranges), choosing GPU batch sizes automatically (per-backend batch sizes are roadmap item 2), and the
@@ -1711,7 +1711,7 @@ probing the same table row by row for selected rows only; numeric build columns 
 filter still run in kernels. **A test of such a string** (`town LIKE 'Ba%'`, `IN`, `IS NULL`, a regular expression) is worked out once for each row of the
 table, when a query first asks, and kept there as a column of 1, 0 or NULL that a kernel reads like any other (`JoinTable.tested`). So it can stand
 anywhere in a condition over both sides, inside an OR or a NOT, and is never asked of a probe row. A row that a left join finds no match for has NULL there, which is right for every test but `IS NULL`
-and `IS NOT NULL`: those ask whether there was a match too. Until 15 December 2026 such a condition was refused after a left join, and after some inner ones.
+and `IS NOT NULL`: those ask whether there was a match too.
 
 A leading filter's join-free conjuncts still go to the scan for
 statistics pruning (§5q, §5m). A build column with the same name as a probe column is refused
@@ -2248,7 +2248,7 @@ the labels, in 6 s against 25 s for `qwen3:8b` as a chat model.
 
 A decision model classifies too (`semanticClassify`, below), by a choice question: a probability per label, and what each label means if the query says. And
 `LangChain4jSemanticModels.embedder(embeddingModel)` puts any LangChain4j `EmbeddingModel` behind `Query.embed`, with `queryEmbedder` for what is searched for, as a model made for search puts the two
-differently. LangChain4j takes no blank text: one has no answer, and no vector, where until 15 December 2026 it made a decision model's whole query fail.
+differently. LangChain4j takes no blank text: one has no answer, and no vector, and the query goes on.
 
 **jinfer, in the query's own JVM with no GPU** ([qxotic](https://github.com/qxoticai/qxotic), Apache-2.0, pure Java with an optional native library, by way of its LangChain4j
 provider): nothing here is written for it. `gradle :xolve-langchain4j:jinferDemo -Pargs="decide=d1-2B-Q8_0.gguf embed=Qwen3-Embedding-0.6B-Q8_0.gguf"` filters, labels and searches the same reviews, on JDK 25, which jinfer
@@ -2511,6 +2511,9 @@ directory and renamed into place, so another process sees all of it or none. It 
 source is exactly the kernel's, and a damaged entry is compiled again and replaced. TornadoVM reads
 the loaded kernel's bytecode as before, through `KernelClassLoader`. `KernelCacheTest` checks the
 round trip, a damaged entry and an entry whose source differs.
+
+**In memory**, a process keeps the 1,000 kernels it used last (`-Dxolve.maxKernels`), at about 30 KB each, so a SQL
+service whose queries all differ doesn't grow without end. A kernel that is let go is loaded from disk or compiled again if a query wants it.
 
 | per process | neither | kernel cache | AOT cache | both |
 |---|---|---|---|---|
@@ -3016,6 +3019,7 @@ compile time only, for a named dialect. Xolve needed two changes for this:
     It writes those itself for a CASE inside a condition, so a query needn't have one. `XolveSql.conditionsToKeep` looks for both, and such a
     query is planned with its conditions as they were written. The others, with AND, OR, NOT and comparisons alone, are simplified as before:
     in 8,000 random ones, each as a filter and as a projection, no answer changed. jitSQL uses the same simplifier, so `xolve-jitsql` leaves those queries to Xolve.
+    When this can go is in [what Xolve is waiting for](NOTES.md#waiting-on-other-projects).
   * The tests of every module that uses Xolve's SQL pass with it (74 tests in ten modules).
 
 **The demo** (`xolve-ginq`, `GinqSqlDemo`, `./gradlew :xolve-ginq:ginqSqlDemo`):
@@ -3145,7 +3149,7 @@ the host and its answer handed to the kernel as a number:
   the reason: two string columns compared with each other, and functions of strings not listed below (`INITCAP`...).
 * **The other front ends** reach Xolve through this SQL path, so they gain it unchanged: Flight
   SQL, Superset, GINQ's SQL backend, Beam and Wayang, and the Kyuubi JDBC engine. GINQ's
-  `category == 'garden'` (§5zk), refused before, now runs in 121 ms and gives Doris's counts.
+  `category == 'garden'` (§5zk) runs in 121 ms and gives Doris's counts.
 * **Spark** has its own path, because `SparkTranslator` builds its own kernel inputs:
   * **Translation:** string columns against literals (comparisons, `IN` and `InSet`, `LIKE` with
     its escape character, `startswith`, `endswith`, `contains`, `IS [NOT] NULL`) become host
@@ -3277,7 +3281,7 @@ is converted once: about 40 ms more over 4M rows. The case rules are Java's for 
 them, so `LOWER('İ')` is two characters and `UPPER('ß')` is `SS`. `SUBSTRING`'s positions, and the one character `TRIM` takes off, are
 constants; a position before 1 counts as the SQL standard has it. Characters are code points: an emoji is one, where
 Calcite's own runtime counts two and can cut it in half. SQL has `LENGTH`, `LEFT`, `LTRIM` and `RTRIM` too, and the
-functions nest (`UPPER(SUBSTRING(TRIM(s) FROM 1 FOR 1))`). After a GROUP BY, where they were refused before, they are worked out for each group: `SELECT UPPER(s), COUNT(*) ... GROUP BY s`.
+functions nest (`UPPER(SUBSTRING(TRIM(s) FROM 1 FOR 1))`). After a GROUP BY they are worked out for each group: `SELECT UPPER(s), COUNT(*) ... GROUP BY s`.
 
 **More of them** work the same way, their other arguments constants:
 * `REPLACE(s, 'a', 'b')` goes from left to right, and leaves the string alone if there is nothing to look for. `RIGHT(s, 3)` is the last characters.
@@ -3305,8 +3309,7 @@ A repeated group, `(a|b)*`, goes a level deeper in Java's matcher for each repea
 
 **Strings joined** (`a || ' ' || b`, `CONCAT(a, ' ', b)`; `Query.concat('ab', ' ', 'a', 'b')`) are one column too (`ConcatOperator`), NULL where any part is.
 Engines agree on that for `||` but not for `CONCAT`: PostgreSQL, DuckDB and SQL Server leave a NULL out, while MySQL, BigQuery, Snowflake and Spark
-give NULL, as Xolve does. `CAST(s AS VARCHAR(2))` cuts the string, as a `SUBSTRING`. Until 13 December 2026 Xolve SQL ignored the length, so
-such a filter could miss rows. A CAST to CHAR, which pads, is refused.
+give NULL, as Xolve does. `CAST(s AS VARCHAR(2))` cuts the string, as a `SUBSTRING`. A CAST to CHAR, which pads, is refused.
 
 **ROUND** (`ROUND(x, 2)`, or `ROUND(x, -3)` to thousands) takes a half away from zero, and goes by the value as stored: the DOUBLE written 2.675 is a
 little less, and rounds to 2.67. x times 100 is itself rounded, and can land on a half that x isn't at, so `Rounding` works out
@@ -3320,8 +3323,8 @@ as the aggregates are: `ROUND(SUM(x), 2)` keeps the cents of a large total.
   too large for the INTEGER it is typed as is an error, as elsewhere; `CAST(v AS BIGINT) * 2` has room.
 * **Division** of integers is an integer, as in the SQL standard and PostgreSQL. By a 0 among the rows it gives NULL, as `MOD` does: the standard has an error, but
   a kernel works out every row before the filter is applied, so `WHERE z <> 0 AND 10 / z > 3` would stop for rows it leaves out. A constant 0 is refused.
-* **BIGINT columns** can be read by kernels: filters on them, refused before, run on the CPU or the GPU, and skip row groups and files. `MIN` and `MAX` of one are exact; until
-  13 December 2026 they went through a double, and one past 2^53 could be off by one. In the DSL a BIGINT is compared with whole numbers only, and computing with one is refused, since its arithmetic is in FLOAT.
+* **BIGINT columns** can be read by kernels: filters on them run on the CPU or the GPU, and skip row groups and files. `MIN` and `MAX` of one are exact, past 2^53 too.
+  In the DSL a BIGINT is compared with whole numbers only, and computing with one is refused, since its arithmetic is in FLOAT.
 
 `BigintTest` and `XolveSqlTest` check this against Java's `BigDecimal`, `long` and Calcite, and `testBigintGpu` on the device.
 
@@ -3356,8 +3359,7 @@ a column as its whole units in 64 bits (`DecimalUnits`), and SQL keeps the scale
   GROUP BY an aggregate is a DOUBLE. DECIMAL join keys are refused.
 * **Filters** skip row groups by the units' minimum and maximum, and Iceberg's and Paimon's files by theirs. `ORDER BY price DESC LIMIT 10` keeps ten rows as it reads.
 
-The Groovy DSL computes in floating point and has nowhere to keep a scale, so it refuses a DECIMAL column, and so does the Wayang bridge. Until 14 December 2026
-the DSL read a short one as its units, without a word: 1.00 was 100.
+The Groovy DSL computes in floating point and has nowhere to keep a scale, so it refuses a DECIMAL column, and so does the Wayang bridge.
 
 `DecimalColumnsSqlTest` checks 28 expressions and 15 filters over 30,000 rows and eight columns, in each way Parquet stores them, against `BigDecimal`, on the CPU and (with
 `testDecimalsGpu`) on the device, along with totals past 64 bits, joins and each refusal.
@@ -3377,16 +3379,16 @@ the kernel (§5d). The measurement also showed two slow paths in the hash aggreg
 first two rows were 308 and 413 ms before they were mended.
 
 **The hash aggregate's groups** (`GroupKeys`) make no object per row. A key is a 64-bit word per column and a bit for NULL: a number is its value or its bits,
-a string of up to 7 bytes is those bytes, and a longer one is its place among the column's distinct strings. Until 14 December 2026 several keys, or a string,
-made a `String` each and a list per row. Then each aggregate has a loop of its own over the batch, and several run side by side. Each still takes its rows in
-order, so a DOUBLE sum is the same to the last bit as one thread's. On TPC-H's lineitem at scale 1 (6M rows, CPU backend, M4 Pro), the aggregate alone:
+a string of up to 7 bytes is those bytes, and a longer one is its place among the column's distinct strings. Then each aggregate has a loop of its own over the batch, and several run side by side. Each takes its rows in
+order, so a DOUBLE sum is the same to the last bit as one thread's. On TPC-H's lineitem at scale 1 (6M rows, CPU backend, M4 Pro), the aggregate alone, next to one that makes
+a `String` for each key and a list for each row:
 
-| | before | now |
+| | an object per row | `GroupKeys` |
 |---|---|---|
 | q1: two string keys, eight aggregates, 4 groups | 635 ms | 99 ms |
 | `SUM(l_quantity)` by `l_orderkey`, 1.5M groups | 907 ms | 128 ms |
 
-The groups themselves are found on several threads (since 15 December 2026). Each takes a stretch of the batch and looks its rows up among the groups there are,
+The groups themselves are found on several threads. Each takes a stretch of the batch and looks its rows up among the groups there are,
 which is a read only; then one thread adds the keys that weren't found, in the rows' order, so groups come out in the order of their first rows, as before. It helps most
 where a batch brings few new groups. Where nearly every row is a new one it gains nothing, and loses nothing either:
 
@@ -3397,16 +3399,16 @@ where a batch brings few new groups. Where nearly every row is a new one it gain
 | `COUNT(*)` by `o_clerk, o_orderpriority`, strings of 15 and 5 to 15 bytes, 5,000 groups | 94 | 18 |
 | `SUM(l_quantity)` by `l_orderkey`, 1.5M groups, the file in their order | 118 | 125 |
 
-The results come out a column at a time. BOOLEAN keys work too (they used to fail), and a type that can't be a key is refused by name. `GroupKeysTest` compares every type of
+The results come out a column at a time. BOOLEAN keys work too, and a type that can't be a key is refused by name. `GroupKeysTest` compares every type of
 key, alone and together, with a plain map of rows.
 
 **After the aggregate** (`GroupRows`), a HAVING and the projections around it are worked out from the result's columns, on several threads, and only as far as a
-group needs: one the HAVING leaves out never becomes a row. They used to take a Java map for each group through every step. With TPC-H's 1.5M orders and a HAVING that keeps
-57 of them, the whole query went from 2,040 to 250 ms. They are not kernels: the values come from the same row evaluator as before (`GroupRowsTest` runs each query both ways),
+group needs: one the HAVING leaves out never becomes a row. With TPC-H's 1.5M orders and a HAVING that keeps
+57 of them, the whole query takes 250 ms, against 2,040 with a Java map for each group. They are not kernels: the values come from the same row evaluator as before (`GroupRowsTest` runs each query both ways),
 and a query of a few groups has nothing to compile.
 
-**An ORDER BY with a LIMIT** (`GroupRows` too, since 15 December 2026) holds only the rows that can still be among the first: each thread works out a row's sort keys, and the
-rest of it only if it beats the last of the rows held. It used to make a map of every row and sort them all. That goes for a query with no GROUP BY too, where the sort has
+**An ORDER BY with a LIMIT** (`GroupRows` too) holds only the rows that can still be among the first: each thread works out a row's sort keys, and the
+rest of it only if it beats the last of the rows held. That goes for a query with no GROUP BY too, where the sort has
 several keys or an OFFSET (one numeric key is the query's own top-k, §5zt). A LIMIT on its own stops reading when it has its rows. What follows the sort still takes rows, of which there are few by then. TPC-H at scale 1,
 whole queries, ms:
 
@@ -3421,9 +3423,9 @@ whole queries, ms:
 Rows with equal keys stay in the order they came, by a number each row has. `Arrays.parallelSort` would be expected to keep them so, and says it does, but it doesn't for
 large arrays (tried on JDK 17 to 27-ea): where the right of two runs to merge is the longer, the run on the left has its equal rows put after the right's.
 
-**Whole queries** on TPC-H's tables at scale 1 (CPU backend, M4 Pro, ms: before the work on groups, joins (§5h) and what follows the aggregate, after 14 December's, and after 15 December's):
+**Whole queries** on TPC-H's tables at scale 1 (CPU backend, M4 Pro, ms: before the work on groups, joins (§5h) and what follows the aggregate; with one thread finding the groups; and now):
 
-| | before | 14 December | now |
+| | before | one thread | now |
 |---|---|---|---|
 | q1 | 810 | 205 | 170 |
 | q3 | 1,630 | 280 | 255 |
@@ -3434,7 +3436,7 @@ large arrays (tried on JDK 17 to 27-ea): where the right of two runs to merge is
 **Casts** (`CastsTest`, against `BigDecimal` and `java.time`):
 * **To INTEGER, BIGINT, SMALLINT and TINYINT**, the nearest whole number, with a half going away from zero. The standard leaves rounding or cutting to
   the engine: PostgreSQL, MySQL and Snowflake round, while Spark and SQL Server cut. `TRUNC` first cuts whichever it is. A value the type doesn't hold, NaN
-  included, is NULL, as for DECIMAL. Until 14 December 2026 an INTEGER cast to a SMALLINT stayed as it was, however large.
+  included, is NULL, as for DECIMAL.
 * **To VARCHAR**, from whole numbers, decimals and DATEs, on the host (`NumberTextOperator`; `Query.text`). A decimal has the places of its type: `CAST(cents * 0.01 AS VARCHAR)`
   is `12.50`. One too long for a `VARCHAR(n)` is NULL, since cut short it would be another number.
 * **Refused:** a REAL or DOUBLE as a string, which engines write differently (`CAST(CAST(x AS DECIMAL(10, 2)) AS VARCHAR)` says how), a TIMESTAMP
@@ -3476,9 +3478,8 @@ run on the CPU, as ROUND does (`HostMath`).
 | Xolve SQL directly | | 395 ms |
 
 The answers agree with Beam's own (within 2e-6). Xolve SQL directly is slower than `XolveRead`
-here: its GROUP BY on a string key hashed every row on one thread, while `XolveRead` runs a
-partial aggregate per file in parallel. It has found its groups on several threads since 15 December 2026 (above); this
-table hasn't been measured again.
+here: its GROUP BY on a string key hashed every row on one thread when this was measured (it uses several now, above), while `XolveRead` runs a
+partial aggregate per file in parallel.
 
 ## 5zn. Built: Xolve as an MCP server for agents (`xolve-mcp`)
 
@@ -4449,8 +4450,8 @@ join does (§5zx): they are partial results, which the final aggregate merges.
 Dropping the overflow test, the carry between the two halves of a sum, the 38-digit limit or the mark for an
 empty sum each makes a test fail. `sparkDecimalGpu` checks four queries on this Mac's GPU, which has no fp64.
 
-**Sums straight over a table** (`SELECT k, sum(amount) FROM t GROUP BY k`) were refused at first, as there is
-nothing to compute below the aggregate. Their columns now go to it as they are, with no kernel. That is q18's
+**Sums straight over a table** (`SELECT k, sum(amount) FROM t GROUP BY k`) have
+nothing to compute below the aggregate, so their columns go to it as they are, with no kernel. That is q18's
 large aggregate, 6M rows into 1.5M groups: 443 ms on Spark, 287 ms on Xolve.
 
 **Repeated subqueries.** q18 has that aggregate twice, and with it on Xolve the whole query was 14% slower, not
@@ -4589,12 +4590,12 @@ Ossie's functions of numbers, `CAST` to numbers and strings, `||`, `LOWER`, `UPP
 `day` of `DATEADD(day, 7, d)` as a column's name, so that is left out when a model's names are resolved.
 Timestamps go with them: `HOUR`, `MINUTE` and `SECOND`, hours to seconds in `DATE_TRUNC`, `DATEADD` and `DATEDIFF`, literals, `CAST`,
 `TO_TIMESTAMP` of an ISO string, and `CURRENT_TIMESTAMP`. `TIMESTAMP` and `TIMESTAMP_NTZ` are the same, as the standard's `TIMESTAMP` has
-no time zone, and a string with a time zone is declined. So is `MILLISECOND`, as Ossie doesn't say whether it counts the seconds too (a pull request to settle that is open: item 24 of §7).
+no time zone, and a string with a time zone is declined. So is `MILLISECOND`, as Ossie doesn't say whether it counts the seconds too (item 24 of §7).
 `CURRENT_DATE` and `CURRENT_TIMESTAMP` are SQL's (§5zm), the session's: Ossie's language builds on the SQL standard, and what its specification leaves out, the
 standard says. A question is one statement, so all the SQL queries it takes have the same date and time. `EXTRACT(WEEK ...)` is
 declined, though Xolve SQL has it: it isn't one of the standard's fields, and Ossie doesn't say yet how its weeks are
-numbered (ISO's way is favoured on its list). `GREATEST` and `LEAST` are NULL if any argument is, which
-Ossie has specified since 13 December 2026, as SQL:2023 does (its pull request 933). It doesn't say what `CONCAT` makes of a NULL: here it is NULL, as `||` is.
+numbered (ISO's way is favoured on its list). `GREATEST` and `LEAST` are NULL if any argument is, as
+Ossie and SQL:2023 have it. Ossie doesn't say what `CONCAT` makes of a NULL: here it is NULL, as `||` is.
 It doesn't say which regular expressions `REGEXP_LIKE` takes, or whether one has to match the whole string: it is read as the standard's `LIKE_REGEX` (§5zm). Nor which whole
 number a `CAST` of 2.5 gives, which the standard leaves to the engine: 3. And it doesn't say which sign `MOD` has.
 
@@ -4606,9 +4607,9 @@ BY for each join, and a repeated one is declined.
 the specification's JSON result binding: each column with its expression, and each row a map by name. There a column without an alias has its
 whole reference for a name (`orders.total_amount`), and two of the same name are an error.
 
-**Checked.** `WideTableComplianceTest` runs Ossie's own suite, unchanged, at commit `b8c7a8d` (15 December 2026,
-version 0.3.0.dev0), but for two old copies of cases that were renumbered. **Of its 61 cases, 58 pass** and 3 are declined, as the specification lets an engine do: 31 return rows, and 30 are questions that must be
-rejected with the right code. The 3 (a29 to a31, which came from here as Ossie's pull request 999) have customers with a key twice: an order should count
+**Checked.** `WideTableComplianceTest` runs Ossie's own suite, unchanged, at commit `b8c7a8d`
+(version 0.3.0.dev0). **Of its 61 cases, 58 pass** and 3 are declined, as the specification lets an engine do: 31 return rows, and 30 are questions that must be
+rejected with the right code. The 3 (a29 to a31) have customers with a key twice: an order should count
 once for each region its customer's rows are in, and Xolve says why it won't answer.
 That is the whole suite for this layer, but not the whole language: any function below is still declined.
 The suite's tables have a few rows each, so `XolveOssieTest` (27 tests) compares with plain Groovy over 20,000: a chain
@@ -4676,13 +4677,14 @@ Left to Spark, with the reason: `CAST(ts AS DOUBLE)` and the like, `DATE_FORMAT`
 
 * **The default takes little of it, on purpose.** At first it took all of it, and most queries were slower. Times are read through Spark's scan, in batches of 4,096 rows, and are no reason to go to a device:
   the rest of the work has to come to ten times `spark.xolve.minCost`. "Kept" columns differ from Spark alone only by noise.
-* **The second to last row** is mostly Spark's trouble: an expression that long is probably past what it compiles. An hour among a query's inputs used to keep all of it on Spark.
+* **The second to last row** is mostly Spark's trouble: an expression that long is probably past what it compiles.
 * **Two keys are slow** in Xolve's partial aggregate: each row's are put in a list.
 
-**A crash in TornadoVM's Metal driver** (8.3.0, reported as [TornadoVM #1428](https://github.com/beehive-lab/TornadoVM/issues/1428)) turned up on the way, and any queries on the GPU at the same time could meet it before. A closed query's buffers are
+**A crash in TornadoVM's Metal driver** (8.3.0) has a workaround here. A closed query's buffers are
 given to others, which first wait for its last work on them; if it is being closed just then, what they wait on is freed, and the JVM goes down. Nothing has to be shared: forty lines of plain
 TornadoVM, with data of their own, crash every time. So a query now leaves the device only while no batch is on it (`DeviceGate.alone`), and a batch that comes then waits for it and doesn't go to the CPU.
-Each kernel also has its own copy of a zone's list, so tasks don't wait for each other over it. `testSharedGpu`, six threads of short queries, crashed in one run of three before, and in none of ten after.
+Each kernel also has its own copy of a zone's list, so tasks don't wait for each other over it. `testSharedGpu`, six threads of short queries, crashed in one run of three without this, and in none of ten with it.
+When it can go is in [what Xolve is waiting for](NOTES.md#waiting-on-other-projects).
 
 ## 6. Orchestration (the Hamilton / Airflow question)
 
@@ -4741,7 +4743,7 @@ the same to the last bit.
 `Gate` is a list of what may be handed over; all else is Xolve's. It leaves out, among others:
 * floating point, an outer join, `STDDEV`, a division inside a SUM, and any table but plain local Parquet files (a table format's deletes are its own scan's business);
 * two tables that both have a column of the same name that is read: jitSQL knows columns by name alone. `a.x < b.x` compared a column with itself, and `COUNT(x)` counted NULLs where another table of the
-  catalog had an `x` ([jitSQL#2](https://github.com/beestream-ai/jitSQL/pull/2)). So it is also given a catalog of just the query's own tables, and of them just the columns that are read.
+  catalog had an `x`. So it is also given a catalog of just the query's own tables, and of them just the columns that are read.
 
 jitSQL itself refuses a SUM or COUNT beside a MIN or MAX, and `<` on strings. And a query that gave more than 250,000 groups goes to Xolve from then on: jitSQL makes objects of each row of a result.
 
@@ -4761,13 +4763,12 @@ compiles its kernels: 0.2 to 0.8 s here, and 2.9 s for q3. They are kept on disk
 
 **When the GPU's memory runs out**, the query is Xolve's. `-Dtornado.device.memory=8GB`, as in the timings, gives jitSQL more than TornadoVM's 4 GB; with 1 GB, most of these queries found no room, and
 all the answers were right. A query that has failed is never given to jitSQL again, and has to be so: with TornadoVM 8.3.0 on Metal, a plan that found no room throws an exception the
-first time, and the next time it is run the JVM crashes. [TornadoVM #1432](https://github.com/beehive-lab/TornadoVM/pull/1432) (open, 15 December 2026) fixes that. Built here for
-Metal, it let the same plan run again as soon as there was room, with the right numbers. Once it is in a release, a query that found no room could be tried again.
+first time, and the next time it is run the JVM crashes ([what Xolve is waiting for](NOTES.md#waiting-on-other-projects)).
 
 `JitsqlEngineTest` runs each query with jitSQL and without, and wants the same rows: 250 random ones each time (`-Prandom=3000 -Pseed=1` for others). Of 3,000, jitSQL did 2,383 and Xolve the rest, and the answers agreed on every
 one that could be compared: Xolve by itself refuses 29, such as products that might pass 64 bits by their types alone. What they found:
 * in jitSQL: an inner join whose key repeats on both sides failed the first time, as it should, and the second time left rows out without a word
-  ([jitSQL#1](https://github.com/beestream-ai/jitSQL/pull/1), merged since). So a query that has failed here is never given to it again;
+  (mended there since). So a query that has failed here is never given to it again;
 * in Xolve SQL: a condition on one side of a join, used above it, failed (TPC-H's q14), and so did a join with a side that can have no rows. Both are mended.
 
 The module needs JDK 25, and jitSQL in `~/.m2` (its `build.gradle` says how), so it is only built where that is there, and isn't published. jitSQL was made with Calcite 1.36, and runs here with 1.41.
@@ -4908,10 +4909,8 @@ builds on.
 23. **Superset:** a chart over a time column, now that the grains are there (§5s, §5zm), and joins.
 24. **Apache Ossie (incubating)** (§5zzb passes Ossie's wide table suite and offers the metrics to agents through MCP, a
     spike): enough to follow the specification until it settles. Left of the required language:
-    `TIME` values, window functions, and a few casts. When its pull request 873 merges (open on 14
-    December 2026), the parts of `EXTRACT` and `DATE_PART` need a change: `SECOND` is to keep its fraction, exactly,
-    where Xolve gives a whole number, and `MILLISECOND` (0 to 999), `MICROSECOND` and `NANOSECOND` are to count
-    within the second, where Xolve declines them. It leaves the `SECOND()` function as it is. The fraud
+    `TIME` values, window functions, and a few casts. The parts of a second in `EXTRACT` and `DATE_PART` are
+    still being settled there ([what Xolve is waiting for](NOTES.md#waiting-on-other-projects)). The fraud
     demo's outputs (expected frauds, amount at risk) would make a model to show it with. Superset
     needs a design of its own: in Ossie a model isn't a SQL table. Ossie has no release yet, so each
     step follows a pinned commit; and Xolve's results on its suite are worth taking to the podling.

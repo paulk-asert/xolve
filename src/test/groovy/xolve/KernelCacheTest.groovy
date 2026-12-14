@@ -15,6 +15,7 @@
  */
 package xolve
 
+import xolve.codegen.GeneratedKernel
 import xolve.codegen.KernelCompiler
 import xolve.exec.CpuBackend
 import xolve.io.SalesData
@@ -25,6 +26,9 @@ import org.junit.jupiter.api.io.TempDir
 
 import java.nio.file.Files
 import java.nio.file.Path
+import java.lang.ref.WeakReference
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 
 import static xolve.ops.HashAggregate.count
 import static xolve.ops.HashAggregate.sum
@@ -100,6 +104,50 @@ class KernelCacheTest {
         int loaded = KernelCompiler.loadedFromDisk.get()
         assertEquals(first, run())
         assertEquals(loaded, KernelCompiler.loadedFromDisk.get())
+    }
+
+    private static GeneratedKernel kernel(int i) {
+        new GeneratedKernel(className: "Kept$i", source: "class Kept$i { static int plan() { $i } }".toString())
+    }
+
+    /** the least recently used kernel goes first, its class with it, and is compiled again if it is wanted */
+    @Test
+    void onlySoManyKernelsAreKept() {
+        KernelCompiler.cacheDir = null
+        int max = KernelCompiler.maxKernels
+        KernelCompiler.maxKernels = 3
+        try {
+            def classes = (0..2).collect { KernelCompiler.compile(kernel(it)) }
+            assertSame(classes[0], KernelCompiler.compile(kernel(0)))        // used again, so 1 is the oldest
+            def gone = new WeakReference<Class>(classes[1])
+            KernelCompiler.compile(kernel(3))
+            assertEquals(3, KernelCompiler.kept())
+            assertSame(classes[0], KernelCompiler.compile(kernel(0)))
+            assertSame(classes[2], KernelCompiler.compile(kernel(2)))
+            classes = null
+            for (int i = 0; i < 50 && gone.get() != null; i++) { System.gc(); Thread.sleep(20) }
+            assertNull(gone.get(), 'a kernel let go is still in memory')
+            int compiled = KernelCompiler.compiled.get()
+            assertEquals(1, KernelCompiler.compile(kernel(1)).getMethod('plan').invoke(null))
+            assertEquals(compiled + 1, KernelCompiler.compiled.get())
+        } finally {
+            KernelCompiler.maxKernels = max
+        }
+    }
+
+    /** many threads that want the same few kernels: each is compiled once, and all get the same class */
+    @Test
+    void aKernelIsCompiledOnceForAllWhoWaitForIt() {
+        KernelCompiler.cacheDir = null
+        int compiled = KernelCompiler.compiled.get()
+        def pool = Executors.newFixedThreadPool(8)
+        try {
+            def found = (0..<80).collect { int i -> pool.submit({ KernelCompiler.compile(kernel(100 + i % 4)) } as Callable<Class>) }*.get()
+            assertEquals(4, found.toSet().size())
+            assertEquals(compiled + 4, KernelCompiler.compiled.get())
+        } finally {
+            pool.shutdown()
+        }
     }
 
     @Test

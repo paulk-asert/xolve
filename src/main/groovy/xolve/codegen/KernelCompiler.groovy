@@ -25,8 +25,6 @@ import org.codehaus.groovy.control.CompilerConfiguration
 import org.codehaus.groovy.control.Phases
 import org.codehaus.groovy.tools.GroovyClass
 
-import java.util.concurrent.ConcurrentHashMap
-
 /**
  * Compiles generated kernel source with the Groovy compiler (the {@code @GpuKernel} transform
  * runs as part of it) and caches the classes by source text.
@@ -37,7 +35,28 @@ import java.util.concurrent.ConcurrentHashMap
  */
 @CompileStatic
 class KernelCompiler {
-    private static final Map<String, Class<?>> CACHE = new ConcurrentHashMap<>()
+    /**
+     * -Dxolve.maxKernels=n: how many compiled kernels to keep in memory, the least recently used going first. One takes
+     * about 30 KB, and a service whose queries all differ would otherwise keep every one it ever ran. A query that is
+     * running has its own hold on its kernels.
+     */
+    static int maxKernels = Integer.getInteger('xolve.maxKernels', 1000)
+    /** by source, in order of use; only for a thread that holds its lock */
+    private static final Map<String, Entry> CACHE = new LinkedHashMap<String, Entry>(64, 0.75f, true) {
+        protected boolean removeEldestEntry(Map.Entry<String, Entry> eldest) { size() > Math.max(1, KernelCompiler.maxKernels) }
+    }
+
+    /** a kernel's class, compiled by the first thread that asks; others that want the same one wait, and no others do */
+    @CompileStatic
+    private static class Entry {
+        private Class<?> type
+
+        synchronized Class<?> get(GeneratedKernel kernel) {
+            if (type == null) type = timed(kernel)
+            type
+        }
+    }
+
     /** time spent compiling kernel source in this process, and how many kernels (start-up measurements) */
     static final java.util.concurrent.atomic.AtomicLong compileNanos = new java.util.concurrent.atomic.AtomicLong()
     static final java.util.concurrent.atomic.AtomicInteger compiled = new java.util.concurrent.atomic.AtomicInteger()
@@ -53,17 +72,27 @@ class KernelCompiler {
     static final java.util.concurrent.atomic.AtomicInteger loadedFromDisk = new java.util.concurrent.atomic.AtomicInteger()
 
     /** forgets this process's compiled kernels (tests: the next query acts as a new process) */
-    static void clearMemoryCache() { CACHE.clear() }
+    static void clearMemoryCache() { synchronized (CACHE) { CACHE.clear() } }
+
+    /** how many compiled kernels are in memory */
+    static int kept() { synchronized (CACHE) { CACHE.size() } }
 
     static Class<?> compile(GeneratedKernel kernel) {
-        CACHE.computeIfAbsent(kernel.source) { String src ->
-            long start = System.nanoTime()
-            try {
-                return compileSource(kernel, src)
-            } finally {
-                compileNanos.addAndGet(System.nanoTime() - start)
-                compiled.incrementAndGet()
-            }
+        Entry entry
+        synchronized (CACHE) {
+            entry = CACHE.get(kernel.source)
+            if (entry == null) CACHE.put(kernel.source, entry = new Entry())
+        }
+        entry.get(kernel)
+    }
+
+    private static Class<?> timed(GeneratedKernel kernel) {
+        long start = System.nanoTime()
+        try {
+            return compileSource(kernel, kernel.source)
+        } finally {
+            compileNanos.addAndGet(System.nanoTime() - start)
+            compiled.incrementAndGet()
         }
     }
 
