@@ -41,7 +41,7 @@ import scala.reflect.ClassTag
  * {{{
  *   spark.sql.extensions=xolve.spark.XolveSparkExtensions
  *   spark.xolve.backend=gpu|cpu   spark.xolve.minCost=40   spark.xolve.scan=true   spark.xolve.batchSize=65536
- *   spark.xolve.partialAgg=true   spark.xolve.allowDrift=false   spark.xolve.topK=true   spark.xolve.nearest=true
+ *   spark.xolve.partialAgg=true   spark.xolve.allowDrift=false   spark.xolve.flushTiny=false   spark.xolve.topK=true   spark.xolve.nearest=true
  * }}}
  * Before Spark inserts its row/columnar transitions, Project and Filter nodes are replaced when
  * Xolve can reproduce Spark's result; otherwise the plan is left alone and the reason logged:

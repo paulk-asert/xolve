@@ -199,7 +199,7 @@ tasks.register('testGpu', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(arrowOpens + jvmExtra)
-    finalizedBy 'testFusionGpu', 'testJoinGpu', 'testVectorGpu', 'testDatesGpu', 'testTimesGpu', 'testZonesGpu', 'testSharedGpu', 'testRoundGpu', 'testBigintGpu'
+    finalizedBy 'testFusionGpu', 'testJoinGpu', 'testVectorGpu', 'testDatesGpu', 'testTimesGpu', 'testZonesGpu', 'testSharedGpu', 'testTinyGpu', 'testRoundGpu', 'testBigintGpu'
 }
 
 tasks.register('testFusionGpu', JavaExec) {
@@ -242,6 +242,15 @@ tasks.register('testSharedGpu', JavaExec) {
     group = 'verification'
     description = "Queries on several threads that share buffers on TornadoVM ($tornadoDriver), each ending while others run"
     mainClass = 'xolve.DeviceGateTest'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = java21
+    jvmArgs(arrowOpens + jvmExtra + ['-Xmx4g'])
+}
+
+tasks.register('testTinyGpu', JavaExec) {
+    group = 'verification'
+    description = "Checks FLOATs near 0 on TornadoVM ($tornadoDriver) against the CPU: some devices take them for 0"
+    mainClass = 'xolve.TinyValuesTest'
     classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
     javaLauncher = java21
     jvmArgs(arrowOpens + jvmExtra + ['-Xmx4g'])

@@ -518,9 +518,14 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
         source.batchRows = { -> scanBatchRef.rowCount }
     }
 
+    /** spark.xolve.flushTiny, which Spark hands to its tasks with the session's other settings; or the JVM's own (TornadoBackend) */
+    static boolean flushTiny() {
+        Boolean.parseBoolean(org.apache.spark.sql.internal.SQLConf.get().getConfString('spark.xolve.flushTiny', System.getProperty('xolve.flushTiny', 'false')))
+    }
+
     private Backend backend() {
         // the planner decided (XolvePlanning): the cost floor and drift (spark.xolve.allowDrift) are settled
-        backendName == 'cpu' ? new CpuBackend() : new TornadoBackend(minCostForGpu: 0, allowDrift: true)
+        backendName == 'cpu' ? new CpuBackend() : new TornadoBackend(minCostForGpu: 0, allowDrift: true, flushTiny: flushTiny())
     }
 
     private void open(int capacity) {

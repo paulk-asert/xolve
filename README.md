@@ -237,6 +237,7 @@ JVM options via `-PjvmFlags="..."`:
 | `-Dxolve.dumpDir=build/kernels` | write each kernel's Groovy source and class files |
 | `-Dxolve.minGpuCost=0` | offload every kernel, however cheap |
 | `-Dxolve.fastMath=true` | let the device use fast-math (tests then compare with a tolerance) |
+| `-Dxolve.flushTiny=true` | let the device take FLOATs nearer 0 than about 1.2e-38 for 0, if it does, instead of looking through each batch for them ([§4](DESIGN.md#4-platform-notes)); under Spark, `spark.xolve.flushTiny=true` |
 | `-Dxolve.identities=false` | keep `x * 1`, `x + 0`... (the simplifier drops them by default) |
 | `-Dxolve.memory=2g` | each query's memory budget (default: half the machine's memory); `Query.memory(...)` per query |
 | `-Dxolve.join.maxBuildRows=N` | the largest join build side to broadcast (default 16M rows) |

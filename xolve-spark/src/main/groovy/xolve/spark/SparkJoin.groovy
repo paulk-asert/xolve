@@ -292,7 +292,7 @@ class SparkJoin {
             this.spec = spec
             Map<String, String> wanted = wanted(spec)
             def on = (0..<spec.probeKeys.size()).collect { int k -> [(probe(spec.probeKeys[k])): build(spec.buildKeys[k])] }
-            Backend backend = backendName == 'cpu' || !TornadoBackend.available() ? new CpuBackend() : new TornadoBackend()
+            Backend backend = backendName == 'cpu' || !TornadoBackend.available() ? new CpuBackend() : new TornadoBackend(flushTiny: XolveBatchIterator.flushTiny())
             def source = new BatchSource(batches, spec.probeTypes, allocator)
             Map<String, Object> options = [on: (Object) on, type: (Object) spec.type, columns: (Object) wanted]
             root = Query.from(source).join(options, table).build(backend, allocator)

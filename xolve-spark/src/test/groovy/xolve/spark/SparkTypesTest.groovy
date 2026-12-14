@@ -50,6 +50,23 @@ class SparkTypesTest {
                 same("SELECT $ALL FROM t WHERE $it", 'offload to gpu')
                 println "$it: Spark's rows (${XolveBatchIterator.lastRanOn})"
             }
+            // FLOATs so near 0 that a device may take them for 0: Spark's rows, unless told they needn't be
+            spark.range(0, 20_000, 1, 2).selectExpr('CAST(id AS INT) AS id', 'CAST(IF(id % 5 = 0, 1e-40, IF(id % 7 = 0, 0, id - 10000)) AS FLOAT) AS f').write().parquet(dir.resolve('tiny').toString())
+            spark.read().parquet(dir.resolve('tiny').toString()).createOrReplaceTempView('tiny')
+            def rows = { boolean engine, String flush ->
+                spark.conf().set('spark.xolve.enabled', engine.toString())
+                spark.conf().set('spark.xolve.flushTiny', flush)
+                spark.sql('SELECT id FROM tiny WHERE f = 0').collectAsList()*.toString().sort()
+            }
+            boolean flushed = xolve.exec.TinyValues.flushedByDevice()
+            ['false', 'true'].each { String scan ->
+                spark.conf().set('spark.xolve.scan', scan)
+                assertEquals(rows(false, 'false'), rows(true, 'false'))
+                assertEquals(flushed ? 'on cpu (tiny values)' : 'on tornado', XolveBatchIterator.lastRanOn)
+                assertEquals(flushed, rows(false, 'false') != rows(true, 'true'))
+                assertEquals('on tornado', XolveBatchIterator.lastRanOn)
+            }
+            println "f = 0 over tiny FLOATs: Spark's rows (${flushed ? 'the device takes them for 0, so on the CPU' : 'on the device'})"
         } finally { stop() }
     }
 

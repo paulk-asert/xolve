@@ -16,6 +16,8 @@
 package xolve.exec
 
 import groovy.transform.CompileStatic
+import uk.ac.manchester.tornado.api.types.arrays.FloatArray
+import uk.ac.manchester.tornado.api.types.arrays.IntArray
 import xolve.codegen.GeneratedKernel
 
 import java.util.concurrent.atomic.AtomicInteger
@@ -51,6 +53,12 @@ class TornadoBackend implements Backend {
      * {@code -Dxolve.allowDrift=true}.
      */
     boolean allowDrift = Boolean.getBoolean('xolve.allowDrift')
+    /**
+     * Let the device take FLOATs nearer 0 than about 1.2e-38 for 0, if it does. Off by default, so each batch is looked
+     * through for them first, and one that has any runs on the CPU (TinyValues): 2 to 3% of a query's time.
+     * What isn't seen is such a value that comes of others, as in 1e-30 * 1e-10. {@code -Dxolve.flushTiny=true}.
+     */
+    boolean flushTiny = Boolean.getBoolean('xolve.flushTiny')
     /** how this backend's batches share the device with the rest of the JVM's queries (DeviceGate) */
     DeviceGate gate = DeviceGate.SHARED
 
@@ -108,7 +116,31 @@ class TornadoBackend implements Backend {
             return kept("${kernel.drift.toUpperCase()} may drift on the device", "it calls ${kernel.drift.toUpperCase()}, whose device result may differ from java.lang.Math in the last digits (-Dxolve.allowDrift=true accepts that)")
         }
         if (kernel.usesDouble && !fp64Supported()) return kept('double, no fp64 on the device', 'it computes in DOUBLE, and the device has no fp64')
+        if (kernel.tinyConstant && !flushTiny && TinyValues.flushedByDevice()) {
+            return kept('a constant the device takes for 0', 'it has a constant so near 0 that the device takes it for 0 (-Dxolve.flushTiny=true accepts that)')
+        }
         Backend.Placement.DEVICE
+    }
+
+    /** the FLOAT inputs to look through before each batch; none if the device keeps tiny values, or may drop them */
+    private List<FloatArray> toCheck(GeneratedKernel kernel, Object[] args) {
+        List<FloatArray> floats = []
+        kernel.params.eachWithIndex { GeneratedKernel.Param p, int i ->
+            // not a vector's: one so small can't change a similarity, unless that is nearly as small
+            if (p.role == GeneratedKernel.Role.IN_VALUES && !p.vector && args[i] instanceof FloatArray) floats << (FloatArray) args[i]
+        }
+        floats && !flushTiny && TinyValues.flushedByDevice() ? floats : []
+    }
+
+    /** a join's build side, the same for every batch */
+    private boolean tinyInConstants(GeneratedKernel kernel, Object[] args) {
+        if (flushTiny) return false
+        for (int i = 0; i < args.length; i++) {
+            if (kernel.params[i].role != GeneratedKernel.Role.CONSTANT || !(args[i] instanceof FloatArray)) continue
+            def a = (FloatArray) args[i]
+            if (TinyValues.any(a, a.size) && TinyValues.flushedByDevice()) return true
+        }
+        false
     }
 
     BoundKernel bind(GeneratedKernel kernel, Class<?> kernelClass, Object[] args, int capacity) {
@@ -121,15 +153,20 @@ class TornadoBackend implements Backend {
             }
             return onCpu(cpu, placed.brief)
         }
+        if (tinyInConstants(kernel, args)) return onCpu(cpu, 'tiny values in the build side')
+        def floats = toCheck(kernel, args) as FloatArray[]
+        IntArray rows = floats.length == 0 ? null : (IntArray) args[kernel.params.findIndexOf { GeneratedKernel.Param p -> p.role == GeneratedKernel.Role.META }]
         int workItems = (capacity + kernel.rowsPerItem - 1).intdiv(kernel.rowsPerItem) as int   // rounded up, as FusedAggregate sizes its partials
         String name = "x${IDS.incrementAndGet()}"
         def plan = kernelClass.getMethod('plan', String, int, boolean, Object[]).invoke(null, name, workItems, strictFloatingPoint, args)
         new BoundKernel() {
             boolean onCpu = false
             boolean busy = false                  // the last batch ran on the CPU because the device was busy
+            boolean tiny = false                  // ... because it had values the device takes for 0
 
             void run() {
-                if (!onCpu) {
+                tiny = !onCpu && anyTiny()
+                if (!onCpu && !tiny) {
                     try {
                         // the device is shared by every query in this JVM: a slot, or the CPU (DeviceGate)
                         busy = !gate.run({ plan.invokeMethod('execute', null) } as Runnable, { cpu.run() } as Runnable)
@@ -144,7 +181,12 @@ class TornadoBackend implements Backend {
                 cpu.run()
             }
 
-            String getRanOn() { onCpu ? 'cpu (fallback)' : busy ? 'cpu (device busy)' : 'tornado' }
+            private boolean anyTiny() {
+                for (FloatArray a : floats) if (TinyValues.any(a, rows.get(0))) return true
+                false
+            }
+
+            String getRanOn() { onCpu ? 'cpu (fallback)' : tiny ? 'cpu (tiny values)' : busy ? 'cpu (device busy)' : 'tornado' }
 
             void close() {
                 try { gate.alone({ plan.invokeMethod('close', null) } as Runnable) } catch (Throwable ignored) {}

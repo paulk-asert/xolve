@@ -35,6 +35,8 @@ class GeneratedKernel {
         String column
         /** for CONSTANT: the array itself */
         Object constant
+        /** a vector column's values, several to a row */
+        boolean vector
 
         String toString() { "$type $name" }
     }
@@ -60,4 +62,6 @@ class GeneratedKernel {
      * exactly keeps such a kernel off the GPU unless drift is allowed
      */
     String drift
+    /** it computes with a FLOAT constant nearer 0 than a device may tell from 0 (xolve.exec.TinyValues) */
+    boolean tinyConstant
 }

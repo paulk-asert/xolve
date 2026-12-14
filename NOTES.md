@@ -379,11 +379,11 @@ roadmap item 11 has what Xolve would need.
   large INTEGERs out of it: `MAX(i)` gave 2,000,000,000 for 2,000,000,009. Xolve SQL then gave a SUM the column's
   type, so a total past 2^31 came out as 2,147,483,647. The existing tests compared with Calcite, but over small
   integers. Writing Ossie's tests (§5zzb) found both; see §5d for what is fused now.
-* *Apple GPUs take a subnormal FLOAT (nearer 0 than about 1.2e-38) for 0: known, and not fixed.* Found in
-  December 2026 by random queries ([§5zg](DESIGN.md#5zg-built-sparks-partial-aggregate-inside-xolves-node)). On Metal `f = 0` is true of
-  1e-40, `f > 0` is false of it, and `f * 1e10` gives 0, so a filter can select other rows than the CPU does. Comparing
-  the bits as whole numbers would put the comparisons of columns right; arithmetic needs something else, such as giving
-  a batch with such values to the CPU. Other devices haven't been tried.
+* *[§4](DESIGN.md#4-platform-notes), FLOATs very near 0.* Random queries found in December 2026 that on an Apple GPU
+  `f = 0` is true of 1e-40. It isn't TornadoVM's doing: the same comparison in a few lines of Metal gives the same, with fast-math
+  on or off, and Metal's specification (8.1) allows it. Comparing the bits as whole numbers would have put
+  comparisons right and not arithmetic; looking through each batch does both, and costs little, since the loop has no
+  branches and so becomes SIMD (an early exit made it take twice as long).
 * *Why Hegel for random queries.* It cuts a failing query down, which counts for more here than anything else: the first failure is
   often nested conditions over many rows. jqwik does too, but since 1.10 its authors ask that AI agents not use it;
   vavr-test and Zazr's zazr-test don't, and Zazr needs Java 25. Hegel is a beta with a native library (none for Intel

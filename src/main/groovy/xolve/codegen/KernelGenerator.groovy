@@ -93,6 +93,7 @@ class KernelGenerator {
     private final Map<String, Integer> inputIndex = [:]
     private final StringBuilder row = new StringBuilder()
     private int tmp = 0
+    private boolean tinyConstant = false
 
     private KernelGenerator(Map<String, Field> schema, Expr filter, Map<String, Expr> outputs) {
         this.schema = schema
@@ -108,7 +109,7 @@ class KernelGenerator {
             if (!DeviceColumn.supports(f.type) && !vector && !DeviceColumn.isInt64(f)) throw new UnsupportedOperationException("Column '$name' of type ${f.type} can't be used in a kernel")
             int k = inputIndex.size()
             inputIndex[name] = k
-            params << new GeneratedKernel.Param("in$k", vector ? 'FloatArray' : arrayType(DeviceColumn.kernelType(f.type)), GeneratedKernel.Role.IN_VALUES, name)
+            params << new GeneratedKernel.Param("in$k", vector ? 'FloatArray' : arrayType(DeviceColumn.kernelType(f.type)), GeneratedKernel.Role.IN_VALUES, name, null, vector)
             if (f.nullable) params << new GeneratedKernel.Param("in${k}v", 'ByteArray', GeneratedKernel.Role.IN_VALIDITY, name)
         }
     }
@@ -311,6 +312,7 @@ ${gpuCapable ? hostPlanAggregate(className, groups, nAggs) : ''}}
         kernel.drift = (filter ? drift(filter) : null) ?: aggs.findResult { AggSpec a -> a.value ? drift(a.value) : null }
         kernel.rowsPerItem = rowsPerItem
         kernel.reduceSlots = slots
+        kernel.tinyConstant = tinyConstant
         kernel
     }
 
@@ -425,6 +427,7 @@ $hostPlan}
         boolean usesDouble = source.contains('double ') || source.contains('DoubleArray')
         def kernel = new GeneratedKernel(className, source, params, params.size() <= MAX_GPU_PARAMS && !Functions.hostOnly(source), cost, outputTypes, usesDouble)
         kernel.drift = (filter ? drift(filter) : null) ?: outputs.values().findResult { Expr e -> drift(e) }
+        kernel.tinyConstant = tinyConstant
         kernel
     }
 
@@ -750,6 +753,7 @@ $hostPlan}
             default:
                 float f = l.value.floatValue()
                 if (Float.isNaN(f) || Float.isInfinite(f)) throw new IllegalArgumentException("Unsupported literal ${l.value}")
+                if (f != 0f && Math.abs(f) < Float.MIN_NORMAL) tinyConstant = true
                 text = Float.toString(f) + 'f'
         }
         consts << "            $type $k = $text\n".toString()

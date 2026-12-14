@@ -55,14 +55,13 @@ class SparkRandomQueriesTest {
         spark.sparkContext().setLogLevel('OFF')   // an error Spark raises is an answer here
         spark.conf().set('spark.xolve.enabled', 'false')
         spark.conf().set('spark.sql.session.timeZone', 'UTC')
-        // known and not fixed: an Apple GPU takes a subnormal FLOAT for 0, so f = 0 is true of 1e-40 there (NOTES.md)
-        String tiny = backend == 'cpu' ? '1e-40' : '1e-30'
         // h: a number that looks random and isn't; several files, and more rows than one of Spark's batches
+        // 1e-40 is in the first file only: a batch with one isn't given to a device that would take it for 0 (TinyValues)
         spark.range(0, 12_000, 1, 3).selectExpr('id', 'pmod(hash(id), 1000003) AS h', 'pmod(hash(id, 7), 1000003) AS g').selectExpr(
                 'CASE h % 11 WHEN 0 THEN NULL WHEN 1 THEN 2147483647 WHEN 2 THEN -2147483648 WHEN 3 THEN 0 WHEN 4 THEN 16777217 ELSE CAST(h - 500000 AS INT) END AS i',
                 'CAST(g % 201 - 100 AS INT) AS j', 'CAST(h % 7 AS INT) AS k',
                 'CASE g % 13 WHEN 0 THEN NULL WHEN 1 THEN 9223372036854775807L WHEN 2 THEN -9223372036854775807L WHEN 3 THEN 9007199254740993L ELSE (g - 500000L) * 4099 END AS l',
-                "CASE h % 17 WHEN 0 THEN NULL WHEN 1 THEN CAST('NaN' AS FLOAT) WHEN 2 THEN CAST('-0.0' AS FLOAT) WHEN 3 THEN CAST(0 AS FLOAT) WHEN 4 THEN CAST('Infinity' AS FLOAT) WHEN 5 THEN CAST('-Infinity' AS FLOAT) WHEN 6 THEN CAST($tiny AS FLOAT) ELSE CAST((g - 500000) / 1000 AS FLOAT) END AS f",
+                "CASE h % 17 WHEN 0 THEN NULL WHEN 1 THEN CAST('NaN' AS FLOAT) WHEN 2 THEN CAST('-0.0' AS FLOAT) WHEN 3 THEN CAST(0 AS FLOAT) WHEN 4 THEN CAST('Infinity' AS FLOAT) WHEN 5 THEN CAST('-Infinity' AS FLOAT) WHEN 6 THEN CAST(IF(id < 4000, 1e-40, 1e-30) AS FLOAT) ELSE CAST((g - 500000) / 1000 AS FLOAT) END AS f",
                 "CASE g % 17 WHEN 0 THEN NULL WHEN 1 THEN CAST('NaN' AS DOUBLE) WHEN 2 THEN CAST('-0.0' AS DOUBLE) WHEN 3 THEN 0D WHEN 4 THEN CAST('Infinity' AS DOUBLE) WHEN 5 THEN CAST('-Infinity' AS DOUBLE) WHEN 6 THEN 1e300D ELSE (h - 500000) / 1000D END AS d",
                 'IF(h % 9 = 0, NULL, (g - 500000) / 8D) AS v',
                 'IF(g % 8 = 0, NULL, CAST((h - 500000) / 100 AS DECIMAL(9,2))) AS m',
