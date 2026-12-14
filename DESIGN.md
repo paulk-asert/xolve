@@ -3329,13 +3329,26 @@ the DSL read a short one as its units, without a word: 1.00 was 100.
 |---|---|---|---|
 | `SUM(price * (1 - disc))` | 73 | 58 | 16 |
 | two sums, 8 groups | 65 | 77 | 29 |
-| a sum, 500,000 groups | 878 | 578 | 577 |
+| a sum, 500,000 groups | 692 | 417 | 431 |
 | a sum of 3% of the rows | 26 | 32 | 17 |
 | `ORDER BY price DESC LIMIT 10` | 33 | 34 | 31 |
 
 The first total is 189,975,165,499.5038. DECIMAL gives that, DOUBLE is out by 0.007 and REAL by 6,956. REAL is quicker because its sums fuse into
 the kernel (§5d). The measurement also showed two slow paths in the hash aggregate, for a SUM of DOUBLEs and for a total with no GROUP BY: the DOUBLE column's
 first two rows were 308 and 413 ms before they were mended.
+
+**The hash aggregate's groups** (`GroupKeys`) make no object per row. A key is a 64-bit word per column and a bit for NULL: a number is its value or its bits,
+a string of up to 7 bytes is those bytes, and a longer one is its place among the column's distinct strings. Until 14 December 2026 several keys, or a string,
+made a `String` each and a list per row. Then each aggregate has a loop of its own over the batch, and several run side by side. Each still takes its rows in
+order, so a DOUBLE sum is the same to the last bit as one thread's. On TPC-H's lineitem at scale 1 (6M rows, CPU backend, M4 Pro), the aggregate alone:
+
+| | before | now |
+|---|---|---|
+| q1: two string keys, eight aggregates, 4 groups | 635 ms | 99 ms |
+| `SUM(l_quantity)` by `l_orderkey`, 1.5M groups | 907 ms | 128 ms |
+
+The results come out a column at a time. BOOLEAN keys work too (they used to fail), and a type that can't be a key is refused by name. `GroupKeysTest` compares every type of
+key, alone and together, with a plain map of rows. What is slow now is after the aggregate: a HAVING, and the projection behind it, still go row by row over objects.
 
 **Casts** (`CastsTest`, against `BigDecimal` and `java.time`):
 * **To INTEGER, BIGINT, SMALLINT and TINYINT**, the nearest whole number, with a half going away from zero. The standard leaves rounding or cutting to

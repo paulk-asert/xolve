@@ -342,6 +342,9 @@ roadmap item 11 has what Xolve would need.
 * *§5zz: a cost floor needs to know what the other engine is bad at.* `minCost` compares an expression with
   Spark's generated code in general, and DECIMAL sums are where that code is slow: Spark keeps them as objects
   past 18 digits. A grid of sums, rows kept and groups showed no case worth an extra condition.
+* *[§5zm](DESIGN.md#5zm-built-string-predicates-and-date-columns): time a whole query against another engine, not only each part against itself.* Xolve SQL took 800 ms over TPC-H's q1,
+  where [jitSQL](https://github.com/beestream-ai/jitSQL) took 28 on the same file. The guess was DECIMAL sums, and a profile said otherwise: the two string keys made three objects
+  a row. The benchmark beside it had only whole-number keys, so it never showed.
 * *§5zz: count rows, not refusals.* Aggregates above Spark's joins were the most common thing Xolve refused in
   TPC-H, and looked like the next thing to build. Spark's own row counts showed they hold almost no time.
   A profile that mixes runs with and without Xolve misleads as well: record one mode at a time.

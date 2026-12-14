@@ -38,9 +38,12 @@ import org.apache.datasketches.hll.TgtHllType
 import org.apache.datasketches.kll.KllDoublesSketch
 import org.apache.datasketches.quantilescommon.QuantileSearchCriteria
 
+import java.util.stream.IntStream
+
 /**
  * Grouped aggregation on the CPU, reading Arrow vectors in place and honouring the selection
- * bitmap. Sums accumulate in double, as Spark does for sum(float).
+ * bitmap. Sums accumulate in double, as Spark does for sum(float). {@link GroupKeys} finds each row's group;
+ * then each aggregate has a loop of its own over the batch, side by side when there are several.
  * <p>
  * A GPU variant for small dense integer keys (atomic adds into per-group slots) is the obvious
  * next step; high-cardinality GPU hash tables are a bigger project.
@@ -174,11 +177,13 @@ class HashAggregate implements Operator {
 
     private DeviceBatch result
 
-    // group state: slot -> key, and per aggregate a value and a count per slot
-    private final List<Object> groupKeys = []
-    private final IntSlotMap intSlots = new IntSlotMap()
-    private final LongSlotMap longSlots = new LongSlotMap()
-    private final Map<Object, Integer> objSlots = new HashMap<>()
+    /** aggregates are worked out side by side for batches of at least so many rows */
+    private static final int PARALLEL_ROWS = 4096
+
+    // group state: the keys, and per aggregate a value and a count per slot
+    private GroupKeys groups
+    /** the groups so far, and how many the arrays have room for */
+    private int groupCount, room = 1024
     private double[][] values
     /** a variance's sum of squared differences from the mean, which is in values (null for the other aggregates) */
     private double[][] squares
@@ -217,6 +222,7 @@ class HashAggregate implements Operator {
             if (aggs[a].fn in [Fn.APPROX_QUANTILE, Fn.KLL_SKETCH]) klls[a] = new KllDoublesSketch[1024]
             else if (aggs[a].fn == Fn.CPC_SKETCH) cpcs[a] = new CpcSketch[1024]
             else if (aggs[a].fn in SKETCHES) hlls[a] = new HllSketch[1024]
+            begin(a, 0, 1024)
         }
         DeviceBatch batch
         int[] slots = new int[0]
@@ -225,11 +231,16 @@ class HashAggregate implements Operator {
             int n = batch.rowCount
             if (slots.length < n) slots = new int[n]
             assignSlots(batch, slots)
-            for (int a = 0; a < aggs.size(); a++) accumulate(a, batch, slots, n)
+            // each aggregate has arrays of its own and takes the rows in order: the same sums as one after the other
+            if (aggs.size() > 1 && n >= PARALLEL_ROWS) {
+                int[] given = slots
+                DeviceBatch in = batch
+                IntStream.range(0, aggs.size()).parallel().forEach { int a -> accumulate(a, in, given, n) }
+            } else for (int a = 0; a < aggs.size(); a++) accumulate(a, batch, slots, n)
             stats.nanos += System.nanoTime() - start
         }
         // SQL: an aggregate without GROUP BY has exactly one row, even over no input (COUNT 0, SUM NULL)
-        if (keys.isEmpty() && groupKeys.isEmpty()) objectSlot([])
+        if (keys.isEmpty()) reserve(1)
         long start = System.nanoTime()
         result = build()
         stats.nanos += System.nanoTime() - start
@@ -242,69 +253,44 @@ class HashAggregate implements Operator {
     private void assignSlots(DeviceBatch batch, int[] slots) {
         int n = batch.rowCount
         def sel = batch.selection
-        if (keys.isEmpty()) {
-            int all = objectSlot([])
-            for (int row = 0; row < n; row++) slots[row] = sel == null || sel.get(row) ? all : -1
-        } else if (keys.size() == 1 && batch.vector(keys[0]) instanceof IntVector) {
-            def kv = (IntVector) batch.vector(keys[0])
-            for (int row = 0; row < n; row++) {
-                if (sel != null && !sel.get(row)) { slots[row] = -1; continue }
-                if (kv.isNull(row)) { slots[row] = objectSlot(null); continue }
-                int key = kv.get(row)
-                int slot = intSlots.get(key)
-                if (slot < 0) { slot = newSlot(key); intSlots.put(key, slot) }
-                slots[row] = slot
-            }
-        } else if (keys.size() == 1 && (batch.vector(keys[0]) instanceof BigIntVector || batch.vector(keys[0]) instanceof TimeStampVector)) {
-            def kv = batch.vector(keys[0])
-            def data = kv.dataBuffer
-            for (int row = 0; row < n; row++) {
-                if (sel != null && !sel.get(row)) { slots[row] = -1; continue }
-                if (kv.isNull(row)) { slots[row] = objectSlot(null); continue }
-                long key = data.getLong((long) row * 8)
-                int slot = longSlots.get(key)
-                if (slot < 0) { slot = newSlot(key); longSlots.put(key, slot) }
-                slots[row] = slot
-            }
-        } else {
-            List<FieldVector> keyVecs = keys.collect { batch.vector(it) }
-            for (int row = 0; row < n; row++) {
-                if (sel != null && !sel.get(row)) { slots[row] = -1; continue }
-                Object key = keyVecs.size() == 1 ? keyOf(keyVecs[0], row) : keyVecs.collect { keyOf(it, row) }
-                slots[row] = objectSlot(key)
-            }
-        }
+        if (sel == null) Arrays.fill(slots, 0, n, 0)
+        else for (int row = 0; row < n; row++) slots[row] = sel.get(row) ? 0 : -1
+        if (keys.isEmpty()) { reserve(1); return }                  // everything is one group
+        List<FieldVector> columns = keys.collect { batch.vector(it) }
+        if (groups == null) groups = new GroupKeys(columns)
+        groups.assign(columns, slots, n)
+        reserve(groups.size)
     }
 
-    private int objectSlot(Object key) {
-        Integer slot = objSlots.get(key)
-        if (slot == null) { slot = newSlot(key); objSlots.put(key, slot) }
-        slot
-    }
-
-    private int newSlot(Object key) {
-        int slot = groupKeys.size()
-        groupKeys << key
-        if (aggs && slot >= values[0].length) {      // no aggregates: GROUP BY alone (DISTINCT)
+    /** room for the first {@code n} groups, ready for their first values */
+    private void reserve(int n) {
+        if (n > room) {
+            int was = room
+            while (room < n) room = Math.multiplyExact(room, 2)
             for (int a = 0; a < aggs.size(); a++) {
-                values[a] = Arrays.copyOf(values[a], slot * 2)
-                counts[a] = Arrays.copyOf(counts[a], slot * 2)
-                if (longs[a] != null) longs[a] = Arrays.copyOf(longs[a], slot * 2)
-                if (lows[a] != null) { lows[a] = Arrays.copyOf(lows[a], slot * 2); highs[a] = Arrays.copyOf(highs[a], slot * 2) }
-                if (squares[a] != null) { squares[a] = Arrays.copyOf(squares[a], slot * 2); firsts[a] = Arrays.copyOf(firsts[a], slot * 2) }
-                if (hlls[a] != null) hlls[a] = Arrays.copyOf(hlls[a], slot * 2)
-                if (klls[a] != null) klls[a] = Arrays.copyOf(klls[a], slot * 2)
-                if (cpcs[a] != null) cpcs[a] = Arrays.copyOf(cpcs[a], slot * 2)
+                values[a] = Arrays.copyOf(values[a], room)
+                counts[a] = Arrays.copyOf(counts[a], room)
+                if (longs[a] != null) longs[a] = Arrays.copyOf(longs[a], room)
+                if (lows[a] != null) { lows[a] = Arrays.copyOf(lows[a], room); highs[a] = Arrays.copyOf(highs[a], room) }
+                if (squares[a] != null) { squares[a] = Arrays.copyOf(squares[a], room); firsts[a] = Arrays.copyOf(firsts[a], room) }
+                if (hlls[a] != null) hlls[a] = Arrays.copyOf(hlls[a], room)
+                if (klls[a] != null) klls[a] = Arrays.copyOf(klls[a], room)
+                if (cpcs[a] != null) cpcs[a] = Arrays.copyOf(cpcs[a], room)
+                begin(a, was, room)
             }
         }
-        for (int a = 0; a < aggs.size(); a++) {
-            if (aggs[a].fn == Fn.MIN) values[a][slot] = Double.POSITIVE_INFINITY
-            if (aggs[a].fn == Fn.MAX) values[a][slot] = Double.NEGATIVE_INFINITY
-            if (klls[a] != null) klls[a][slot] = KllDoublesSketch.newHeapInstance()
-            if (hlls[a] != null) hlls[a][slot] = new HllSketch((int) aggs[a].param, TgtHllType.HLL_8)
-            if (cpcs[a] != null) cpcs[a][slot] = new CpcSketch((int) aggs[a].param)
+        for (int a = 0; a < aggs.size(); a++) {                     // a sketch is an object, so only for groups there are
+            if (klls[a] != null) for (int slot = groupCount; slot < n; slot++) klls[a][slot] = KllDoublesSketch.newHeapInstance()
+            if (hlls[a] != null) for (int slot = groupCount; slot < n; slot++) hlls[a][slot] = new HllSketch((int) aggs[a].param, TgtHllType.HLL_8)
+            if (cpcs[a] != null) for (int slot = groupCount; slot < n; slot++) cpcs[a][slot] = new CpcSketch((int) aggs[a].param)
         }
-        slot
+        groupCount = Math.max(groupCount, n)
+    }
+
+    /** what a MIN or MAX starts from, in slots {@code from} to {@code to} */
+    private void begin(int a, int from, int to) {
+        if (aggs[a].fn == Fn.MIN) Arrays.fill(values[a], from, to, Double.POSITIVE_INFINITY)
+        if (aggs[a].fn == Fn.MAX) Arrays.fill(values[a], from, to, Double.NEGATIVE_INFINITY)
     }
 
     /** pass 2: one tight loop per aggregate and column type */
@@ -503,87 +489,6 @@ class HashAggregate implements Operator {
         }
     }
 
-    /** open-addressing int -> slot map, so integer group keys are never boxed */
-    @CompileStatic
-    static class IntSlotMap {
-        private int[] keys = new int[64]
-        private int[] slots = new int[64]
-        private boolean[] used = new boolean[64]
-        private int size
-
-        int get(int key) {
-            int mask = keys.length - 1
-            int i = mix(key) & mask
-            while (used[i]) {
-                if (keys[i] == key) return slots[i]
-                i = (i + 1) & mask
-            }
-            -1
-        }
-
-        void put(int key, int slot) {
-            if (size * 2 >= keys.length) grow()
-            int mask = keys.length - 1
-            int i = mix(key) & mask
-            while (used[i]) i = (i + 1) & mask
-            used[i] = true; keys[i] = key; slots[i] = slot; size++
-        }
-
-        private void grow() {
-            int[] k = keys, s = slots
-            boolean[] u = used
-            keys = new int[k.length * 2]; slots = new int[k.length * 2]; used = new boolean[k.length * 2]; size = 0
-            for (int i = 0; i < k.length; i++) if (u[i]) put(k[i], s[i])
-        }
-
-        private static int mix(int x) { int h = x * -1640531527; h ^ (h >>> 16) }   // Fibonacci hashing
-    }
-
-    /** the same for 64-bit keys: BIGINTs and TIMESTAMPs */
-    @CompileStatic
-    static class LongSlotMap {
-        private long[] keys = new long[64]
-        private int[] slots = new int[64]
-        private boolean[] used = new boolean[64]
-        private int size
-
-        int get(long key) {
-            int mask = keys.length - 1
-            int i = mix(key) & mask
-            while (used[i]) {
-                if (keys[i] == key) return slots[i]
-                i = (i + 1) & mask
-            }
-            -1
-        }
-
-        void put(long key, int slot) {
-            if (size * 2 >= keys.length) grow()
-            int mask = keys.length - 1
-            int i = mix(key) & mask
-            while (used[i]) i = (i + 1) & mask
-            used[i] = true; keys[i] = key; slots[i] = slot; size++
-        }
-
-        private void grow() {
-            long[] k = keys
-            int[] s = slots
-            boolean[] u = used
-            keys = new long[k.length * 2]; slots = new int[k.length * 2]; used = new boolean[k.length * 2]; size = 0
-            for (int i = 0; i < k.length; i++) if (u[i]) put(k[i], s[i])
-        }
-
-        private static int mix(long x) { long h = x * -7046029254386353131L; (int) (h ^ (h >>> 32)) }   // Fibonacci hashing
-    }
-
-    private static Object keyOf(FieldVector v, int row) {
-        if (v.isNull(row)) return null
-        if (v instanceof IntVector) return ((IntVector) v).get(row)
-        if (v instanceof VarCharVector) return new String(((VarCharVector) v).get(row), 'UTF-8')
-        if (v instanceof TimeStampVector) return ((TimeStampVector) v).get(row)
-        v.getObject(row)
-    }
-
     private static double numberAt(FieldVector v, int row) {
         if (v instanceof Float4Vector) return ((Float4Vector) v).get(row)
         if (v instanceof IntVector) return ((IntVector) v).get(row)
@@ -614,54 +519,62 @@ class HashAggregate implements Operator {
         out
     }
 
+    /** the result, a column at a time */
     private DeviceBatch build() {
-        int n = groupKeys.size()
+        int n = groupCount
         def out = HashAggregate.resultBatch(outFields, n, allocator)
         List<FieldVector> vecs = outFields.keySet().collect { String name -> out.vector(name) }
-        for (int row = 0; row < n; row++) {
-            List keyList = keys.size() == 1 ? [groupKeys[row]] : (List) groupKeys[row]
-            for (int i = 0; i < keys.size(); i++) {
-                def v = vecs[i]
-                def kv = keyList[i]
-                if (kv == null) v.setNull(row)
-                else if (v instanceof IntVector) ((IntVector) v).setSafe(row, (int) kv)
-                else if (v instanceof org.apache.arrow.vector.DateDayVector) ((org.apache.arrow.vector.DateDayVector) v).setSafe(row, ((Number) kv).intValue())
-                // a key computed by a projection comes as FLOAT (kernels widen computed INTs), or BIGINT or DOUBLE
-                else if (v instanceof Float4Vector) ((Float4Vector) v).setSafe(row, ((Number) kv).floatValue())
-                else if (v instanceof Float8Vector) ((Float8Vector) v).setSafe(row, ((Number) kv).doubleValue())
-                else if (v instanceof BigIntVector) ((BigIntVector) v).setSafe(row, ((Number) kv).longValue())
-                else if (v instanceof TimeStampVector) ((TimeStampVector) v).setSafe(row, ((Number) kv).longValue())
-                else ((VarCharVector) v).setSafe(row, kv.toString().getBytes('UTF-8'))
-            }
-            for (int a = 0; a < aggs.size(); a++) {
-                def v = vecs[keys.size() + a]
-                def fn = aggs[a].fn
-                long count = counts[a][row]
-                if (fn == Fn.APPROX_COUNT_DISTINCT) ((BigIntVector) v).setSafe(row, Math.round(hlls[a][row].estimate))
-                else if (fn == Fn.HLL_SKETCH) ((VarBinaryVector) v).setSafe(row, hlls[a][row].toUpdatableByteArray())
-                else if (fn == Fn.CPC_SKETCH) ((VarBinaryVector) v).setSafe(row, cpcs[a][row].toByteArray())
-                else if (fn == Fn.KLL_SKETCH) ((VarBinaryVector) v).setSafe(row, klls[a][row].toByteArray())
-                else if (fn == Fn.APPROX_QUANTILE) {
-                    if (count == 0) v.setNull(row)
-                    else ((Float8Vector) v).setSafe(row, klls[a][row].getQuantile(aggs[a].param, QuantileSearchCriteria.INCLUSIVE))
-                }
-                else if (fn in [Fn.COUNT, Fn.COUNT_STAR]) ((BigIntVector) v).setSafe(row, count)
-                else if (count == 0) v.setNull(row)
-                else if (squares[a] != null) {
-                    boolean sample = fn in [Fn.VAR_SAMP, Fn.STDDEV_SAMP]
-                    double variance = squares[a][row] / (sample ? count - 1 : count)
-                    if (sample && count == 1) v.setNull(row)          // one value says nothing about the spread of the rest
-                    else ((Float8Vector) v).setSafe(row, fn in [Fn.STDDEV_SAMP, Fn.STDDEV_POP] ? Math.sqrt(variance) : variance)
-                }
-                else if (longs[a] != null) { if (v instanceof BigIntVector) v.setSafe(row, longs[a][row]) else ((TimeStampVector) v).setSafe(row, longs[a][row]) }
-                else {
-                    double total = lows[a] == null ? values[a][row] : total(highs[a][row], lows[a][row])
-                    ((Float8Vector) v).setSafe(row, fn == Fn.AVG ? total / count : total)
-                }
-            }
-        }
+        for (int i = 0; i < keys.size(); i++) if (n > 0) groups.write(i, vecs[i])
+        for (int a = 0; a < aggs.size(); a++) write(a, vecs[keys.size() + a], n)
         out.rowCount = n
         out
+    }
+
+    private void write(int a, FieldVector v, int n) {
+        def fn = aggs[a].fn
+        long[] cnt = counts[a]
+        if (fn == Fn.COUNT || fn == Fn.COUNT_STAR) {
+            def to = (BigIntVector) v
+            for (int row = 0; row < n; row++) to.setSafe(row, cnt[row])
+        } else if (fn == Fn.APPROX_COUNT_DISTINCT) {
+            for (int row = 0; row < n; row++) ((BigIntVector) v).setSafe(row, Math.round(hlls[a][row].estimate))
+        } else if (fn == Fn.HLL_SKETCH) {
+            for (int row = 0; row < n; row++) ((VarBinaryVector) v).setSafe(row, hlls[a][row].toUpdatableByteArray())
+        } else if (fn == Fn.CPC_SKETCH) {
+            for (int row = 0; row < n; row++) ((VarBinaryVector) v).setSafe(row, cpcs[a][row].toByteArray())
+        } else if (fn == Fn.KLL_SKETCH) {
+            for (int row = 0; row < n; row++) ((VarBinaryVector) v).setSafe(row, klls[a][row].toByteArray())
+        } else if (fn == Fn.APPROX_QUANTILE) {
+            for (int row = 0; row < n; row++) {
+                if (cnt[row] == 0L) v.setNull(row)
+                else ((Float8Vector) v).setSafe(row, klls[a][row].getQuantile(aggs[a].param, QuantileSearchCriteria.INCLUSIVE))
+            }
+        } else if (longs[a] != null) {
+            long[] best = longs[a]
+            for (int row = 0; row < n; row++) {
+                if (cnt[row] == 0L) v.setNull(row)
+                else if (v instanceof BigIntVector) ((BigIntVector) v).setSafe(row, best[row])
+                else ((TimeStampVector) v).setSafe(row, best[row])
+            }
+        } else {
+            def to = (Float8Vector) v
+            double[] vals = values[a], sq = squares[a]
+            long[] low = lows[a], high = highs[a]
+            boolean mean = fn == Fn.AVG, sample = fn == Fn.VAR_SAMP || fn == Fn.STDDEV_SAMP, root = fn == Fn.STDDEV_SAMP || fn == Fn.STDDEV_POP
+            for (int row = 0; row < n; row++) {
+                long count = cnt[row]
+                if (count == 0L || (sample && count == 1L)) { to.setNull(row); continue }     // one value says nothing about the spread of the rest
+                double x
+                if (sq != null) {
+                    x = sq[row] / (double) (sample ? count - 1L : count)
+                    if (root) x = Math.sqrt(x)
+                } else {
+                    x = low == null ? vals[row] : total(high[row], low[row])
+                    if (mean) x = x / (double) count
+                }
+                to.setSafe(row, x)
+            }
+        }
     }
 
     /** a 128-bit sum, as the nearest DOUBLE */
