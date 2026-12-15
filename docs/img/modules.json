@@ -47,7 +47,7 @@
       "id": "agents",
       "type": "messagebus",
       "label": "Agents and metrics",
-      "sublabel": "mcp, ossie, agent",
+      "sublabel": "mcp, ossie, agent, agents",
       "pos": [
         320,
         80

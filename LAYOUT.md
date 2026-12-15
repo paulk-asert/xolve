@@ -54,6 +54,7 @@ Every module, in the groups of the [README's diagram](README.md#layout). The § 
 | `xolve-mcp/` | Xolve as a Model Context Protocol server: `list_tables`, `explain` and `query` as read-only tools for agents, and an Ossie model's metrics by name, refusals as tool errors with the reason, see DESIGN.md §5zn, §5zzb |
 | `xolve-ossie/` | Apache Ossie (incubating) semantic models (a spike): dimensions and metrics asked for by name, checked with Ossie's own compliance suite, see DESIGN.md §5zzb |
 | `xolve-agent/` | An agent loop beside Apache Doris: Xolve embeds reviews (jitLLM, GPU) into Doris's vector index; a local model answers with Doris's search and Xolve's MCP tools; its trace goes to Doris, see DESIGN.md §5zo |
+| `xolve-agents/` | One SQL task for agents on Spring AI, Embabel and Apache Burr (Python, over Flight): a question in, SQL out, which Xolve runs or refuses with its reason; scored against Xolve's own answers, see DESIGN.md §5zzg |
 
 ## On xolve-sql: engines
 

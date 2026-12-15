@@ -280,12 +280,12 @@ svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-fram
           <text data-node-label="" data-detail-anchor="" x="175" y="110" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Services</text>
         <text data-detail="context" x="175" y="126" class="t-muted" font-size="10.5" text-anchor="middle">flight, kyuubi, ginq</text>
         </g>
-        <g id="node-agents" data-node-id="agents" data-node-label="Agents and metrics" tabindex="0" role="button" aria-label="Focus Agents and metrics, mcp, ossie, agent, Architecture component" aria-pressed="false" data-node-kind="messagebus" data-node-sublabel="mcp, ossie, agent" data-node-context="Architecture component">
-          <title>Agents and metrics · mcp, ossie, agent · Architecture component</title>
+        <g id="node-agents" data-node-id="agents" data-node-label="Agents and metrics" tabindex="0" role="button" aria-label="Focus Agents and metrics, mcp, ossie, agent, agents, Architecture component" aria-pressed="false" data-node-kind="messagebus" data-node-sublabel="mcp, ossie, agent, agents" data-node-context="Architecture component">
+          <title>Agents and metrics · mcp, ossie, agent, agents · Architecture component</title>
           <rect x="320" y="80" width="230" height="64" rx="8" class="c-mask"/>
           <rect x="320" y="80" width="230" height="64" rx="8" class="c-messagebus" data-animate="node" style="--step:1" stroke-width="1.5"/>
           <text data-node-label="" data-detail-anchor="" x="435" y="110" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Agents and metrics</text>
-        <text data-detail="context" x="435" y="126" class="t-muted" font-size="10.5" text-anchor="middle">mcp, ossie, agent</text>
+        <text data-detail="context" x="435" y="126" class="t-muted" font-size="10.5" text-anchor="middle">mcp, ossie, agent, agents</text>
         </g>
         <g id="node-esql" data-node-id="esql" data-node-label="Engines, by SQL" tabindex="0" role="button" aria-label="Focus Engines, by SQL, beam, wayang, hop, datafusion, jitsql, Architecture component" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="beam, wayang, hop, datafusion, jitsql" data-node-context="Architecture component">
           <title>Engines, by SQL · beam, wayang, hop, datafusion, jitsql · Architecture component</title>

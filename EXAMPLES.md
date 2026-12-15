@@ -1065,6 +1065,50 @@ tool   search_reviews      2      0      208
 
 [§5zo](DESIGN.md#5zo-built-an-agent-loop-beside-apache-doris-xolve-agent)
 
+### One SQL task, three agent frameworks
+
+The same questions, prompt, model and Xolve, on Spring AI, Embabel and Apache Burr. Xolve is the agent's SQL tool: it
+runs a query exactly, or refuses it and says why, so the agent can write it another way. On Spring AI it is a tool:
+
+```groovy
+@Tool(name = 'run_sql', description = 'Runs one SQL statement in Xolve and gives its first rows, or says why Xolve refused it')
+String runSql(String sql) { bench.tool(answer, sql, limit) }
+...
+client.prompt().system(SqlAgentBench.PROMPT).user(question).tools(new SqlTool(bench, answer, 8)).call().content()
+```
+
+On Embabel, typed states, where only Xolve can make an answer:
+
+```groovy
+static record Drafting(Ask ask) implements Stage {
+    @Action(clearBlackboard = true)
+    Checking draft(Ai ai) { new Checking(ask, ai.withLlm(options).createObject(SqlAgentBench.stepPrompt(ask.question, ask.answer), Step)) }
+}
+static record Checking(Ask ask, Step step) implements Stage {
+    @Action(clearBlackboard = true)
+    Stage check() { ... }    // Xolve runs the step: back to Drafting with its reason, or Done with SQL it accepted
+}
+```
+
+On Burr, in Python, a state machine whose `check` asks Xolve over Arrow Flight:
+
+```python
+ApplicationBuilder().with_actions(draft=draft, check=check, done=done) \
+    .with_transitions(("draft", "check"), ("check", "draft", expr("next == 'draft'")), ("check", "done", default))
+```
+
+```
+./gradlew :xolve-agents:springAiAgent -Pargs="runs=3"
+  q1 right in 2 queries (1 refused), 4331 ms: SELECT region, COUNT(*) AS "count" FROM sales GROUP BY region
+  q5 right in 2 queries (1 refused), 4566 ms: SELECT region, SUM(CASE WHEN category = 'toys' THEN 1 ELSE 0 END) * 1.0 / COUNT(*) AS fraction ...
+  q8 right in 1 queries (1 refused), 3679 ms: Xolve does not support the `PERCENTILE_CONT` aggregate function for calculating medians.
+Spring AI, qwen3:8b, run 1: 10 of 11 right, 14 queries run, 5 refused, 40 s
+```
+
+With qwen3:8b, Spring AI and Embabel get 10 of 11 on every run and Burr 9; with qwen3.6:27b-coding, 11, 11 and 10.
+
+[DESIGN.md §5zzg](DESIGN.md#5zzg-built-one-sql-task-for-agents-on-spring-ai-embabel-and-apache-burr-xolve-agents)
+
 ### Arrow Flight SQL and Apache Superset
 
 ```python

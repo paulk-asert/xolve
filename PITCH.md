@@ -153,7 +153,8 @@ filters, on the CPU or the GPU. They aren't called per row over the network.
 **What Xolve leaves to others:**
 - **Storage and serving:** full-text search, BM25, approximate nearest-neighbour indexes and
   high-concurrency point queries belong to Doris, Pinot and the vector stores.
-- **Orchestration:** agent frameworks such as Burr, Embabel and Spring AI Agent run the loop.
+- **Orchestration:** agent frameworks such as Spring AI, Embabel and Apache Burr run the loop; Xolve is their SQL tool,
+  and its refusals say why, so an agent can write the query another way (DESIGN.md §5zzg).
 
 Xolve is the engine they call for the work in the middle.
 

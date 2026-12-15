@@ -592,6 +592,8 @@ class XolveSqlTest {
          'SELECT a.id FROM sales a FULL JOIN regions b ON a.region = b.region': 'FULL join',
          'SELECT a.id FROM sales a JOIN regions b ON a.price = b.weight': 'integer and string keys',
          'SELECT a.id FROM sales a JOIN regions b ON a.price > b.weight': 'without an equality',
+         // a scalar subquery compared with <, which Calcite makes a join with its one row: what to do instead
+         'SELECT COUNT(*) FROM sales WHERE price > (SELECT AVG(price) FROM sales)': 'run the subquery on its own',
          "SELECT id FROM places WHERE ST_Contains(ST_GeomFromText('LINESTRING (0 0, 1 1)'), ST_Point(x, y))": 'POINT, POLYGON',
          'SELECT id FROM places WHERE ST_Contains(ST_Point(x, y), ST_Point(y, x))': 'constant geometry'].each { String sql, String why ->
             try {

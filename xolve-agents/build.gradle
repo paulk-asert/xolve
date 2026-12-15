@@ -1,0 +1,106 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+plugins { id 'groovy' }
+
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+// One task for agents of three frameworks: a question about the sales table in, SQL out, which Xolve runs or refuses with
+// its reason, so the agent can write it another way (DESIGN.md §5zzg). The questions, the prompt and the scoring are in main;
+// each framework has a source set of its own, because Embabel is built on Spring AI 2.0 and the Spring AI agent uses 2.1.
+sourceSets {
+    springAi { compileClasspath += main.output; runtimeClasspath += main.output }
+    embabel { compileClasspath += main.output; runtimeClasspath += main.output }
+    burr { compileClasspath += main.output; runtimeClasspath += main.output }
+}
+
+def springAiVersion = '2.1.0'
+def embabelVersion = '1.5.5'
+
+dependencies {
+    implementation rootProject
+    implementation project(':xolve-sql')
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.groovy:groovy-json:$groovyVersion"
+
+    springAiImplementation rootProject
+    springAiImplementation project(':xolve-sql')
+    springAiImplementation "org.apache.groovy:groovy:$groovyVersion"
+    springAiImplementation "org.springframework.ai:spring-ai-client-chat:$springAiVersion"
+    springAiImplementation "org.springframework.ai:spring-ai-ollama:$springAiVersion"
+
+    embabelImplementation rootProject
+    embabelImplementation project(':xolve-sql')
+    embabelImplementation "org.apache.groovy:groovy:$groovyVersion"
+    embabelImplementation "com.embabel.agent:embabel-agent-starter:$embabelVersion"
+    embabelImplementation "com.embabel.agent:embabel-agent-starter-ollama:$embabelVersion"
+
+    // Burr is Python: the agent asks Xolve over Arrow Flight
+    burrImplementation rootProject
+    burrImplementation project(':xolve-sql')
+    burrImplementation project(':xolve-flight')
+    burrImplementation "org.apache.groovy:groovy:$groovyVersion"
+    burrImplementation "org.apache.groovy:groovy-json:$groovyVersion"
+
+    testImplementation "org.apache.groovy:groovy-json:$groovyVersion"
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+// Spring Boot logs with Logback, and won't start beside the simple logger the core brings
+configurations.embabelRuntimeClasspath { exclude group: 'org.slf4j', module: 'slf4j-simple' }
+
+// Embabel reads actions' parameters by name
+tasks.withType(GroovyCompile).configureEach { groovyOptions.parameters = true }
+
+def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED', '--enable-preview']
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+}
+
+// the agents, each with a local model through Ollama: -Pargs="model=qwen3:8b runs=3 only=q1,q7"
+def agentTask = { String name, String framework, SourceSet set, String main ->
+    tasks.register(name, JavaExec) {
+        group = 'application'
+        description = "The SQL agent on $framework, with a local model (Ollama), scored against Xolve's answers"
+        mainClass = main
+        classpath = set.runtimeClasspath
+        javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+        jvmArgs jvmFlags
+        workingDir = rootProject.projectDir
+        args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+    }
+}
+agentTask('springAiAgent', 'Spring AI', sourceSets.springAi, 'xolve.agents.springai.SpringAiSqlAgent')
+agentTask('embabelAgent', 'Embabel', sourceSets.embabel, 'xolve.agents.embabel.EmbabelSqlAgent')
+agentTask('burrAgent', 'Apache Burr', sourceSets.burr, 'xolve.agents.burr.BurrSqlAgent')
+
+// Burr in a venv of its own, made with uv
+def burrPython = rootProject.layout.buildDirectory.file('burr-venv/bin/python').get().asFile
+tasks.register('burrEnv', Exec) {
+    description = 'Creates build/burr-venv with Apache Burr and pyarrow (needs uv)'
+    onlyIf { !burrPython.exists() }
+    workingDir = rootProject.projectDir
+    commandLine 'sh', '-c', "uv venv --python 3.13 build/burr-venv && " +
+            "uv pip install --python build/burr-venv/bin/python 'apache-burr[start]==0.43.0' pyarrow==26.0.1"
+}
+tasks.named('burrAgent') {
+    dependsOn 'burrEnv'
+    systemProperty 'xolve.python', burrPython.absolutePath
+}

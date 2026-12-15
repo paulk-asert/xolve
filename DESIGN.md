@@ -32,10 +32,9 @@ TornadoVM, generated kernels for the GPU or the CPU (§3), the C Data export thr
 Iceberg tables (§5m), Paimon tables (§5zc), Fluss log tables (§5zi), Ignite caches (§5zza), Apache Ossie metrics (§5zzb), Apache Pinot serving Xolve's results (§5zf), DataSketches
 sketches (§5ze), DataFusion Java as a peer engine (§5n), object stores through OpenDAL (§5p), ORC files (§5q), DolphinScheduler workflows (§5r), Apache Superset dashboards over Arrow Flight SQL (§5s), Jupyter notebooks in Groovy (§5t), and models in the query: a trained
 neural network compiled into the fused kernel, the same model under every engine (§5o), and jitNN
-models (§5c), vector search with a jitLLM judge (§5z, §5za). Dashed shapes are the roadmap (§7):
-embeddings computed in the query through jitLLM,
-Burr, Embabel and Spring AI Agent for AI agents and LLM apps, a Groovy dataflow DAG (the Hamilton question, §6), peer engines exchanging Arrow
-batches through the C Data interface (Velox).*
+models (§5c), vector search with a jitLLM judge (§5z, §5za), embeddings computed in the query through jitLLM (§5zo), a
+Groovy dataflow DAG (§5zzf), and agents on Spring AI, Embabel and Apache Burr with Xolve as their SQL tool (§5zzg). Dashed
+shapes are the roadmap (§7): peer engines exchanging Arrow batches through the C Data interface (Velox).*
 
 ## 1. Why
 
@@ -4944,6 +4943,64 @@ checks, or Hamilton's caching); a plan two steps go on from is read twice, where
 cache (§5zq); timeouts; steps that are themselves Xolve SQL; a step's own backend; and running a dataflow inside an Airflow
 or DolphinScheduler task, which §6 has as the way the two layers meet.
 
+## 5zzg. Built: one SQL task for agents on Spring AI, Embabel and Apache Burr (`xolve-agents`)
+
+What Xolve is to an agent framework: the tool it checks its SQL with. Xolve runs a query exactly or refuses it with the
+reason, and the reason is what lets an agent write the query another way. Three frameworks are given one task, so that
+what differs is how each runs the loop:
+
+| | how the loop runs | where Xolve is |
+|---|---|---|
+| **Spring AI** 2.1 | the model has one tool, `run_sql`, and Spring AI's tool calling runs the loop: the model decides when to try again | in process |
+| **Embabel** 1.5 | typed states: in `Drafting` the model proposes a `Step`; in `Checking` Xolve runs it, with no model, and the result picks the next state (back to `Drafting`, or `Done`). Only `Checking` makes a `Done` with SQL, and only from a query Xolve accepted | in process |
+| **Apache Burr** 0.43 (incubating) | a state machine of three actions (`draft`, `check`, `done`), with transitions on the state; Burr's tracker records every step, with the state before and after, for its UI | over Arrow Flight, from Python |
+
+* **The task.** Eleven questions about the sales table, from "how many orders in each region?" to "how many orders above
+  the average price in each region?". Each has a reference answer that Xolve works out itself; one (the median of each
+  category) has none, because Xolve can't take a median in one statement, and the right answer is to say so. An agent's final SQL is run and its
+  rows compared with the reference's (as many rows, each with the reference's values among its own, counts exactly,
+  other numbers to one part in 10^4, in order where the question asks for an order).
+* **The same for all three:** the prompt (`sql-agent/prompt.md`, and `steps.md` for the two that take steps), the
+  model, what `run_sql` tells the model (the first 20 rows, or `REFUSED by Xolve:` and the reason), a limit of 8 queries,
+  and a reminder in place of an answer when a query is sent again. The model is local, through Ollama, at
+  temperature 0, with thinking off.
+* **Refusals made for agents.** A column compared with a scalar subquery (`price > (SELECT AVG(price) FROM sales)`), which
+  Calcite makes a join with the subquery's one row, was refused as "a join without an equality condition", about a join
+  the model never wrote, and the model sent the same query again and again. The reason now says what to do: run the
+  subquery on its own and put its value in.
+
+`./gradlew :xolve-agents:springAiAgent` (or `embabelAgent`, `burrAgent`; `-Pargs="model=... runs=3 only=q1,q7"`) runs
+the eleven, prints each answer and a table, and writes each answer's trail, every query with what Xolve said, to
+`build/agents`. Burr's runs are in `build/agents/burr`, which its UI shows
+(`burr_path=build/agents/burr build/burr-venv/bin/burr --no-copy-demo_data`). On an M4 Pro, 200,000 orders, 3 runs each:
+
+| qwen3:8b | right | queries run | refused | seconds for the eleven |
+|---|---|---|---|---|
+| Spring AI | 10 of 11, each run | 14 | 5 | 38–40 |
+| Embabel | 10 of 11, each run | 14 | 5 | 53–54 |
+| Apache Burr | 9 of 11, each run | 15 | 5 | 53–55 |
+
+* **The refusals the model met it got past:** `COUNT(*) AS count` (a reserved word: the model quoted it),
+  `COUNT(*) FILTER (WHERE ...)` (rewritten as a `SUM` of a `CASE`), and `PERCENTILE_CONT` for the median (the model said
+  Xolve can't).
+* **One miss is the same for all three:** the average-price question. The model says, in its own words, that it
+  should run the average first and use its value, and then sends the subquery again. That is the 8B model, not the
+  framework. Burr's other miss is the toys share: the model divides one count by another, which in SQL is a whole-number
+  division, so every share is 0. Burr asks Ollama in its plain JSON mode with the steps in the message, Embabel with its
+  schema in a system message, and at temperature 0 the two take different paths from the first query on.
+* **A larger model answers it.** qwen3.6:27b-coding (18 GB), one run each: Spring AI 11 of 11 (21 queries, 6 refused,
+  121 s), Embabel 11 of 11 (20, 7, 101 s), Burr 10 of 11 (21, 8, 87 s). All three run the average first and put its value
+  in, as the refusal says. Burr's miss is the median, and a near thing: the model found that Xolve can take each category's
+  median in a query of its own (`ORDER BY price LIMIT 1 OFFSET n/2`), and ran out of queries at the third category. The task
+  asks for one statement, and in one Xolve can't; an agent that runs out of queries is scored wrong, not as saying so.
+* **The frameworks differ more in time than in answers.** Spring AI's tool loop needs one model call per query; Embabel and
+  Burr take a step to run a query and another to give it as the answer, so more model calls for the same queries. Burr's
+  times leave out Python's start (about a second a question).
+
+**Not done:** more questions, and questions that need a join; the other models Ollama has; Embabel's planning across
+goals (here it runs states in a loop, which is how it loops); Burr's persistence, to stop and resume a run; and
+the agents as MCP clients of Xolve's server (§5zn) instead of calling it directly.
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -4982,7 +5039,7 @@ or DolphinScheduler task, which §6 has as the way the two layers meet.
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zzf; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zzg; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -5121,10 +5178,10 @@ builds on.
     demo's outputs (expected frauds, amount at risk) would make a model to show it with. Superset
     needs a design of its own: in Ossie a model isn't a SQL table. Ossie has no release yet, so each
     step follows a pinned commit; and Xolve's results on its suite are worth taking to the podling.
-25. **Agents calling Xolve:** any MCP client can call Xolve's tables, plans and SQL now (§5zn).
-    Next: the MCP server's Streamable HTTP transport; Apache Burr (incubating) for AI agents and LLM
-    apps in Python, and Embabel and Spring AI Agent (typed graph agents, both built on Spring AI) on
-    the JVM, with Xolve queries and jitLLM steps as their actions, tools and graph nodes; and an
+25. **Agents calling Xolve:** any MCP client can call Xolve's tables, plans and SQL now (§5zn), and one SQL task runs on
+    Spring AI, Embabel and Apache Burr (incubating), scored against Xolve's own answers (§5zzg). Next: the MCP server's
+    Streamable HTTP transport; the three frameworks calling Xolve as MCP clients, with jitLLM steps among their actions;
+    harder questions (joins) and more models for the task; and an
     end-to-end agent loop beside Doris: embeddings computed by Xolve on the GPU and loaded into
     Doris's vector index, retrieval from Doris, exact analytics through Xolve's MCP tools, and the
     agent's traces logged back to Doris (built: §5zo). Next for it: Doris's hybrid search as a tool, and the

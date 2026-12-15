@@ -42,8 +42,7 @@ Superset and Wayang; and LangChain4j, Spring AI, the Model Context Protocol (MCP
 The same Xolve brick sits under every stack, as Velox does under Presto, Spark (Gluten) and
 PyTorch, and models run inside it: a trained fraud-scoring network compiles into the same fused
 kernel as the analytics around it, under every engine (DESIGN.md §5o). Solid shapes are built and
-tested in this repo; dashed ones are on the roadmap (a Groovy dataflow DAG,
-agents on Burr, Embabel and Spring AI Agent, and Velox as a peer engine).
+tested in this repo; dashed ones are on the roadmap (Velox as a peer engine).
 ## How is it done?
 
 * **GPU Acceleration**: Automatic GPU Offloading, Cost-Based Placement
@@ -277,6 +276,9 @@ Spark SQL through the extension, and through Apache Gluten:
 ./gradlew deviceShareDemo           # several sessions' queries sharing one GPU (xolve.gpu.slots, xolve.gpu.whenBusy)
 ./gradlew cacheBench                # repeated queries without the table cache, then with it cold and warm
 ./gradlew :xolve-dataflow:dataflowDemo   # a Groovy dataflow: steps named by their parameters, plans fused, branches in parallel (a spike)
+./gradlew :xolve-agents:springAiAgent    # one SQL task for agents, here on Spring AI, with a local model (Ollama): Xolve's refusals say why
+./gradlew :xolve-agents:embabelAgent     # the same on Embabel: typed states, the model proposes and Xolve checks
+./gradlew :xolve-agents:burrAgent        # the same on Apache Burr, in Python over Flight (venv via uv); -Pargs="runs=3 only=q1,q7"
 ./gradlew :xolve-groovy:ginqDemo    # GINQ over a Xolve result: Xolve aggregates, GINQ joins, orders and limits
 ./gradlew :xolve-ginq:ginqSqlDemo   # GINQ as SQL (Groovy 7 preview, GEP-26) on Xolve and Apache Doris (Docker)
 ```

@@ -138,7 +138,7 @@ def band(y, title, chips, fill, stroke, ink):
 # ---- above every stack
 b, bh_ = band(y, 'YOUR APPLICATIONS', [('APACHE SUPERSET: dashboards over Arrow Flight SQL', False),
                                              ('NOTEBOOKS: Jupyter (groovy-jupyter)', False),
-                                             ('AGENTS: Burr · Embabel · Spring AI Agent', True),
+                                             ('AGENTS: Spring AI · Embabel · Apache Burr', False),
                                              ('APACHE PINOT · DRUID: serving', False)],
                 '#f8fafc', '#64748b', '#334155')
 svg.append(b)

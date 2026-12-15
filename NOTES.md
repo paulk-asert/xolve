@@ -429,6 +429,20 @@ roadmap item 11 has what Xolve would need.
   before or after it, where Groovy 3, 4 and 5 point at the ':'. In a 450-line test it took a search by halves. It is
   GROOVY-12875, mended for 6.0.2.
 * *§5h: Calcite keeps a schema's tables.* Its root schema caches them unless made without, which would have kept a catalog's table at its first snapshot.
+* *§5zzg: in Embabel 1.5.5, `withoutThinking()` turns thinking on for Ollama models.* It sets `Thinking.NONE`, which has
+  no token budget, and the Ollama converter then leaves `think` out of the request, so qwen3 thinks by default, spends its
+  tokens there and returns no content ("No content to map"). With no thinking option at all, the converter sends
+  `think=false`. The agent sets none. A logging proxy in front of Ollama showed it.
+* *§5zzg: an 8B model held to a JSON schema can repeat itself until Ollama stops it* ("token repeat limit reached", an
+  HTTP 500). Ollama's plain JSON mode, with the fields described in the prompt, doesn't; Embabel puts its schema in the
+  prompt too.
+* *§5zzg: pyarrow raises a Flight `INVALID_ARGUMENT` as `ArrowInvalid`*, not a `FlightError`, so a Python client that
+  catches Flight errors misses Xolve's refusals.
+* *§5zzg: Spring Boot logs with Logback and won't start beside slf4j-simple*, which the core brings; the Embabel source
+  set leaves it out.
+* *§5zzg: an agent whose prompt is its trail must see its repeats.* At temperature 0 the same prompt gives the same step,
+  so a repeated query that isn't written into the trail is asked for again and again, until Embabel's action budget ends
+  the process with no result (a `NullPointerException` from Kotlin).
 
 ## What changed, and when
 
@@ -457,6 +471,9 @@ Answers that were wrong, and things that were refused or slow, with the day they
   * *§5zze:* an unpartitioned Iceberg table that Xolve wrote on an object store had files under another name than its
     metadata gave (`data/x` for `data//x`): Xolve read them, Druid couldn't.
   * *§5h:* a scan looked its table up by the last part of its name. That was right while every table was registered by one name; with catalogs, a table could have stood in for another.
+  * *§5zzg:* a column compared with a scalar subquery (`price > (SELECT AVG(price) ...)`) was refused as "a join without an
+    equality condition", about a join nobody wrote; an agent sent the same query again and again. The reason now says to run
+    the subquery on its own and put its value in.
 
 ## Waiting on other projects
 
@@ -476,6 +493,10 @@ It has also specified NULL for `GREATEST` and `LEAST` (933).
 ## Upstream asks
 
 Changes in other projects that would make Xolve's integrations simpler or faster.
+
+* *[§5zzg](DESIGN.md#5zzg-built-one-sql-task-for-agents-on-spring-ai-embabel-and-apache-burr-xolve-agents), Embabel.*
+  `LlmOptions.withoutThinking()` should send `think=false` to Ollama, as no thinking option does; in 1.5.5 it leaves
+  `think` out, so a qwen3 model thinks (see Dependency pitfalls). Not reported yet.
 
 * *[§5zh](DESIGN.md#5zh-built-apache-kyuubi-in-front-of-spark-with-xolve), jitLLM.* Tool calls from its
   OpenAI-compatible server (`tools` in, `tool_calls` out), which its own API already has

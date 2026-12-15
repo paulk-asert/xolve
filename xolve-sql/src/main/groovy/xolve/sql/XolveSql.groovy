@@ -1170,7 +1170,17 @@ class XolveSql {
             throw new RexToXolve.Refused("a $type join")
         }
         def info = j.analyzeCondition()
-        if (!info.leftKeys) throw new RexToXolve.Refused("a join without an equality condition (${j.condition})")
+        if (!info.leftKeys) {
+            // most often a comparison with a scalar subquery (price > (SELECT AVG(price) ...)), which Calcite makes a join
+            // with the subquery's one row: say so, and what to do instead, which matters to an agent writing the SQL
+            def mq = j.cluster.metadataQuery
+            def oneRow = { org.apache.calcite.rel.RelNode r -> Double max = mq.getMaxRowCount(r); max != null && max <= 1d }
+            if (oneRow(j.right) || oneRow(j.left)) {
+                throw new RexToXolve.Refused("a comparison with a subquery's value (a join without an equality condition, ${j.condition}): " +
+                        'run the subquery on its own, and put its value in the query instead')
+            }
+            throw new RexToXolve.Refused("a join without an equality condition (${j.condition})")
+        }
         def remaining = info.getRemaining(j.cluster.rexBuilder)
         boolean extra = !remaining.isAlwaysTrue()
         if (extra && type != JoinRelType.INNER) throw new RexToXolve.Refused("a $type join with a condition besides the key: $remaining")
