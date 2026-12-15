@@ -21,7 +21,7 @@ art, alternatives not taken, options tried and removed, upstream asks) is in [NO
 
 <picture>
   <source srcset="docs/img/xolve-overview.svg" media="(prefers-color-scheme: light)">
-  <img src="docs/img/xolve-overview-dark.svg" alt="Xolve under Spark, Flink, Beam, Wayang, its own SQL front end, Groovy and Python, with models in the query">
+  <img src="docs/img/xolve-overview-dark.svg" alt="Xolve under Spark, Flink, Beam, Wayang, its own SQL front end, Groovy, Python and AI agents (through its MCP server, Spring AI, Embabel and Apache Burr), with models in the query">
 </picture>
 
 * Xolve overview: one execution engine brick under many stacks. Solid
@@ -5040,7 +5040,7 @@ the agents as MCP clients of Xolve's server (§5zn) instead of calling it direct
 
 * **Inside a process (Hamilton).** A Groovy dataflow layer is the gap worth filling, and is now a spike (§5zzf): each step
   is a closure or a method whose parameter names declare its inputs; steps pass `Query` plans, so adjacent steps are fused
-  into one kernel, and Groovy 6's `groovy.concurrent` runs independent branches. Apache Burr covers agent and LLM state machines, Apache Wayang cross-platform
+  into one kernel, and Groovy 6's `groovy.concurrent` runs independent branches. Apache Burr covers agent and LLM state machines (§5zzg), Apache Wayang cross-platform
   placement (Xolve as a Wayang platform: §5g), and Apache Beam portable pipelines.
 
 ## 7. Roadmap

@@ -15,7 +15,7 @@
 # Generates xolve-overview.svg, or with --dark the version for dark pages (GitHub's #0d1117):
 #   python3 docs/img/make-overview.py docs/img/xolve-overview.svg
 #   python3 docs/img/make-overview.py docs/img/xolve-overview-dark.svg --dark
-# Solid shapes are built in this repo; dashed ones are on the roadmap (DESIGN.md section 8).
+# Solid shapes are built in this repo; dashed ones are on the roadmap (DESIGN.md section 7).
 import sys
 
 out = sys.argv[1]

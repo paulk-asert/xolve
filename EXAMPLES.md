@@ -1311,9 +1311,9 @@ lines DolphinScheduler hands to the next task:
 
 ## 7. What's next
 
-The dashed items in the [overview diagram](docs/img/xolve-overview.svg), and [DESIGN.md §7](DESIGN.md#7-roadmap):
+The dashed item in the [overview diagram](docs/img/xolve-overview.svg), and the rest of [DESIGN.md §7](DESIGN.md#7-roadmap):
 
-* **Agents:** Apache Burr (incubating) in Python, and Embabel and Spring AI Agent on the JVM, for AI agents and LLM apps
-  calling Xolve queries and jitLLM steps.
-* **Velox as a peer engine** through the Arrow C Data Interface, and a Groovy dataflow DAG for
-  in-process pipelines.
+* **Velox as a peer engine** through the Arrow C Data Interface.
+* **Agents:** Spring AI, Embabel and Apache Burr (incubating) calling Xolve as MCP clients, with jitLLM steps among their
+  actions, and harder questions (joins) and more models for the SQL task.
+* **The Groovy dataflow,** from a spike: caching steps between runs, and a dataflow as one Airflow or DolphinScheduler task.

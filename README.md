@@ -30,13 +30,13 @@ it, and [PITCH.md](PITCH.md) says why Apache projects might care.
 
 **Status:** Xolve is an experimental prototype, exploring a Velox-style shared execution layer for the JVM. It is not production hardened.
 
-**Currently supported**: Apache Airflow, Arrow (including Flight SQL), Beam, Calcite, Celeborn, DataFusion, DataSketches, DolphinScheduler,
+**Currently supported**: Apache Airflow, Arrow (including Flight SQL), Beam, Burr, Calcite, Celeborn, DataFusion, DataSketches, DolphinScheduler,
 Doris, Druid, Flink, Fluss, Gluten, Groovy, Hamilton, Hop, Iceberg, Ignite, Kafka, Kyuubi, OpenDAL, ORC, Ossie, Paimon, Parquet, Pinot, Polaris, Sedona, Spark,
-Superset and Wayang; and LangChain4j, Spring AI, the Model Context Protocol (MCP), jinfer, jitLLM, jitNN, jitSQL and TornadoVM.
+Superset and Wayang; and Embabel, LangChain4j, Spring AI, the Model Context Protocol (MCP), jinfer, jitLLM, jitNN, jitSQL and TornadoVM.
 
 <picture>
   <source srcset="docs/img/xolve-overview.svg" media="(prefers-color-scheme: light)">
-  <img src="docs/img/xolve-overview-dark.svg" alt="Xolve under Spark, Flink, Beam, Wayang, its own SQL front end, Groovy, Python and AI agents (through its MCP server), with models in the query">
+  <img src="docs/img/xolve-overview-dark.svg" alt="Xolve under Spark, Flink, Beam, Wayang, its own SQL front end, Groovy, Python and AI agents (through its MCP server, Spring AI, Embabel and Apache Burr), with models in the query">
 </picture>
 
 The same Xolve brick sits under every stack, as Velox does under Presto, Spark (Gluten) and
