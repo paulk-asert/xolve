@@ -72,20 +72,28 @@ class PathFileIO implements FileIO, SupportsStorageCredentials {
         c == null ? properties : (Map<String, String>) (properties + c.config())
     }
 
+    /** the names Iceberg gives a store's keys: S3's, GCS's and Azure's */
+    private static final List<String> KEYS = ['s3.access-key-id', 's3.session-token', 'gcs.oauth2.token', 'adls.sas-token', 'adls.auth.shared-key']
+
+    /** whether the catalog gave keys for the table's files, of any store */
+    private boolean vended() {
+        def has = { Map<String, String> c -> c.keySet().any { String k -> KEYS.any { k.startsWith(it) } } }
+        credentials.any { has(it.config()) } || has(properties)
+    }
+
     /** a file of the table's, where its metadata says it is */
     Path path(String location) {
+        String at = location.replaceFirst('^s3[an]://', 's3://')
+        boolean keyed = at.startsWith('s3://') && settings(at)['s3.access-key-id']
+        // A table says where its files are. Where the catalog gave keys for it, a file they aren't for, on any store or
+        // the local disk, mustn't be read with whatever this machine can read: whoever wrote the table's metadata would read that
+        if (!keyed && vended()) {
+            throw new org.apache.iceberg.exceptions.ForbiddenException('the catalog gave keys for %s, and none for %s', credentials*.prefix().join(', ') ?: 'the table', location)
+        }
         if (location.startsWith('/')) return Path.of(location)
         // as it is written: Iceberg's locations aren't escaped, as a URI would be
         if (location.startsWith('file:')) return Path.of(location.replaceFirst('^file:(//)?', ''))
-        String at = location.replaceFirst('^s3[an]://', 's3://')
-        if (!at.startsWith('s3://')) return XolvePaths.of(at)
-        if (!settings(at)['s3.access-key-id']) {
-            // a table says where its files are: one that says they are elsewhere mustn't have them read with whatever credentials are found here
-            if (credentials.any { it.config()['s3.access-key-id'] }) {
-                throw new org.apache.iceberg.exceptions.ForbiddenException("the catalog gave credentials for %s, and none for %s", credentials*.prefix().join(', '), location)
-            }
-            return XolvePaths.of(at)
-        }
+        if (!keyed) return XolvePaths.of(at)
         // not a URI: a key can have characters that one would have to escape
         int slash = at.indexOf('/', 5)
         String bucket = slash < 0 ? at.substring(5) : at.substring(5, slash), key = slash < 0 ? '/' : at.substring(slash)

@@ -106,10 +106,16 @@ class IcebergCatalogTest {
         String theirs = other.currentSnapshot().manifestListLocation()
         // one that says what it is for isn't tried elsewhere, and nor is any other that this machine may have
         assert assertThrows(ForbiddenException) { mine.io().newInputFile(theirs) }.message.contains('none for s3://lake/shop/secrets/')
+        // nor anywhere else this machine might read: another store, or its own disk
+        def elsewhere = ['gs://elsewhere/a.parquet', 'abfss://box@account.dfs.core.windows.net/a.parquet', 'file:///etc/hosts', '/etc/hosts', 's3a://other/a.parquet']
+        elsewhere.each { String place -> assert assertThrows(ForbiddenException) { mine.io().newInputFile(place) }.message.contains("none for $place") }
         assert s3.refusals == []
         // one that doesn't say is refused by the store
         rest.withPrefix = false
-        def file = lake.load('shop.sales').table.io().newInputFile(theirs)
+        def io = lake.load('shop.sales').table.io()
+        // (a key that doesn't say where it is for is tried on S3 elsewhere too, and the store says no; it is never this machine's)
+        elsewhere.findAll { !it.startsWith('s3') }.each { String place -> assertThrows(ForbiddenException) { io.newInputFile(place) } }
+        def file = io.newInputFile(theirs)
         assertThrows(Exception) { file.newStream().withCloseable { it.read() } }
         assert s3.refusals && s3.refusals.every { it.contains('is for s3://lake/shop/sales/, not s3://lake/shop/secrets/') }
     }

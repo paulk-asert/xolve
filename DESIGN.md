@@ -1116,9 +1116,9 @@ new XolveSql().catalog('lake', lake).execute('SELECT region, COUNT(*) FROM lake.
   java.nio paths, gives those keys a private OpenDAL file system (§5p): no URI leads to it, and other tables in the
   same bucket have their own. It asks the catalog for new keys when four fifths of their time has gone, and a
   read already under way keeps the old ones. Iceberg's metadata is read the same way, so no AWS SDK is needed.
-* **A table's files are read with its keys or not at all.** A table whose metadata names files that its keys aren't
-  for is refused, rather than read with whatever keys the machine has. That would let whoever writes the metadata read
-  what the machine can.
+* **A table's files are read with its keys or not at all.** Once the catalog has given keys for a table, a file they
+  aren't for is refused, on any store (another bucket, GCS, Azure) or the local disk, rather than read with whatever the
+  machine can read. Otherwise whoever writes the table's metadata could read that.
 * **A client that may read a table but not list namespaces** (a common grant in Polaris) can still name it.
   Calcite asks whether each part of a name is a namespace before it asks for a table, so where a catalog won't say,
   a name is a namespace unless there is a table of that name.
