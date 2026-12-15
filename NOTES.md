@@ -417,6 +417,10 @@ roadmap item 11 has what Xolve would need.
   trailing slash, so the table's own location has to match it too.
 * *§5m: Iceberg's scans leave out column statistics* unless asked to keep them (`includeColumnStats`), so a test of the
   bounds a writer gave has to ask.
+* *Groovy 6.0.1: a syntax error can be reported at another line.* A map key that is an expression needs parentheses, as
+  ever (`[("x.$a".toString()): v]`), but without them 6.0.1 says "Missing ')'" at the first parameter of some other method,
+  before or after it, where Groovy 3, 4 and 5 point at the ':'. In a 450-line test it took a search by halves. It is
+  GROOVY-12875, mended for 6.0.2.
 * *§5h: Calcite keeps a schema's tables.* Its root schema caches them unless made without, which would have kept a catalog's table at its first snapshot.
 
 ## What changed, and when
@@ -461,11 +465,6 @@ Settled: Ossie took the cases a29 to a31 from here (its pull request 999), and h
 It has also specified NULL for `GREATEST` and `LEAST` (933).
 
 ## Upstream asks
-
-* *Groovy 6: a map key that is an expression gets an error about another line.* `return ["x.$a".toString(): 'v']` needs
-  parentheses around the key, as ever, but where Groovy 3, 4 and 5 say "Unexpected input: ':'" on its line, 6.0.0-beta-2 and
-  6.0.1 say "Missing ')'" at the first parameter of another method, before or after it in the file. In a 450-line test it took a
-  search by halves to find. Nine lines show it (not yet reported).
 
 Changes in other projects that would make Xolve's integrations simpler or faster.
 
