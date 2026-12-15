@@ -20,7 +20,7 @@ A JVM-native, ASF-flavoured take on a composable execution engine, with AI insid
 Parquet + Groovy + TornadoVM + jitLLM.
 * **Pure JVM execution without C++/JNI overhead**: Via a single fused CPU or GPU kernel
 * **In-kernel AI and vector inference**: Neural networks, vector similarity searches, and local LLM filters are compiled into the same execution kernel alongside standard analytics
-* **Drop-in acceleration with strict guarantees**: Sitting beneath existing engines like Spark, Flink, Beam, and Iceberg, Xolve delivers up to 1.8×–2.1× speedups.
+* **Drop-in acceleration, with the engine's own answers**: beneath Spark, Flink, Beam, Wayang, Hop, Iceberg, Paimon and DataFusion, from 1.6× to over 100× faster on the queries measured; [the gains, measured](#the-gains-measured) has each, and where Xolve isn't faster.
 
 Keep your existing platforms, analytics tools, storage and APIs if you want: Xolve plugs in underneath, through each platform's own extension point. Or optionally use a Groovy API for Python-level simplicity but with improved compile-time type checking for your queries.
 
@@ -43,6 +43,47 @@ The same Xolve brick sits under every stack, as Velox does under Presto, Spark (
 PyTorch, and models run inside it: a trained fraud-scoring network compiles into the same fused
 kernel as the analytics around it, under every engine (DESIGN.md §5o). Solid shapes are built and
 tested in this repo; dashed ones are on the roadmap (Velox as a peer engine).
+
+## The gains, measured
+
+One query each, with and without Xolve, on an Apple M4 Pro (its Metal GPU where a row says GPU), every answer the
+engine's own. The section linked has the setup, the runs and the caveats.
+
+| Under | The query | Without Xolve | With Xolve | Gain | |
+|---|---|---|---|---|---|
+| **Apache Spark** | a FLOAT polynomial summed per category, 10M rows, GPU | 282 ms | 132 ms | **2.1×** | [§5zg](DESIGN.md#5zg-built-sparks-partial-aggregate-inside-xolves-node) |
+| | a DOUBLE haversine averaged per region, 10M rows, CPU | 186 ms | 119 ms | **1.6×** | [§5zg](DESIGN.md#5zg-built-sparks-partial-aggregate-inside-xolves-node) |
+| | TPC-H q1: DECIMAL sums and averages over 6M rows | 1,104 ms | 270 ms | **4.1×** | [§5zz](DESIGN.md#5zz-built-decimal-under-the-spark-rule) |
+| | `ORDER BY price * qty LIMIT 10` over 20M rows | 309 ms | 103 ms | **3.0×** | [§5zw](DESIGN.md#5zw-built-sparks-order-by--limit-k-over-xolve) |
+| | nearest-by join: 100 queries against 100,000 embeddings | 9.4 s written by hand (41 s by Spark's own join) | 0.63 s | **15×** (65×) | [§5zx](DESIGN.md#5zx-built-spark-43s-nearest-by-join) |
+| **Apache Flink** | a fraud model and its analytics, 4M rows, CPU | 8,348 ms | 3,426 ms | **2.4×** | [§5o](DESIGN.md#5o-built-analytics-and-ai-in-one-query-fraud-scoring) |
+| **Apache Beam** | the same, on the Spark, Flink and Direct runners | 9.3 s, 34 s, 64 s | 0.55 s, 1.1 s, 0.52 s | **17×, 31×, 123×** | [§5o](DESIGN.md#5o-built-analytics-and-ai-in-one-query-fraud-scoring) |
+| **Apache Wayang** | Parquet, filter, map, reduce by key, 4M rows | 1,087 ms | 82 ms | **13×** | [§5g](DESIGN.md#5g-built-xolve-as-an-apache-wayang-platform-xolve-wayang) |
+| **Apache Iceberg** | GROUP BY over 4M rows in 16 files, against its generic reader | 1,025 ms | 64 ms | **16×** | [§5m](DESIGN.md#5m-built-apache-iceberg-tables-xolve-iceberg) |
+| **Apache Paimon** | the same, against Paimon's reader | 374 ms | 59 ms | **6.3×** | [§5zc](DESIGN.md#5zc-built-apache-paimon-tables-xolve-paimon) |
+| **Apache Hop** | Parquet, filter, group by, warm (a spike) | 1,285 ms | 85 ms | **15×** | [§5zs](DESIGN.md#5zs-spike-a-xolve-query-as-an-apache-hop-transform-xolve-hop) |
+| **Apache DataFusion** | 28 transcendental functions a row, 4M rows, GPU | 112 ms | 66 ms | **1.7×** | [§5n](DESIGN.md#5n-built-apache-datafusion-java-as-a-peer-engine-xolve-datafusion) |
+| **Python** | the fraud query in numpy and pandas, 4M rows, GPU | 301 ms | 85 ms | **3.5×** | [§5o](DESIGN.md#5o-built-analytics-and-ai-in-one-query-fraud-scoring) |
+| **A JVM engine's UDF** | the same model called per row | 1,636 ms | 85 ms | **19×** | [§5o](DESIGN.md#5o-built-analytics-and-ai-in-one-query-fraud-scoring) |
+| **Xolve's own scan** | Parquet into Arrow, 7 columns of 4M rows, against parquet-mr's `ColumnReader` | 392 ms | 48 ms | **8.2×** | [§5f](DESIGN.md#5f-built-data-movement-scan-spark-scan-takeover-compaction) |
+| **Repeated queries** | the table cache, warm | 50–166 ms | 29–120 ms | **1.4–1.9×** | [§5zq](DESIGN.md#5zq-built-a-table-cache-for-repeated-queries) |
+| **Start-up** | a process that runs one query over 1M rows | 1.27 s | 0.47 s | **2.7×** | [§5zd](DESIGN.md#5zd-built-start-up-with-a-leyden-aot-cache-and-an-on-disk-kernel-cache) |
+
+**Where it isn't faster:**
+
+| Under | Where | What happens | |
+|---|---|---|---|
+| **Apache Spark** | a single cheap Project or Filter | Spark keeps it (below `spark.xolve.minCost`); one heavy enough to take can be level, or slower on the GPU, as Spark's whole-stage code is tight | [§5e](DESIGN.md#5e-built-xolve-under-spark-sql-xolve-spark), [§5f](DESIGN.md#5f-built-data-movement-scan-spark-scan-takeover-compaction) |
+| | over Spark's own cached columns | level | [§5zp](DESIGN.md#5zp-measured-spark-43s-small-data-work-project-feather-with-xolve) |
+| | vector functions over nested arrays | level: decoding the arrays is most of the time | [§5zv](DESIGN.md#5zv-built-sparks-vector-functions-under-the-spark-rule) |
+| | TPC-H as a whole | level: q17 a third faster, short queries such as q6 up to 65% slower | [§5zy](DESIGN.md#5zy-built-tpc-h-under-the-spark-rule-and-the-types-it-asked-for) |
+| **Apache DataFusion** | scans, filters, strings, cheap arithmetic | DataFusion keeps them, at its own speed (as Xolve's tables they took 2 to 3.5 times as long) | [§5n](DESIGN.md#5n-built-apache-datafusion-java-as-a-peer-engine-xolve-datafusion) |
+| **Apache Wayang** | 20,000 rows | Wayang's optimizer keeps them on Java: 19 ms, against 25 ms with Xolve | [§5g](DESIGN.md#5g-built-xolve-as-an-apache-wayang-platform-xolve-wayang) |
+| **Apache Hop** | the first run | the same both ways: Xolve's first pays for starting Calcite and the JIT | [§5zs](DESIGN.md#5zs-spike-a-xolve-query-as-an-apache-hop-transform-xolve-hop) |
+
+The baselines are the engines as they come. For Beam SQL, Iceberg's and Paimon's generic readers and Wayang's Java
+platform that is a slow path, so their large factors are room left on the table, not a contest with a tuned engine;
+Spark and DataFusion are fast engines, and their rows are the fair fight.
 ## How is it done?
 
 * **GPU Acceleration**: Automatic GPU Offloading, Cost-Based Placement
@@ -307,8 +348,8 @@ Apache Beam, SQL through Apache Calcite, Apache Wayang:
 Apache DataFusion Java as a peer engine:
 
 ```
-./gradlew :xolve-datafusion:datafusionDemo -Pargs="rows=1000000 files=4"   # DataFusion alone vs DataFusion over Xolve tables (partitions=1 to compare)
-./gradlew :xolve-datafusion:datafusionDemo -Pargs="backend=gpu weight=4 batch=1048576 only=arithmetic"   # where Xolve on the GPU helps
+./gradlew :xolve-datafusion:datafusionDemo -Pargs="rows=1000000 files=4 handBack=false"   # DataFusion alone vs DataFusion over Xolve tables (partitions=1 to compare)
+./gradlew :xolve-datafusion:datafusionDemo -PjvmFlags="-Dxolve.allowDrift=true" -Pargs="backend=gpu weight=4 batch=1048576 only=arithmetic"   # where Xolve on the GPU helps
 ./gradlew :xolve-datafusion:datafusionDemo -Pargs="rows=4000000 files=1 rowGroupMB=8"   # one file, partitioned by row group
 ./gradlew startupLib                   # jars for a JDK 25 AOT cache; with -Dxolve.kernelCache=dir, a one-query process ~63% faster (DESIGN.md §5zd)
 ```
