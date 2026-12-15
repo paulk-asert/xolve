@@ -35,9 +35,9 @@ BG = c('#ffffff', '#0d1117')        # the page, and the inside of chips and dash
 INK = c('#1f2937', '#e6edf3')       # column titles
 TEXT = c('#334155', '#c9d1d9')      # legend
 MUTED = c('#64748b', '#8b949e')
-bw, bh, d = 178, 52, 16          # brick width, height, depth offset
+bw, bh, d = 196, 56, 16          # brick width, height, depth offset
 gap = 18                          # vertical gap between bricks
-step = bw + 46                    # column pitch
+step = bw + 40                    # column pitch
 x0 = 40
 XOLVE = ('#0f766e', '#14b8a6', '#0b5952')   # front, top, side
 
@@ -87,44 +87,69 @@ def brick(x, y, colors, label, dashed=False, big=False):
         s.append(f'<polygon points="{pts_side}" fill="{side}"/>')
         s.append(f'<rect x="{x}" y="{y}" width="{bw}" height="{bh}" fill="{front}"/>')
         fill = '#ffffff'
-    size = 19 if big else (12.5 if len(label) > 15 else 14)
+    # as large as fits the brick: 17 for most labels, smaller for the longest
+    size = 23 if big else min(17.0, (bw - 14) / (len(label) * 0.68))
     s.append(text(x + bw / 2, y + bh / 2 + size * 0.36, label, size, 800 if big else 700, fill, extra=' letter-spacing="0.5"'))
     return '\n'.join(s)
 
 
-def band(y, h, title, chips, fill, stroke, ink):
-    """a full-width band with a title on the left and chips: (label, dashed); in the dark, a tint of
-    the stroke colour on the page, with text a light shade of it"""
+CHIP = 21                         # chip text, and the row each chip takes
+ROW = CHIP + 24
+LEFT = 290                        # where chips start: the band's title is to the left
+
+
+def chip_w(label, size=CHIP):
+    return 22 + sum((0.71 if c.isupper() else 0.55) * size for c in label)
+
+
+def band(y, title, chips, fill, stroke, ink):
+    """a full-width band with a title on the left and chips: (label, dashed), in rows as many as they need;
+    in the dark, a tint of the stroke colour on the page, with text a light shade of it. Returns the SVG and its height."""
     if DARK:
         fill, ink = mix(BG, stroke, 0.16), mix(stroke, '#ffffff', 0.6)
-    s = [f'<rect x="{x0}" y="{y}" width="{content_w}" height="{h}" rx="8" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>',
-         text(x0 + 18, y + h / 2 + 5, title, 15, 800, ink, 'start')]
-    cx = x0 + 300
-    for label, dashed in chips:
-        w = 22 + sum(9.6 if c.isupper() else 7.4 for c in label)
-        style = f'fill="{BG}" stroke="{stroke}" stroke-width="1.4"' + (' stroke-dasharray="6 4"' if dashed else '')
-        s.append(f'<rect x="{cx}" y="{y + 8}" width="{w}" height="{h - 16}" rx="6" {style}/>')
-        s.append(text(cx + w / 2, y + h / 2 + 5, label, 13.5, 700 if not dashed else 600, ink))
+    rows, cx = [[]], x0 + LEFT
+    for chip in chips:
+        label, dashed, plain = chip[0], chip[1], len(chip) > 2
+        w = chip_w(label) - (10 if plain else 0)
+        if rows[-1] and cx + w > x0 + content_w - 12:
+            rows.append([])
+            cx = x0 + LEFT
+        rows[-1].append((cx, w, label, dashed, plain))
         cx += w + 14
-    return '\n'.join(s)
+    h = 16 + len(rows) * ROW - 6
+    s = [f'<rect x="{x0}" y="{y}" width="{content_w}" height="{h}" rx="8" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>',
+         text(x0 + 18, y + 8 + (ROW - 6) / 2 + 6, title, 18, 800, ink, 'start')]
+    for r, row in enumerate(rows):
+        ry = y + 8 + r * ROW
+        for cx, w, label, dashed, plain in row:
+            if plain:
+                s.append(text(cx, ry + (ROW - 6) / 2 + CHIP * 0.36, label, CHIP, 600, ink, 'start'))
+                continue
+            style = f'fill="{BG}" stroke="{stroke}" stroke-width="1.4"' + (' stroke-dasharray="6 4"' if dashed else '')
+            s.append(f'<rect x="{cx}" y="{ry}" width="{w}" height="{ROW - 6}" rx="6" {style}/>')
+            s.append(text(cx + w / 2, ry + (ROW - 6) / 2 + CHIP * 0.36, label, CHIP, 700 if not dashed else 600, ink))
+    return '\n'.join(s), h
 
 
 # ---- above every stack
-svg.append(band(y, 46, 'YOUR APPLICATIONS', [('APACHE SUPERSET: dashboards over Arrow Flight SQL', False),
+b, bh_ = band(y, 'YOUR APPLICATIONS', [('APACHE SUPERSET: dashboards over Arrow Flight SQL', False),
                                              ('NOTEBOOKS: Jupyter (groovy-jupyter)', False),
                                              ('AGENTS: Burr · Embabel · Spring AI Agent', True),
                                              ('APACHE PINOT · DRUID: serving', False)],
-                '#f8fafc', '#64748b', '#334155'))
-y += 58
+                '#f8fafc', '#64748b', '#334155')
+svg.append(b)
+y += bh_ + 12
 # a semantic layer the applications and agents ask, which asks the engines (DESIGN.md section 8)
-svg.append(band(y, 46, 'SEMANTIC LAYER', [('APACHE OSSIE (incubating): one definition of each metric, for BI and AI agents (spike)', False)],
-                '#fffbeb', '#d97706', '#92400e'))
-y += 58
-svg.append(band(y, 46, 'ORCHESTRATION', [('APACHE AIRFLOW (Java SDK): schedules whole jobs', False),
+b, bh_ = band(y, 'SEMANTIC LAYER', [('APACHE OSSIE (incubating): one definition of each metric, for BI and AI agents (spike)', False)],
+                '#fffbeb', '#d97706', '#92400e')
+svg.append(b)
+y += bh_ + 12
+b, bh_ = band(y, 'ORCHESTRATION', [('APACHE AIRFLOW (Java SDK): schedules whole jobs', False),
                                          ('APACHE DOLPHINSCHEDULER: Shell tasks', False),
                                          ('APACHE HOP: a Xolve query transform', False)],
-                '#e0f2fe', '#0284c7', '#075985'))
-y += 46 + 62
+                '#e0f2fe', '#0284c7', '#075985')
+svg.append(b)
+y += bh_ + 62
 
 # ---- the stacks
 extra_y = y + 34                  # the optional dashed brick above a column
@@ -132,7 +157,7 @@ top_y = extra_y + bh + gap + 6
 for i, (name, colors, layers, roadmap, note, extra) in enumerate(columns):
     x = x0 + i * step + (dots_w if i == n - 1 else 0)
     title_fill = MUTED if roadmap else INK
-    svg.append(text(x + bw / 2 + d / 2, y + 6, name + (' (roadmap)' if roadmap else ''), 17, 700, title_fill))
+    svg.append(text(x + bw / 2 + d / 2, y + 6, name + (' (roadmap)' if roadmap else ''), 21, 700, title_fill))
     if note:
         nw = sum(8.0 if c.isupper() else 6.6 for c in note) + 18
         svg.append(f'<rect x="{x + bw/2 + d/2 - nw/2}" y="{y + 14}" width="{nw}" height="22" rx="5" fill="{BG}" '
@@ -155,39 +180,32 @@ y = top_y + 5 * (bh + gap) + 14
 
 # ---- under every Xolve brick
 TEAL_LINE, TEAL_INK = c('#0f766e', '#14b8a6'), c('#0f5f59', '#5eead4')
-svg.append(f'<rect x="{x0}" y="{y}" width="{content_w}" height="44" rx="8" fill="{c("#f0fdfa", mix(BG, "#0f766e", 0.25))}" stroke="{TEAL_LINE}" stroke-width="1.5"/>')
-svg.append(text(x0 + 18, y + 27, 'UNDER EVERY XOLVE BRICK', 15, 800, TEAL_INK, 'start'))
-svg.append(text(x0 + 300, y + 27, 'Arrow columns shared with TornadoVM · generated Groovy kernels · GPU or CPU',
-                14, 600, TEAL_INK, 'start'))
-# the C Data export (built) and the native engines that would use it (roadmap), right-aligned
-cx = x0 + content_w - 10
-for label, dashed in [('PEER: VELOX', True), ('PEER: DATAFUSION (Java)', False), ('ARROW C DATA via FFM', False),
-                      ('APACHE DATASKETCHES', False)]:
-    w = sum(9.2 if c.isupper() else 7.2 for c in label) + 20
-    cx -= w
-    style = f'fill="{BG}" stroke="{TEAL_LINE}" stroke-width="1.4"' + (' stroke-dasharray="6 4"' if dashed else '')
-    svg.append(f'<rect x="{cx}" y="{y + 8}" width="{w}" height="28" rx="6" {style}/>')
-    svg.append(text(cx + w / 2, y + 27, label, 13, 700 if not dashed else 600, TEAL_INK))
-    cx -= 10
-y += 56
+b, bh_ = band(y, 'UNDER EVERY XOLVE BRICK', [('Arrow columns shared with TornadoVM · generated Groovy kernels · GPU or CPU', False, True),
+                                           ('APACHE DATASKETCHES', False), ('ARROW C DATA via FFM', False),
+                                           ('PEER: DATAFUSION (Java)', False), ('PEER: VELOX', True)],
+              '#f0fdfa', '#0f766e', '#0f5f59')
+svg.append(b)
+y += bh_ + 12
 # ---- models run inside Xolve's step: analytics and AI in one query (DESIGN.md 5o, 5c)
-svg.append(band(y, 46, 'MODELS IN THE QUERY', [('NEURAL NET in the fused kernel: fraud scoring, same model in every engine', False),
+b, bh_ = band(y, 'MODELS IN THE QUERY', [('NEURAL NET in the fused kernel: fraud scoring, same model in every engine', False),
                                                 ('JITNN: k-means on the GPU', False),
                                                 ('VECTOR SEARCH · AI_FILTER · JITLLM JUDGE', False),
                                                 ('JITLLM: EMBEDDINGS · Query.embed', False)],
-                '#fdf4ff', '#a21caf', '#701a75'))
-y += 58
-svg.append(band(y, 46, 'STORAGE', [('APACHE PARQUET', False), ('APACHE ORC', False), ('APACHE ICEBERG · POLARIS · KAFKA', False), ('APACHE PAIMON tables', False),
+                '#fdf4ff', '#a21caf', '#701a75')
+svg.append(b)
+y += bh_ + 12
+b, bh_ = band(y, 'STORAGE', [('APACHE PARQUET', False), ('APACHE ORC', False), ('APACHE ICEBERG · POLARIS · KAFKA', False), ('APACHE PAIMON tables', False),
                                    ('APACHE FLUSS log tables', False), ('APACHE IGNITE', False), ('APACHE OPENDAL: S3 · GCS · Azure', False)],
-                '#fafaf9', '#78716c', '#44403c'))
-y += 46 + 44
+                '#fafaf9', '#78716c', '#44403c')
+svg.append(b)
+y += bh_ + 44
 
 # ---- legend and wordmark
 lx = x0
 svg.append(f'<rect x="{lx}" y="{y - 14}" width="34" height="20" fill="#0f766e"/>')
-svg.append(text(lx + 44, y + 1, 'built in this repo', 14, 600, TEXT, 'start'))
-svg.append(f'<rect x="{lx + 190}" y="{y - 14}" width="34" height="20" fill="{BG}" stroke="{TEAL_LINE}" stroke-width="1.6" stroke-dasharray="6 4"/>')
-svg.append(text(lx + 234, y + 1, 'roadmap', 14, 600, TEXT, 'start'))
+svg.append(text(lx + 44, y + 1, 'built in this repo', 17, 600, TEXT, 'start'))
+svg.append(f'<rect x="{lx + 220}" y="{y - 14}" width="34" height="20" fill="{BG}" stroke="{TEAL_LINE}" stroke-width="1.6" stroke-dasharray="6 4"/>')
+svg.append(text(lx + 264, y + 1, 'roadmap', 17, 600, TEXT, 'start'))
 wx = x0 + content_w - 400
 svg.append(f'<g transform="translate({wx},{y + 4})">'
            f'<circle cx="26" cy="-12" r="22" fill="none" stroke="{TEAL_LINE}" stroke-width="3"/>'
