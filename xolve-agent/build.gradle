@@ -31,7 +31,7 @@ dependencies {
     testImplementation project(':xolve-sql')
     implementation "org.apache.groovy:groovy:$groovyVersion"
     implementation "org.apache.groovy:groovy-json:$groovyVersion"
-    implementation 'io.github.beehive-lab:jitllm:3.1.0-jdk21'
+    implementation 'io.github.beehive-lab:jitllm:3.2.0-jdk21'
     implementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
     implementation "org.apache.arrow:arrow-vector:$arrowVersion"
     implementation 'io.modelcontextprotocol.sdk:mcp:2.2.1'      // the client side of Xolve's MCP server

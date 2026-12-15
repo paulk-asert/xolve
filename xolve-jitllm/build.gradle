@@ -25,7 +25,7 @@ dependencies {
     implementation "org.apache.groovy:groovy:$groovyVersion"
     // jitLLM: pure-Java LLM inference on TornadoVM (Beehive Lab, Apache-2.0). Running it needs a GGUF
     // model and the TornadoVM runtime; compiling against it does not.
-    implementation 'io.github.beehive-lab:jitllm:3.1.0-jdk21'
+    implementation 'io.github.beehive-lab:jitllm:3.2.0-jdk21'
     // the query engine's kernels compile against TornadoVM's API (its runtime is only for the GPU)
     implementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
     implementation "org.apache.arrow:arrow-vector:$arrowVersion"
