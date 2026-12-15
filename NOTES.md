@@ -442,6 +442,7 @@ Answers that were wrong, and things that were refused or slow, with the day they
 * **15 December 2026**, later
   * *§5m:* a table with S3 keys from its catalog refused an S3 file they weren't for, but would have read a file on
     another store, or the local disk, with what the machine itself can read.
+  * *§5m:* Google Cloud Storage's and Azure's tokens from a catalog are used, as S3's were; before, such a table was refused.
   * *§5h:* a scan looked its table up by the last part of its name. That was right while every table was registered by one name; with catalogs, a table could have stood in for another.
 
 ## Waiting on other projects
@@ -460,6 +461,11 @@ Settled: Ossie took the cases a29 to a31 from here (its pull request 999), and h
 It has also specified NULL for `GREATEST` and `LEAST` (933).
 
 ## Upstream asks
+
+* *Groovy 6: a map key that is an expression gets an error about another line.* `return ["x.$a".toString(): 'v']` needs
+  parentheses around the key, as ever, but where Groovy 3, 4 and 5 say "Unexpected input: ':'" on its line, 6.0.0-beta-2 and
+  6.0.1 say "Missing ')'" at the first parameter of another method, before or after it in the file. In a 450-line test it took a
+  search by halves to find. Nine lines show it (not yet reported).
 
 Changes in other projects that would make Xolve's integrations simpler or faster.
 

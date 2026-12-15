@@ -1111,11 +1111,18 @@ new XolveSql().catalog('lake', lake).execute('SELECT region, COUNT(*) FROM lake.
 * **The catalog decides who may read what.** SQL asks it for a table each time a query names one (§5h), so a table that
   is no longer to be read isn't, and each query has the current snapshot. A table that hasn't changed since (the same
   metadata file) isn't planned again, nor its files' footers read again.
-* **Each table has keys of its own.** A REST catalog can hand out short-lived S3 keys for a table's files
-  (`X-Iceberg-Access-Delegation: vended-credentials`, which Xolve asks for). `PathFileIO`, Iceberg's `FileIO` over
-  java.nio paths, gives those keys a private OpenDAL file system (§5p): no URI leads to it, and other tables in the
-  same bucket have their own. It asks the catalog for new keys when four fifths of their time has gone, and a
-  read already under way keeps the old ones. Iceberg's metadata is read the same way, so no AWS SDK is needed.
+* **Each table has keys of its own.** A REST catalog can hand out short-lived keys for a table's files
+  (`X-Iceberg-Access-Delegation: vended-credentials`, which Xolve asks for): S3 keys, a downscoped token for Google
+  Cloud Storage, or an SAS token for Azure (ADLS or Blob). `PathFileIO`, Iceberg's `FileIO` over java.nio paths, gives
+  them a private OpenDAL file system (§5p): no URI leads to it, and other tables on the same bucket or container have
+  their own. Only the catalog's keys are used: nothing in the machine's environment, nor a cloud's metadata service. It
+  asks the catalog for new keys when four fifths of their time has gone, and a read already under way keeps the old
+  ones. Iceberg's metadata is read the same way, so no cloud's SDK is needed.
+  * *Azure*: a token is used only for its own account. Polaris gives each in three forms (by the account's host, by
+    its name, and bare); the bare one is taken only where the catalog says which account it is for, as one sent to
+    another account's server would be that account owner's to use. Containers of the same name in two accounts have
+    a file system each. An ADLS location (`abfss://container@account.dfs.core.windows.net/...`) is read at the
+    account's Blob endpoint, which takes the same token.
 * **A table's files are read with its keys or not at all.** Once the catalog has given keys for a table, a file they
   aren't for is refused, on any store (another bucket, GCS, Azure) or the local disk, rather than read with whatever the
   machine can read. Otherwise whoever writes the table's metadata could read that.
@@ -1152,7 +1159,7 @@ Polaris too, and a principal that may only read a table is refused an append to 
 <!-- Drawn from docs/img/catalog-keys.json: docs/img/slim-archify.py says how to redraw it -->
 <picture>
   <source srcset="docs/img/catalog-keys.svg" media="(prefers-color-scheme: light)">
-  <img src="docs/img/catalog-keys-dark.svg" width="880" alt="A catalog's table, read with its own keys. Sign in, once: IcebergCatalog sends Apache Polaris a client id and secret and gets a token. Each query asks for its tables: Xolve SQL asks IcebergCatalog for lake.shop.sales; IcebergCatalog asks Polaris to load it with keys, and Polaris checks the grant first; Polaris returns the metadata and keys for shop/sales, which last an hour or so; IcebergCatalog gives the table's files a file system of their own (PathFileIO, OpenDAL). Read with the table's keys: Xolve SQL reads the files planned, with ranged reads to S3 signed with this table's key, and gets column chunks back, as batches for the kernels. Before they expire: when four fifths of their time has gone, the file system asks IcebergCatalog, which loads the table from Polaris again and gets new keys, or why not; reads under way keep the old ones. Never other keys: a file the keys aren't for is refused, not read with the machine's own keys.">
+  <img src="docs/img/catalog-keys-dark.svg" width="880" alt="A catalog's table, read with its own keys. Sign in, once: IcebergCatalog sends Apache Polaris a client id and secret and gets a token. Each query asks for its tables: Xolve SQL asks IcebergCatalog for lake.shop.sales; IcebergCatalog asks Polaris to load it with keys, and Polaris checks the grant first; Polaris returns the metadata and keys for shop/sales, which last an hour or so; IcebergCatalog gives the table's files a file system of their own (PathFileIO, OpenDAL). Read with the table's keys: Xolve SQL reads the files planned, with ranged reads to the object store with this table's key and no other, and gets column chunks back, as batches for the kernels. The store is S3, Google Cloud Storage or Azure. Before they expire: when four fifths of their time has gone, the file system asks IcebergCatalog, which loads the table from Polaris again and gets new keys, or why not; reads under way keep the old ones. Never other keys: a file the keys aren't for is refused, not read with the machine's own keys.">
 </picture>
 
 `IcebergCatalogTest` runs against servers in the test's own JVM: an Iceberg REST catalog (Iceberg's own handlers over its
@@ -1160,6 +1167,13 @@ in-memory catalog) that hands out made-up keys for each table, and an S3 that re
 or for another table's files. Without the account a real store needs, it checks that each table reads with its own key,
 that keys are renewed while a table is read for longer than they last, that a key that can't be renewed fails with the
 catalog's reason, that each query has the table as it is now, and that a client that can't list can still name tables.
+`OtherStoresTest` does the same on Google Cloud Storage and Azure, each a server in the test's JVM that wants the token a
+catalog gave (GCS's as a bearer token, Azure's SAS signature): tables read and written, tokens renewed, one that may only
+read writes nothing, near misses refused before anything is sent (the same container in another account, another container
+in the same account, a Blob name for another account, a bucket whose name begins with the table's), and two accounts with a
+container of the same name each read as itself. Dropping the account check, the renewal, or the account from a file
+system's name each makes it fail. Polaris can only make GCS and Azure tokens with a real account, so those two aren't run
+against Polaris itself.
 `PolarisTest` does it against Apache Polaris 1.9.1 itself, with RustFS as its S3, both on localhost with made-up keys:
 a principal that may read one table reads it and is refused the others, and its keys don't write.
 
@@ -1171,8 +1185,8 @@ rustfs /tmp/data                       # with RUSTFS_ACCESS_KEY, RUSTFS_SECRET_K
 
 **Not done:** equality deletes, columns of
 types the scan doesn't decode (nested and binary ones: left out of SQL tables, refused when
-a query reads one), keys for stores other than S3 (GCS and Azure tables are read with the
-keys the machine has), writing to tables partitioned by a transform (days, buckets) or with
+a query reads one), Azure's shared keys (`adls.auth.shared-key`, which a catalog gives rarely; a table with them is
+refused), writing to tables partitioned by a transform (days, buckets) or with
 a sort order, overwriting (an `INSERT OVERWRITE` or a `MERGE`), SQL's `INSERT INTO`, and
 Polaris's generic tables (Paimon, Delta, Parquet), for which it hands out no keys.
 

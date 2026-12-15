@@ -3,7 +3,7 @@
   "diagram_type": "sequence",
   "meta": {
     "title": "A catalog's table, read with its own keys",
-    "subtitle": "Xolve SQL over Apache Polaris (or any Iceberg REST catalog) and S3",
+    "subtitle": "Xolve SQL over Apache Polaris (or any Iceberg REST catalog) and an object store",
     "output": "catalog-keys.html",
     "animation": "none",
     "legend": {
@@ -42,8 +42,8 @@
     {
       "id": "s3",
       "type": "database",
-      "label": "S3",
-      "sublabel": "data and metadata",
+      "label": "Object store",
+      "sublabel": "S3, GCS or Azure",
       "icon": "none"
     }
   ],
@@ -130,9 +130,9 @@
       "from": "fs",
       "to": "s3",
       "y": 545,
-      "label": "ranged reads, signed",
+      "label": "ranged reads, with its key",
       "variant": "emphasis",
-      "note": "with this table's key"
+      "note": "this table's, and no other"
     },
     {
       "from": "s3",

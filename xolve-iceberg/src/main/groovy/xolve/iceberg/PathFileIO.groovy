@@ -40,8 +40,9 @@ import java.util.function.Supplier
  * Iceberg's files as java.nio.file.Paths, so that a table's metadata is read (and written) as Xolve reads its data: on
  * the local disk, or on an object store by xolve-opendal, with no store's SDK on the class path.
  * <p>
- * A catalog can hand out credentials for one table's files, which last an hour or so. Those for S3 make a file system of
- * the table's own, which asks for new ones before they expire ({@link #renewal}). Where the catalog gives none, a path
+ * A catalog can hand out credentials for one table's files, which last an hour or so: S3's keys, a token for Google
+ * Cloud Storage, or an SAS token for Azure (ADLS or Blob). They make a file system of the table's own, which asks for new
+ * ones before they expire ({@link #renewal}). Where the catalog gives none, a path
  * is as it is for the rest of Xolve, with the credentials found there.
  */
 @CompileStatic
@@ -81,52 +82,105 @@ class PathFileIO implements FileIO, SupportsStorageCredentials {
         credentials.any { has(it.config()) } || has(properties)
     }
 
+    /**
+     * A place on a store that a catalog can give keys for: where it is to OpenDAL (its scheme there, and the file
+     * system: a bucket, or a container of an account), and the key of the object.
+     */
+    @CompileStatic
+    static class Place {
+        /** s3, gs or azblob: xolve-opendal's scheme */
+        String scheme
+        /** a bucket; or a container and the account's host, container@host, which tells two accounts' containers apart */
+        String system
+        String key
+        /** Azure's: the account, and its host (account.dfs.core.windows.net) */
+        String account, host, container
+
+        /** a location on S3, GCS or Azure (ADLS or Blob), or null; Iceberg's locations aren't escaped, so this isn't a URI */
+        static Place of(String location) {
+            def s3 = location =~ /^s3[an]?:\/\/([^\/]+)(\/.*)?$/
+            if (s3.matches()) return new Place(scheme: 's3', system: s3.group(1), key: s3.group(2) ?: '/')
+            def gs = location =~ /^gs:\/\/([^\/]+)(\/.*)?$/
+            if (gs.matches()) return new Place(scheme: 'gs', system: gs.group(1), key: gs.group(2) ?: '/')
+            def az = location =~ /^(?:abfss?|wasbs?):\/\/([^@\/]+)@(([^.\/]+)\.[^\/]+)(\/.*)?$/
+            if (az.matches()) {
+                return new Place(scheme: 'azblob', system: "${az.group(1)}@${az.group(2)}".toString(), key: az.group(4) ?: '/',
+                        container: az.group(1), host: az.group(2), account: az.group(3))
+            }
+            null
+        }
+
+        /**
+         * OpenDAL's settings for the place, with the keys the catalog gave for it, or null if it gave none. Only these
+         * are used: nothing that this machine's environment has, nor what its cloud's metadata service would give.
+         */
+        Map<String, Object> settings(Map<String, String> c) {
+            Map<String, Object> env
+            switch (scheme) {
+                case 's3':
+                    if (!c['s3.access-key-id']) return null
+                    env = [access_key_id: c['s3.access-key-id'], secret_access_key: c['s3.secret-access-key'], session_token: c['s3.session-token'],
+                           endpoint: c['s3.endpoint'], region: c['client.region'] ?: c['s3.region'] ?: 'us-east-1',
+                           disable_config_load: 'true', disable_ec2_metadata: 'true'] as Map<String, Object>
+                    // OpenDAL puts the bucket in the path unless told otherwise; AWS wants it in the host's name
+                    if (c['s3.endpoint'] == null && c['s3.path-style-access'] != 'true') env.enable_virtual_host_style = 'true'
+                    env['xolve.expires'] = c['s3.session-token-expires-at-ms']
+                    break
+                case 'gs':
+                    if (!c['gcs.oauth2.token']) return null
+                    env = [token: c['gcs.oauth2.token'], endpoint: c['gcs.service.host'], disable_config_load: 'true', disable_vm_metadata: 'true'] as Map<String, Object>
+                    env['xolve.expires'] = c['gcs.oauth2.token-expires-at']
+                    break
+                default:
+                    // the token for this account's host, or its name; one with neither only if it says it is this account's
+                    String sas = c["adls.sas-token.$host".toString()] ?: c["adls.sas-token.$account".toString()] ?:
+                            (c['adls.account-name'] == account ? c['adls.sas-token'] : null)
+                    if (!sas) return null
+                    // the Blob endpoint, which takes an ADLS account's SAS token too, unless a test's server is given (as Iceberg's ADLSFileIO takes it)
+                    String endpoint = c["adls.connection-string.$account".toString()] ?: "https://${account}.${host.substring(account.length() + 1).replace('dfs.', 'blob.')}".toString()
+                    env = [container: container, account_name: account, endpoint: endpoint, sas_token: sas.startsWith('?') ? sas.substring(1) : sas] as Map<String, Object>
+                    env['xolve.expires'] = c["adls.sas-token-expires-at-ms.$host".toString()]
+            }
+            if (env['xolve.expires'] != null) env['xolve.expires'] = Long.parseLong(env['xolve.expires'].toString())
+            env.findAll { it.value != null } as Map<String, Object>
+        }
+    }
+
     /** a file of the table's, where its metadata says it is */
     Path path(String location) {
-        String at = location.replaceFirst('^s3[an]://', 's3://')
-        boolean keyed = at.startsWith('s3://') && settings(at)['s3.access-key-id']
+        def place = Place.of(location)
+        def given = place?.settings(settings(location))
         // A table says where its files are. Where the catalog gave keys for it, a file they aren't for, on any store or
         // the local disk, mustn't be read with whatever this machine can read: whoever wrote the table's metadata would read that
-        if (!keyed && vended()) {
+        if (given == null && vended()) {
             throw new org.apache.iceberg.exceptions.ForbiddenException('the catalog gave keys for %s, and none for %s', credentials*.prefix().join(', ') ?: 'the table', location)
         }
         if (location.startsWith('/')) return Path.of(location)
         // as it is written: Iceberg's locations aren't escaped, as a URI would be
         if (location.startsWith('file:')) return Path.of(location.replaceFirst('^file:(//)?', ''))
-        if (!keyed) return XolvePaths.of(at)
-        // not a URI: a key can have characters that one would have to escape
-        int slash = at.indexOf('/', 5)
-        String bucket = slash < 0 ? at.substring(5) : at.substring(5, slash), key = slash < 0 ? '/' : at.substring(slash)
-        String prefix = credential(at)?.prefix() ?: ''
+        if (given == null) return XolvePaths.of(location.replaceFirst('^s3[an]://', 's3://'))
+        String id = "$place.scheme $place.system ${credential(location)?.prefix() ?: ''}".toString()
         FileSystem fs
         synchronized (systems) {
-            fs = systems["$bucket $prefix".toString()]
-            if (fs == null) systems["$bucket $prefix".toString()] = fs = open(bucket, at)
+            fs = systems[id]
+            if (fs == null) systems[id] = fs = open(place, location, given)
         }
-        fs.getPath(key)
+        fs.getPath(place.key)
     }
 
-    private FileSystem open(String bucket, String location) {
-        Map<String, Object> env = s3(settings(location))
+    private FileSystem open(Place place, String location, Map<String, Object> given) {
+        Map<String, Object> env = new LinkedHashMap<>(given)
         env['xolve.private'] = true
         env['xolve.renew'] = ({
             def again = renewal?.get()
             if (again == null) throw new IllegalStateException("the credentials for $location expire, and nothing renews them")
-            s3(again.settings(location))
+            def next = place.settings(again.settings(location))
+            if (next == null) throw new org.apache.iceberg.exceptions.ForbiddenException('the catalog gives no keys for %s now', location)
+            next
         } as Supplier<Map<String, ?>>)
-        provider('s3').newFileSystem(URI.create("s3://$bucket/"), env)
-    }
-
-    /** Iceberg's names for S3's settings, as OpenDAL's. Only these are used, and no credentials found in the environment */
-    static Map<String, Object> s3(Map<String, String> c) {
-        Map<String, Object> env = [
-                access_key_id: c['s3.access-key-id'], secret_access_key: c['s3.secret-access-key'], session_token: c['s3.session-token'],
-                endpoint: c['s3.endpoint'], region: c['client.region'] ?: c['s3.region'] ?: 'us-east-1',
-                disable_config_load: 'true', disable_ec2_metadata: 'true'] as Map<String, Object>
-        // OpenDAL puts the bucket in the path unless told otherwise; AWS wants it in the host's name
-        if (c['s3.endpoint'] == null && c['s3.path-style-access'] != 'true') env.enable_virtual_host_style = 'true'
-        if (c['s3.session-token-expires-at-ms']) env['xolve.expires'] = Long.parseLong(c['s3.session-token-expires-at-ms'])
-        env.findAll { it.value != null } as Map<String, Object>
+        // the file system's own name: no URI leads to it, so this only says which service and bucket (or container)
+        String authority = place.scheme == 'azblob' ? place.container : place.system
+        provider(place.scheme).newFileSystem(URI.create("$place.scheme://$authority/"), env)
     }
 
     private static FileSystemProvider provider(String scheme) {

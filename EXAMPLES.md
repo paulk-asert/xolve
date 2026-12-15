@@ -750,7 +750,8 @@ vectors, and v2's position delete files) are left out; equality deletes are refu
 rather than read wrongly. [§5m](DESIGN.md#5m-built-apache-iceberg-tables-xolve-iceberg)
 
 Tables can come from a catalog too, Apache Polaris or any with Iceberg's REST API. Each query asks it for the table, and each
-table's files are read with the short-lived S3 keys the catalog gives for that table alone, renewed as they run out:
+table's files are read with the short-lived keys the catalog gives for that table alone (on S3, Google Cloud Storage
+or Azure), renewed as they run out:
 
 ```groovy
 def lake = IcebergCatalog.polaris('http://localhost:8181/api/catalog', 'lake', 'client-id:client-secret')
