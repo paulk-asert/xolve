@@ -190,10 +190,10 @@
 <polygon points="1986,666 2002,656.4 2002,712.4 1986,722" fill="#86198f"/>
 <rect x="1790" y="666" width="196" height="56" fill="#c026d3"/>
 <text x="1888.0" y="700.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">MCP SERVER</text>
-<circle cx="1678" cy="620.0" r="7" fill="#5eead4"/>
-<circle cx="1700" cy="620.0" r="7" fill="#5eead4"/>
-<circle cx="1722" cy="620.0" r="7" fill="#5eead4"/>
-<circle cx="1744" cy="620.0" r="7" fill="#5eead4"/>
+<circle cx="1696.0" cy="620.0" r="7" fill="#5eead4"/>
+<circle cx="1718.0" cy="620.0" r="7" fill="#5eead4"/>
+<circle cx="1740.0" cy="620.0" r="7" fill="#5eead4"/>
+<circle cx="1762.0" cy="620.0" r="7" fill="#5eead4"/>
 <rect x="40" y="754" width="1962" height="100" rx="8" fill="#0d2125" stroke="#0f766e" stroke-width="1.5"/>
 <text x="58" y="787.5" text-anchor="start" font-size="18" font-weight="800" fill="#9fc8c5">UNDER EVERY XOLVE BRICK</text>
 <text x="330" y="789.06" text-anchor="start" font-size="21" font-weight="600" fill="#9fc8c5">Arrow columns shared with TornadoVM · generated Groovy kernels · GPU or CPU</text>

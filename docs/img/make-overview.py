@@ -177,9 +177,11 @@ for i, (name, colors, layers, roadmap, note, extra) in enumerate(columns):
             svg.append(brick(x, by, colors, label, dashed=roadmap))
 
 xolve_y = top_y + 3 * (bh + gap)
-dots_x = x0 + (n - 1) * step - 32
+# centred in the gap between the last two columns: from the side face of the one before to the next one's front
+gap_left, gap_right = x0 + (n - 2) * step + bw + d, x0 + (n - 1) * step + dots_w
+dots_x = (gap_left + gap_right) / 2 - 1.5 * 22
 for k in range(4):
-    svg.append(f'<circle cx="{dots_x + 18 + k * 22}" cy="{xolve_y + bh / 2}" r="7" fill="#5eead4"/>')
+    svg.append(f'<circle cx="{dots_x + k * 22}" cy="{xolve_y + bh / 2}" r="7" fill="#5eead4"/>')
 y = top_y + 5 * (bh + gap) + 14
 
 # ---- under every Xolve brick
