@@ -1,0 +1,358 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 920 800" data-sequence-column-fit="spread" data-reader-fit="width-first" role="img" lang="en" aria-labelledby="archify-diagram-title archify-diagram-description" data-preset="classic" data-quality-profile="standard" data-quality-gates="advisory" data-motion-choreography="sequence" xmlns="http://www.w3.org/2000/svg" width="920" height="800" data-theme="light" data-archify-bake="static">
+<!-- Drawn with Archify (https://github.com/tt-a1i/archify), whose styles are in here: Apache License 2.0,
+     Copyright (c) 2026 tt-a1i (Archify), Copyright (c) 2025 Cocoon AI -->
+        <title id="archify-diagram-title">One question, one agent</title>
+        <desc id="archify-diagram-description">The same task for Spring AI, Embabel and Apache Burr, scored against Xolve&#39;s own answer</desc>
+        <style><![CDATA[
+svg { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', 'Noto Sans Mono CJK SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', monospace; }
+svg { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', 'Noto Sans Mono CJK SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', monospace; }
+svg a.archify-drilldown-link { text-decoration: none; color: inherit; }
+svg .archify-drilldown-mark-disc { fill: #23a37b; stroke: #5eb29f; stroke-width: 1; }
+svg .archify-drilldown-mark-arrow { stroke: #ffffff; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.c-grid { stroke: #e9edf2; fill: none; }
+.c-mask { fill: #ffffff; stroke: none; }
+.c-lane-rule { stroke: #cbd5e1; fill: none; opacity: 0.7; }
+.c-lane-wash { fill: rgba(248, 250, 252, 0.65); stroke: none; }
+.c-frontend { fill: rgba(34, 211, 238, 0.15); stroke: #0891b2; }
+.c-backend { fill: rgba(52, 211, 153, 0.18); stroke: #059669; }
+.c-database { fill: rgba(167, 139, 250, 0.2); stroke: #7c3aed; }
+.c-cloud { fill: rgba(251, 191, 36, 0.18); stroke: #d97706; }
+.c-security { fill: rgba(251, 113, 133, 0.15); stroke: #e11d48; }
+.c-messagebus { fill: rgba(251, 146, 60, 0.15); stroke: #ea580c; }
+.c-external { fill: rgba(148, 163, 184, 0.18); stroke: #64748b; }
+.t-primary { fill: #111827; }
+.t-muted { fill: #5b6474; }
+.t-dim { fill: #9aa3b2; }
+.t-frontend { fill: #0891b2; }
+.t-backend { fill: #059669; }
+.t-database { fill: #7c3aed; }
+.t-cloud { fill: #d97706; }
+.t-security { fill: #e11d48; }
+.t-messagebus { fill: #ea580c; }
+.t-external { fill: #64748b; }
+.t-edge-default { fill: #5b6474; }
+.t-edge-emphasis { fill: #059669; }
+.t-edge-security { fill: #b43b57; }
+.t-edge-dashed { fill: #6d4fc2; }
+svg[data-preset="classic"] .c-grid { stroke: transparent; }
+svg[data-preset="classic"][data-theme="light"] [data-node-id] > rect:not(.c-mask) { filter: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.045)) drop-shadow(0 6px 14px rgba(15, 23, 42, 0.055)); }
+svg[data-preset="classic"][data-theme="light"][data-node-ui] [data-node-id] > rect { rx: 10px; }
+svg[data-preset="classic"][data-theme="light"][data-node-ui] [data-node-id] > rect:not(.c-mask).c-frontend { fill: #eaf6f8; stroke: #5eafc7; }
+svg[data-preset="classic"][data-theme="light"][data-node-ui] [data-node-id] > rect:not(.c-mask).c-backend { fill: #eaf6f2; stroke: #5cb29e; }
+svg[data-preset="classic"][data-theme="light"][data-node-ui] [data-node-id] > rect:not(.c-mask).c-database { fill: #f4eefd; stroke: #9f7ee8; }
+svg[data-preset="classic"][data-theme="light"][data-node-ui] [data-node-id] > rect:not(.c-mask).c-cloud { fill: #fcf3ea; stroke: #d3a066; }
+svg[data-preset="classic"][data-theme="light"][data-node-ui] [data-node-id] > rect:not(.c-mask).c-security { fill: #fcecef; stroke: #d76e8b; }
+svg[data-preset="classic"][data-theme="light"][data-node-ui] [data-node-id] > rect:not(.c-mask).c-messagebus { fill: #fdf1ea; stroke: #dc8f6a; }
+svg[data-preset="classic"][data-theme="light"][data-node-ui] [data-node-id] > rect:not(.c-mask).c-external { fill: #f2f3f5; stroke: #919fb1; }
+svg[data-preset="classic"][data-theme="light"][data-node-ui] g[data-edge-from] > rect.c-mask { rx: 6px; stroke: none; }
+svg[data-preset="classic"][data-theme="light"] [data-edge-from] { stroke-linecap: round; stroke-linejoin: round; }
+svg[data-preset="classic"][data-theme="light"] .c-lane-wash { fill: rgba(17, 24, 39, 0.026); }
+svg[data-preset="classic"][data-theme="light"] .c-lane-rule { stroke: #e5e7eb; opacity: 1; }
+svg .semantic-sigil { fill: none; stroke: currentColor; stroke-width: 1.35; stroke-linecap: round; stroke-linejoin: round; opacity: 0.76; }
+svg .semantic-sigil > * { vector-effect: non-scaling-stroke; }
+svg .semantic-sigil .sigil-fill { fill: currentColor; stroke: none; }
+svg .s-frontend { color: #0891b2; }
+svg .s-backend { color: #059669; }
+svg .s-database { color: #7c3aed; }
+svg .s-cloud { color: #d97706; }
+svg .s-security { color: #e11d48; }
+svg .s-messagebus { color: #ea580c; }
+svg .s-external { color: #64748b; }
+svg .brand-mark-badge { fill: #fff; stroke: none; }
+svg .brand-mark-frame { fill: none; stroke: #cbd5e1; stroke-width: 0.8; vector-effect: non-scaling-stroke; }
+svg .brand-mark-fallback { fill: none; stroke: #475569; stroke-width: 1.15; stroke-linecap: round; stroke-linejoin: round; }
+svg [data-detail-anchor] { transform-box: fill-box; transform-origin: center; }
+svg[data-focus-active] [data-focus-match][data-detail], svg[data-focus-active] [data-focus-match] [data-detail], svg[data-reach-active] [data-reach-match][data-detail], svg[data-reach-active] [data-reach-match] [data-detail], svg[data-lens-active] [data-lens-match][data-detail], svg[data-lens-active] [data-lens-match] [data-detail], svg[data-legend-preview-active] [data-legend-preview-match][data-detail], svg[data-legend-preview-active] [data-legend-preview-match] [data-detail], svg[data-intent-trace-active] [data-intent-trace-match][data-detail], svg[data-intent-trace-active] [data-intent-trace-match] [data-detail], svg[data-route-active] [data-route-match][data-detail], svg[data-route-active] [data-route-match] [data-detail], svg[data-relationship-preview-active] [data-relationship-preview][data-detail], svg[data-relationship-preview-active] [data-relationship-preview] [data-detail] { opacity: 1; }
+svg[data-focus-active] [data-focus-match] [data-detail-anchor], svg[data-reach-active] [data-reach-match] [data-detail-anchor], svg[data-lens-active] [data-lens-match] [data-detail-anchor], svg[data-legend-preview-active] [data-legend-preview-match] [data-detail-anchor], svg[data-intent-trace-active] [data-intent-trace-match] [data-detail-anchor], svg[data-route-active] [data-route-match] [data-detail-anchor] { transform: none; }
+.a-default { stroke: #64748b; fill: none; }
+.a-emphasis { stroke: #059669; fill: none; }
+.a-security { stroke: #b43b57; fill: none; stroke-dasharray: 5,5; }
+.a-dashed { stroke: #6d4fc2; fill: none; stroke-dasharray: 4,4; }
+.m-default { fill: #64748b; }
+.m-emphasis { fill: #059669; }
+.m-security { fill: #b43b57; }
+.m-dashed { fill: #6d4fc2; }
+.c-change-swatch-added { fill: rgba(52, 211, 153, 0.18); stroke: #059669; }
+.c-change-swatch-modified { fill: rgba(251, 191, 36, 0.18); stroke: #d97706; }
+.c-change-swatch-removed { fill: rgba(251, 113, 133, 0.15); stroke: #e11d48; }
+.c-change-badge-added { fill: #d2ece4; stroke: #059669; }
+.c-change-badge-modified { fill: #f8e7d2; stroke: #d97706; }
+.c-change-badge-removed { fill: #fad6de; stroke: #e11d48; }
+.c-change-swatch-removed { stroke-dasharray: 0.1,2.6; stroke-linecap: round; stroke-width: 1.4; }
+.c-change-swatch-unchanged { fill: #ffffff; stroke: #9aa3b2; }
+.t-change-added, .t-change-badge-added { fill: #059669; }
+.t-change-modified, .t-change-badge-modified { fill: #d97706; }
+.t-change-removed, .t-change-badge-removed { fill: #e11d48; }
+.m-change-added { fill: #059669; }
+.m-change-modified { fill: #d97706; }
+.m-change-removed { fill: #e11d48; }
+svg [data-change="added"] > :is(rect, circle, ellipse, polygon, path)[class^="c-"]:not(.c-mask) { stroke: #059669; stroke-width: 1.75; }
+svg [data-change="modified"] > :is(rect, circle, ellipse, polygon, path)[class^="c-"]:not(.c-mask) { stroke: #d97706; stroke-width: 1.75; }
+svg [data-change="removed"] > :is(rect, circle, ellipse, polygon, path)[class^="c-"]:not(.c-mask) { stroke: #e11d48; stroke-width: 1.6; stroke-dasharray: 0.1,3.4; stroke-linecap: round; }
+svg rect[data-change="added"][data-graph-role], svg [data-change="added"] > rect.c-lane-wash, svg [data-change="added"] > rect.c-lane-rule { stroke: #059669; stroke-width: 1.25; stroke-dasharray: none; }
+svg rect[data-change="modified"][data-graph-role], svg [data-change="modified"] > rect.c-lane-wash, svg [data-change="modified"] > rect.c-lane-rule { stroke: #d97706; stroke-width: 1.25; stroke-dasharray: none; }
+svg rect[data-change="removed"][data-graph-role], svg [data-change="removed"] > rect.c-lane-wash, svg [data-change="removed"] > rect.c-lane-rule { stroke: #e11d48; stroke-width: 1.4; stroke-dasharray: 0.1,3.4; stroke-linecap: round; }
+svg path[data-change="added"][data-edge-from], svg [data-change="added"][data-edge-from] > path { stroke: #059669; stroke-width: 1.75; }
+svg path[data-change="modified"][data-edge-from], svg [data-change="modified"][data-edge-from] > path { stroke: #d97706; stroke-width: 1.75; }
+svg path[data-change="removed"][data-edge-from], svg [data-change="removed"][data-edge-from] > path { stroke: #e11d48; stroke-width: 1.6; stroke-dasharray: 0.1,3.4; stroke-linecap: round; }
+svg [data-change]:not([data-change="unchanged"])[data-edge-from] > text:not([data-detail]):not([class*="t-change-badge"]), svg [data-change]:not([data-change="unchanged"])[data-edge-from] > g > text:not([class*="t-change-badge"]) { fill: #111827; }
+svg [data-change="removed"], svg text[data-change="removed"] { opacity: 0.62; }
+svg [data-change="removed"] > text[data-node-label], svg [data-change="removed"][data-graph-role] > text, svg [data-change="removed"][data-edge-from] text, svg text[data-change="removed"], svg [data-er-row][data-change="removed"] > text, svg [data-class-row][data-change="removed"] > text { text-decoration: line-through; }
+svg [data-emphasis] > :is(rect, circle, ellipse, polygon, path)[class^="c-"]:not(.c-mask), svg path[data-emphasis][data-edge-from], svg [data-emphasis][data-edge-from] > path { stroke-width: 2.4; }
+svg [data-emphasis] > text[data-node-label] { font-weight: 800; }
+svg [data-change-context="subdued"] { opacity: 0.48; }
+svg [data-change-context="subdued"] > :is(rect, circle, ellipse, polygon, path)[class^="c-"]:not(.c-mask) { stroke-dasharray: none; }
+svg [data-node-id][data-change-context] > :is(rect, circle, ellipse, polygon, path):not(.c-mask, .wf-solid, .wf-span, .wf-open, .tree-root, .tree-branch, .tree-leaf, .cl-type, .er-table):is(.c-frontend, .c-backend, .c-database, .c-cloud, .c-security, .c-messagebus, .c-external) { fill: #f9f9fa !important; stroke: #b6bdc8 !important; }
+svg [data-node-id][data-change="added"] > :is(rect, circle, ellipse, polygon, path):not(.c-mask, .wf-solid, .wf-span, .wf-open, .tree-root, .tree-branch, .tree-leaf, .cl-type, .er-table):is(.c-frontend, .c-backend, .c-database, .c-cloud, .c-security, .c-messagebus, .c-external) { fill: #e4f3ef !important; stroke: #059669 !important; }
+svg [data-node-id][data-change="modified"] > :is(rect, circle, ellipse, polygon, path):not(.c-mask, .wf-solid, .wf-span, .wf-open, .tree-root, .tree-branch, .tree-leaf, .cl-type, .er-table):is(.c-frontend, .c-backend, .c-database, .c-cloud, .c-security, .c-messagebus, .c-external) { fill: #faefe1 !important; stroke: #d97706 !important; }
+svg [data-node-id][data-change="removed"] > :is(rect, circle, ellipse, polygon, path):not(.c-mask, .wf-solid, .wf-span, .wf-open, .tree-root, .tree-branch, .tree-leaf, .cl-type, .er-table):is(.c-frontend, .c-backend, .c-database, .c-cloud, .c-security, .c-messagebus, .c-external) { fill: #fdeff2 !important; stroke: #e11d48 !important; }
+svg path[data-change-context][data-edge-from]:is(.a-emphasis, .a-security, .a-dashed), svg [data-change-context][data-edge-from] > path:is(.a-emphasis, .a-security, .a-dashed) { stroke: #64748b; }
+svg [data-change-context][data-edge-from] text:is(.t-edge-emphasis, .t-edge-security, .t-edge-dashed) { fill: #5b6474; }
+svg g[data-composition-frame-kind]:is([data-change], [data-change-context]) > [data-graph-role="structural-frame-label-mask"] { fill: #ffffff !important; stroke: #cbd5e1 !important; }
+svg g[data-composition-frame-kind]:is([data-change], [data-change-context]) > text[data-boundary-label] { fill: #5b6474; }
+svg rect[data-graph-role="structural-frame"][data-change-context]:is(.c-security-group, .c-region) { stroke: #cbd5e1; }
+.c-activation-review { fill: #f1f2f4; stroke: #aeb5c1; }
+svg [data-legend-hit] { fill: transparent; stroke: transparent; stroke-width: 1.4; vector-effect: non-scaling-stroke; }
+svg [data-legend-count-badge] rect { fill: #ffffff; stroke: #e5e7eb; stroke-width: 1; vector-effect: non-scaling-stroke; }
+svg [data-legend-count-badge] text { fill: #5b6474; font-size: 8px; font-weight: 700; text-anchor: middle; }
+svg [data-legend-kind][data-legend-selected] [data-legend-hit] { stroke: #7c3aed; stroke-width: 2.2; stroke-dasharray: 3 2; }
+svg [data-legend-kind][data-legend-selected] [data-legend-count-badge] rect { stroke: #7c3aed; stroke-width: 1.8; }
+svg [data-legend-kind][data-legend-zero] { opacity: 0.44; }
+svg[data-legend-preview-active] [data-node-id], svg[data-legend-preview-active] [data-edge-from] { opacity: 0.11; }
+svg[data-legend-preview-active] [data-legend-preview-match] { opacity: 1; }
+svg[data-legend-preview-active] [data-legend-preview-peer] { opacity: 0.62; }
+svg[data-legend-preview-active] [data-legend-preview-selected] { filter: drop-shadow(0 0 8px #7c3aed); }
+svg[data-lens-active] [data-node-id], svg[data-lens-active] [data-edge-from] { opacity: 0.11; }
+svg[data-lens-active] [data-lens-match] { opacity: 1; }
+svg[data-lens-active] [data-lens-peer] { opacity: 0.62; }
+svg[data-lens-active] [data-lens-selected] { filter: drop-shadow(0 0 10px #7c3aed); }
+svg[data-legend-preview-active] [data-graph-role="automatic-crossover"] > [data-graph-role="automatic-crossover-underlay"], svg[data-lens-active] [data-graph-role="automatic-crossover"] > [data-graph-role="automatic-crossover-underlay"] { opacity: 0.11; }
+svg[data-legend-preview-active] [data-graph-role="automatic-crossover"]:has(> [data-legend-preview-match]) > [data-graph-role="automatic-crossover-underlay"], svg[data-lens-active] [data-graph-role="automatic-crossover"]:has(> [data-lens-match]) > [data-graph-role="automatic-crossover-underlay"] { opacity: 1; }
+svg[data-legend-preview-active] [data-graph-role="automatic-crossover"]:has(> [data-legend-preview-peer]) > [data-graph-role="automatic-crossover-underlay"], svg[data-lens-active] [data-graph-role="automatic-crossover"]:has(> [data-lens-peer]) > [data-graph-role="automatic-crossover-underlay"] { opacity: 0.62; }
+svg[data-focus-active] [data-node-id], svg[data-focus-active] [data-edge-from] { opacity: 0.13; }
+svg[data-focus-active] [data-graph-role="automatic-crossover"] > [data-graph-role="automatic-crossover-underlay"] { opacity: 0.13; }
+svg[data-focus-active] [data-lifecycle-rail] { opacity: 0; }
+svg[data-focus-active] [data-focus-match] { opacity: 1; }
+svg[data-focus-active] [data-graph-role="automatic-crossover"]:has(> [data-focus-match]) > [data-graph-role="automatic-crossover-underlay"] { opacity: 1; }
+svg[data-focus-active] [data-focus-selected] { filter: drop-shadow(0 0 10px #0891b2); }
+svg[data-reach-active] [data-node-id], svg[data-reach-active] [data-edge-from] { opacity: 0.09; }
+svg[data-reach-active] [data-graph-role="automatic-crossover"] > [data-graph-role="automatic-crossover-underlay"] { opacity: 0.09; }
+svg[data-reach-active] [data-reach-match] { opacity: 1; }
+svg[data-reach-active] [data-graph-role="automatic-crossover"]:has(> [data-reach-match]) > [data-graph-role="automatic-crossover-underlay"] { opacity: 1; }
+svg[data-reach-active="upstream"] [data-reach-origin] { filter: drop-shadow(0 0 11px #7c3aed); }
+svg[data-reach-active="downstream"] [data-reach-origin] { filter: drop-shadow(0 0 11px #059669); }
+svg[data-reach-active="upstream"] [data-edge-from][data-reach-match] { filter: drop-shadow(0 0 4px rgba(124, 58, 237, 0.72)); }
+svg[data-reach-active="downstream"] [data-edge-from][data-reach-match] { filter: drop-shadow(0 0 4px rgba(5, 150, 105, 0.72)); }
+svg[data-preset="blueprint"][data-reach-active] [data-reach-origin], svg[data-preset="blueprint"][data-reach-active] [data-edge-from][data-reach-match] { filter: none; }
+svg[data-relationship-direct-active] [data-node-id], svg[data-relationship-direct-active] [data-edge-from] { opacity: 0.16; }
+svg[data-relationship-direct-active] [data-graph-role="automatic-crossover"] > [data-graph-role="automatic-crossover-underlay"] { opacity: 0.16; }
+svg[data-relationship-direct-active] [data-relationship-preview], svg[data-relationship-direct-active] [data-relationship-preview-node] { opacity: 1; }
+svg[data-relationship-direct-active] [data-graph-role="automatic-crossover"]:has(> [data-relationship-preview]) > [data-graph-role="automatic-crossover-underlay"] { opacity: 1; }
+svg[data-relationship-preview-active] [data-focus-match] { opacity: 0.18; }
+svg[data-relationship-preview-active] [data-graph-role="automatic-crossover"]:has(> [data-focus-match]) > [data-graph-role="automatic-crossover-underlay"] { opacity: 0.18; }
+svg[data-relationship-preview-active] [data-lifecycle-rail] { opacity: 0; }
+svg[data-relationship-preview-active] [data-relationship-preview], svg[data-relationship-preview-active] [data-relationship-preview-node] { opacity: 1; }
+svg[data-relationship-preview-active] [data-graph-role="automatic-crossover"]:has(> [data-relationship-preview]) > [data-graph-role="automatic-crossover-underlay"] { opacity: 1; }
+svg[data-relationship-preview-active] [data-relationship-preview] { filter: drop-shadow(0 0 5px #059669); }
+svg[data-relationship-preview-active] [data-relationship-preview] path, svg[data-relationship-preview-active] path[data-relationship-preview], svg[data-relationship-preview-active] [data-relationship-preview] line, svg[data-relationship-preview-active] line[data-relationship-preview], svg[data-relationship-preview-active] [data-relationship-preview] polyline, svg[data-relationship-preview-active] polyline[data-relationship-preview] { stroke-width: 2.75; }
+svg[data-relationship-preview-active] [data-relationship-preview-source] { filter: drop-shadow(0 0 7px #0891b2); }
+svg[data-relationship-preview-active] [data-relationship-preview-target] { filter: drop-shadow(0 0 7px #7c3aed); }
+svg[data-intent-trace-active] [data-node-id] { fill-opacity: 0.2; stroke-opacity: 0.2; }
+svg [data-node-id] > .c-mask { fill-opacity: 1; }
+svg[data-intent-trace-active] [data-node-id][data-intent-trace-match] { fill-opacity: 1; stroke-opacity: 1; }
+svg[data-intent-trace-active] [data-edge-from] { opacity: 0.2; }
+svg[data-intent-trace-active] [data-graph-role="automatic-crossover"] > [data-graph-role="automatic-crossover-underlay"] { opacity: 0.2; }
+svg[data-intent-trace-active] [data-lifecycle-rail] { opacity: 0; }
+svg[data-intent-trace-active] [data-intent-trace-match] { opacity: 1; }
+svg[data-intent-trace-active] [data-graph-role="automatic-crossover"]:has(> [data-intent-trace-match]) > [data-graph-role="automatic-crossover-underlay"] { opacity: 1; }
+svg[data-intent-trace-active] [data-intent-trace-selected] { filter: drop-shadow(0 0 10px #0891b2); }
+svg[data-route-picking="target"] [data-node-id] { opacity: 0.24; }
+svg[data-route-picking="target"] [data-route-candidate], svg[data-route-picking="target"] [data-route-start] { opacity: 1; }
+svg[data-route-picking] [data-route-start] { filter: drop-shadow(0 0 10px #0891b2); }
+svg[data-route-active] [data-node-id], svg[data-route-active] [data-edge-from] { opacity: 0.11; }
+svg[data-route-active] [data-graph-role="automatic-crossover"] > [data-graph-role="automatic-crossover-underlay"] { opacity: 0.11; }
+svg[data-route-active] [data-route-match] { opacity: 1; }
+svg[data-route-active] [data-graph-role="automatic-crossover"]:has(> [data-route-match]) > [data-graph-role="automatic-crossover-underlay"] { opacity: 1; }
+svg[data-route-active] [data-route-start] { filter: drop-shadow(0 0 11px #0891b2); }
+svg[data-route-active] [data-route-end] { filter: drop-shadow(0 0 11px #e11d48); }
+svg[data-route-active] [data-route-step]:not([data-route-start]):not([data-route-end]) { filter: drop-shadow(0 0 7px #059669); }
+svg[data-route-journey] [data-route-match][data-route-journey-state="past"] { opacity: 0.62; }
+svg[data-route-journey] [data-route-match][data-route-journey-state="future"] { opacity: 0.34; }
+svg[data-route-journey] [data-route-match][data-route-journey-state="current"] { opacity: 1; }
+svg[data-route-journey] [data-graph-role="automatic-crossover"]:has(> [data-route-match][data-route-journey-state="past"]) > [data-graph-role="automatic-crossover-underlay"] { opacity: 0.62; }
+svg[data-route-journey] [data-graph-role="automatic-crossover"]:has(> [data-route-match][data-route-journey-state="future"]) > [data-graph-role="automatic-crossover-underlay"] { opacity: 0.34; }
+svg[data-route-journey] [data-graph-role="automatic-crossover"]:has(> [data-route-match][data-route-journey-state="current"]) > [data-graph-role="automatic-crossover-underlay"] { opacity: 1; }
+svg[data-route-journey] [data-node-id][data-route-journey-current] { filter: drop-shadow(0 0 10px #059669); }
+svg[data-route-journey] [data-edge-from][data-route-journey-current] { opacity: 1; filter: drop-shadow(0 0 6px #059669); }
+svg[data-preset="editorial"][data-focus-active] [data-focus-selected] { filter: drop-shadow(0 2px 2px rgba(17, 24, 39, 0.18)); }
+svg[data-preset="blueprint"][data-focus-active] [data-focus-selected] { filter: drop-shadow(0 0 3px #0891b2); }
+svg[data-preset="blueprint"][data-focus-active][data-reach-active] [data-focus-selected][data-reach-origin] { filter: none; }
+svg[data-preset="blueprint"][data-relationship-preview-active] [data-relationship-preview], svg[data-preset="blueprint"][data-relationship-preview-active] [data-relationship-preview-source], svg[data-preset="blueprint"][data-relationship-preview-active] [data-relationship-preview-target] { filter: drop-shadow(0 0 3px #0891b2); }
+.c-security-group { fill: transparent; stroke: #e11d48; stroke-dasharray: 4,4; }
+.c-region { fill: rgba(251, 191, 36, 0.05); stroke: #d97706; stroke-dasharray: 8,4; }
+.c-lane { fill: rgba(248, 250, 252, 0.65); stroke: #cbd5e1; stroke-dasharray: 6,6; }
+svg[data-theme="light"] { --bg: #f4f5f7; --grid: #e9edf2; --canvas-dot: #e2e7ec; --text: #111827; --text-muted: #5b6474; --text-dim: #9aa3b2; --text-faint: #6b7280; --panel: #ffffff; --panel-border: #e5e7eb; --lane-fill: rgba(248, 250, 252, 0.65); --lane-stroke: #cbd5e1; --arrow: #64748b; --arrow-emphasis: #059669; --arrow-security: #b43b57; --arrow-dashed: #6d4fc2; --edge-label: #5b6474; --mask: #ffffff; --frontend-fill: rgba(34, 211, 238, 0.15); --frontend-stroke: #0891b2; --backend-fill: rgba(52, 211, 153, 0.18); --backend-stroke: #059669; --database-fill: rgba(167, 139, 250, 0.2); --database-stroke: #7c3aed; --cloud-fill: rgba(251, 191, 36, 0.18); --cloud-stroke: #d97706; --security-fill: rgba(251, 113, 133, 0.15); --security-stroke: #e11d48; --messagebus-fill: rgba(251, 146, 60, 0.15); --messagebus-stroke: #ea580c; --external-fill: rgba(148, 163, 184, 0.18); --external-stroke: #64748b; --toolbar-bg: rgba(255, 255, 255, 0.92); --toolbar-border: #cbd5e1; --toolbar-text: #334155; --toolbar-hover: #ffffff; --toolbar-menu-bg: #ffffff; --reader-accent: #077f9c; }
+]]></style><rect class="archify-bake-background" x="0" y="0" width="920" height="800" fill="#f4f5f7"/><!-- Definitions -->
+        <defs>
+          <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+            <polygon points="0 0, 10 3.5, 0 7" class="m-default" />
+          </marker>
+          <marker id="arrowhead-emphasis" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+            <polygon points="0 0, 10 3.5, 0 7" class="m-emphasis" />
+          </marker>
+          <marker id="arrowhead-security" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+            <polygon points="0 0, 10 3.5, 0 7" class="m-security" />
+          </marker>
+          <marker id="arrowhead-dashed" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+            <polygon points="0 0, 10 3.5, 0 7" class="m-dashed" />
+          </marker>
+          <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+            <path d="M 40 0 L 0 0 0 40" class="c-grid" stroke-width="0.5"/>
+          </pattern>
+        </defs>
+        <!-- Background Grid -->
+        <rect width="100%" height="100%" fill="url(#grid)" />
+        <!-- Time Segments -->
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="segment" data-composition-frame-id="0" x="48" y="160" width="824" height="90" rx="10" class="c-lane" stroke-width="1"/>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="segment" data-composition-frame-id="1" x="48" y="265" width="824" height="260" rx="10" class="c-lane" stroke-width="1"/>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="segment" data-composition-frame-id="2" x="48" y="540" width="824" height="90" rx="10" class="c-lane" stroke-width="1"/>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="segment" data-composition-frame-id="3" x="48" y="645" width="824" height="90" rx="10" class="c-lane" stroke-width="1"/>
+        <!-- Lifelines -->
+        <path d="M 149.5 142 L 149.5 735" class="a-default" stroke-width="0.8" stroke-dasharray="3,7"/>
+        <path d="M 363.83333333333337 142 L 363.83333333333337 735" class="a-default" stroke-width="0.8" stroke-dasharray="3,7"/>
+        <path d="M 578.1666666666667 142 L 578.1666666666667 735" class="a-default" stroke-width="0.8" stroke-dasharray="3,7"/>
+        <path d="M 792.5 142 L 792.5 735" class="a-default" stroke-width="0.8" stroke-dasharray="3,7"/>
+        <!-- Activations -->
+        <!-- Messages -->
+        <g data-edge-from="bench" data-edge-to="agent" data-edge-label="a question, the prompt" data-edge-key="0">
+          <path data-composition-edge-from="bench" data-composition-edge-to="agent" data-composition-points="156.5,180;356.83333333333337,180" d="M 156.5 180 L 356.83333333333337 180" class="a-default" data-animate="edge" style="--step:0" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <g data-detail="context">
+          <rect x="193.4666666666667" y="160" width="126.4" height="16" rx="3" class="c-mask"/>
+          <text x="256.6666666666667" y="170" class="t-muted" font-size="9" text-anchor="middle">a question, the prompt</text>
+        </g>
+        </g>
+        <g data-edge-from="agent" data-edge-to="model" data-edge-label="the question, and the trail so far" data-edge-key="1">
+          <path data-composition-edge-from="agent" data-composition-edge-to="model" data-composition-points="370.83333333333337,225;571.1666666666667,225" d="M 370.83333333333337 225 L 571.1666666666667 225" class="a-default" data-animate="edge" style="--step:1" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <g data-detail="context">
+          <rect x="376.6" y="205" width="188.8" height="16" rx="3" class="c-mask"/>
+          <text x="471" y="215" class="t-muted" font-size="9" text-anchor="middle">the question, and the trail so far</text>
+        </g>
+        </g>
+        <g data-edge-from="model" data-edge-to="agent" data-edge-label="a query to try" data-edge-key="2">
+          <path data-composition-edge-from="model" data-composition-edge-to="agent" data-composition-points="571.1666666666667,285;370.83333333333337,285" d="M 571.1666666666667 285 L 370.83333333333337 285" class="a-default" data-animate="edge" style="--step:2" stroke-width="1.4" stroke-dasharray="3,5" marker-end="url(#arrowhead)"/>
+        <g data-detail="context">
+          <rect x="428.6000000000001" y="265" width="84.8" height="16" rx="3" class="c-mask"/>
+          <text x="471.00000000000006" y="275" class="t-muted" font-size="9" text-anchor="middle">a query to try</text>
+        </g>
+        </g>
+        <g data-edge-from="agent" data-edge-to="sql" data-edge-label="run_sql" data-edge-key="3">
+          <path data-composition-edge-from="agent" data-composition-edge-to="sql" data-composition-points="370.83333333333337,330;785.5,330" d="M 370.83333333333337 330 L 785.5 330" class="a-emphasis" data-animate="edge" style="--step:3" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+        <g data-detail="context">
+          <rect x="553.9666666666667" y="310" width="48.4" height="16" rx="3" class="c-mask"/>
+          <text x="578.1666666666667" y="320" class="t-edge-emphasis" font-size="9" text-anchor="middle">run_sql</text>
+        </g>
+        </g>
+        <g data-edge-from="sql" data-edge-to="agent" data-edge-label="rows, or REFUSED and why" data-edge-key="4">
+          <path data-composition-edge-from="sql" data-composition-edge-to="agent" data-composition-points="785.5,375;370.83333333333337,375" d="M 785.5 375 L 370.83333333333337 375" class="a-default" data-animate="edge" style="--step:4" stroke-width="1.4" stroke-dasharray="3,5" marker-end="url(#arrowhead)"/>
+        <g data-detail="context">
+          <rect x="509.76666666666677" y="355" width="136.8" height="16" rx="3" class="c-mask"/>
+          <text x="578.1666666666667" y="365" class="t-muted" font-size="9" text-anchor="middle">rows, or REFUSED and why</text>
+        </g>
+        </g>
+        <g data-edge-from="agent" data-edge-to="model" data-edge-label="what Xolve said" data-edge-key="5">
+          <path data-composition-edge-from="agent" data-composition-edge-to="model" data-composition-points="370.83333333333337,420;571.1666666666667,420" d="M 370.83333333333337 420 L 571.1666666666667 420" class="a-default" data-animate="edge" style="--step:5" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <g data-detail="context">
+          <rect x="426.00000000000006" y="400" width="90" height="16" rx="3" class="c-mask"/>
+          <text x="471.00000000000006" y="410" class="t-muted" font-size="9" text-anchor="middle">what Xolve said</text>
+        </g>
+        </g>
+        <g data-edge-from="model" data-edge-to="agent" data-edge-label="another query, written another way" data-edge-key="6">
+          <path data-composition-edge-from="model" data-composition-edge-to="agent" data-composition-points="571.1666666666667,465;370.83333333333337,465" d="M 571.1666666666667 465 L 370.83333333333337 465" class="a-default" data-animate="edge" style="--step:6" stroke-width="1.4" stroke-dasharray="3,5" marker-end="url(#arrowhead)"/>
+        <g data-detail="context">
+          <rect x="376.6" y="445" width="188.8" height="16" rx="3" class="c-mask"/>
+          <text x="471" y="455" class="t-muted" font-size="9" text-anchor="middle">another query, written another way</text>
+        </g>
+        </g>
+        <g data-edge-from="agent" data-edge-to="sql" data-edge-label="run_sql" data-edge-key="7">
+          <path data-composition-edge-from="agent" data-composition-edge-to="sql" data-composition-points="370.83333333333337,505;785.5,505" d="M 370.83333333333337 505 L 785.5 505" class="a-emphasis" data-animate="edge" style="--step:7" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+        <g data-detail="context">
+          <rect x="553.9666666666667" y="485" width="48.4" height="16" rx="3" class="c-mask"/>
+          <text x="578.1666666666667" y="495" class="t-edge-emphasis" font-size="9" text-anchor="middle">run_sql</text>
+        </g>
+        </g>
+        <g data-edge-from="model" data-edge-to="agent" data-edge-label="FINAL SQL, or CANNOT and why" data-edge-key="8">
+          <path data-composition-edge-from="model" data-composition-edge-to="agent" data-composition-points="571.1666666666667,560;370.83333333333337,560" d="M 571.1666666666667 560 L 370.83333333333337 560" class="a-default" data-animate="edge" style="--step:8" stroke-width="1.4" stroke-dasharray="3,5" marker-end="url(#arrowhead)"/>
+        <g data-detail="context">
+          <rect x="392.20000000000005" y="540" width="157.6" height="16" rx="3" class="c-mask"/>
+          <text x="471.00000000000006" y="550" class="t-muted" font-size="9" text-anchor="middle">FINAL SQL, or CANNOT and why</text>
+        </g>
+        </g>
+        <g data-edge-from="agent" data-edge-to="bench" data-edge-label="the answer, and its trail" data-edge-key="9">
+          <path data-composition-edge-from="agent" data-composition-edge-to="bench" data-composition-points="356.83333333333337,605;156.5,605" d="M 356.83333333333337 605 L 156.5 605" class="a-default" data-animate="edge" style="--step:9" stroke-width="1.4" stroke-dasharray="3,5" marker-end="url(#arrowhead)"/>
+        <g data-detail="context">
+          <rect x="185.66666666666669" y="585" width="142" height="16" rx="3" class="c-mask"/>
+          <text x="256.6666666666667" y="595" class="t-muted" font-size="9" text-anchor="middle">the answer, and its trail</text>
+        </g>
+        </g>
+        <g data-edge-from="bench" data-edge-to="sql" data-edge-label="the answer&#39;s SQL, and the reference" data-edge-key="10">
+          <path data-composition-edge-from="bench" data-composition-edge-to="sql" data-composition-points="156.5,665;785.5,665" d="M 156.5 665 L 785.5 665" class="a-default" data-animate="edge" style="--step:10" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <g data-detail="context">
+          <rect x="374" y="645" width="194" height="16" rx="3" class="c-mask"/>
+          <text x="471" y="655" class="t-muted" font-size="9" text-anchor="middle">the answer&#39;s SQL, and the reference</text>
+        </g>
+        </g>
+        <g data-edge-from="sql" data-edge-to="bench" data-edge-label="both sets of rows: right if they match" data-edge-key="11">
+          <path data-composition-edge-from="sql" data-composition-edge-to="bench" data-composition-points="785.5,710;156.5,710" d="M 785.5 710 L 156.5 710" class="a-default" data-animate="edge" style="--step:11" stroke-width="1.4" stroke-dasharray="3,5" marker-end="url(#arrowhead)"/>
+        <g data-detail="context">
+          <rect x="366.2" y="690" width="209.6" height="16" rx="3" class="c-mask"/>
+          <text x="471" y="700" class="t-muted" font-size="9" text-anchor="middle">both sets of rows: right if they match</text>
+        </g>
+        </g>
+        <!-- Segment Labels -->
+        <g data-graph-role="segment-label" data-segment-id="0">
+          <rect x="56" y="138" width="42" height="18" rx="3" class="c-mask"/>
+          <text x="62" y="151" class="t-muted" font-size="9" font-weight="600">Ask</text>
+        </g>
+        <g data-graph-role="segment-label" data-segment-id="1">
+          <rect x="56" y="243" width="128.4" height="18" rx="3" class="c-mask"/>
+          <text x="62" y="256" class="t-muted" font-size="9" font-weight="600">Try queries, at most 8</text>
+        </g>
+        <g data-graph-role="segment-label" data-segment-id="2">
+          <rect x="56" y="518" width="45.2" height="18" rx="3" class="c-mask"/>
+          <text x="62" y="531" class="t-muted" font-size="9" font-weight="600">Answer</text>
+        </g>
+        <g data-graph-role="segment-label" data-segment-id="3">
+          <rect x="56" y="623" width="42" height="18" rx="3" class="c-mask"/>
+          <text x="62" y="636" class="t-muted" font-size="9" font-weight="600">Score</text>
+        </g>
+        <!-- Participants -->
+        <g id="node-bench" data-node-id="bench" data-node-label="The bench" tabindex="0" role="button" aria-label="Focus The bench, 11 questions, scoring, Sequence participant" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="11 questions, scoring" data-node-context="Sequence participant">
+          <title>The bench · 11 questions, scoring · Sequence participant</title>
+          <rect x="62" y="72" width="175" height="60" rx="6" class="c-mask"/>
+          <rect x="62" y="72" width="175" height="60" rx="6" class="c-frontend" data-animate="node" style="--step:0" stroke-width="1.5"/>
+          <text data-node-label="" data-detail-anchor="" x="149.5" y="101" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">The bench</text>
+          <text data-detail="context" x="149.5" y="115" class="t-muted" font-size="7" text-anchor="middle">11 questions, scoring</text>
+        </g>
+        <g id="node-agent" data-node-id="agent" data-node-label="The agent" tabindex="0" role="button" aria-label="Focus The agent, Spring AI, Embabel or Burr, Sequence participant" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Spring AI, Embabel or Burr" data-node-context="Sequence participant">
+          <title>The agent · Spring AI, Embabel or Burr · Sequence participant</title>
+          <rect x="276.33333333333337" y="72" width="175" height="60" rx="6" class="c-mask"/>
+          <rect x="276.33333333333337" y="72" width="175" height="60" rx="6" class="c-backend" data-animate="node" style="--step:1" stroke-width="1.5"/>
+          <text data-node-label="" data-detail-anchor="" x="363.83333333333337" y="101" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">The agent</text>
+          <text data-detail="context" x="363.83333333333337" y="115" class="t-muted" font-size="7" text-anchor="middle">Spring AI, Embabel or Burr</text>
+        </g>
+        <g id="node-model" data-node-id="model" data-node-label="The model" tabindex="0" role="button" aria-label="Focus The model, qwen3 through Ollama, Sequence participant" aria-pressed="false" data-node-kind="cloud" data-node-sublabel="qwen3 through Ollama" data-node-context="Sequence participant">
+          <title>The model · qwen3 through Ollama · Sequence participant</title>
+          <rect x="490.66666666666674" y="72" width="175" height="60" rx="6" class="c-mask"/>
+          <rect x="490.66666666666674" y="72" width="175" height="60" rx="6" class="c-cloud" data-animate="node" style="--step:2" stroke-width="1.5"/>
+          <text data-node-label="" data-detail-anchor="" x="578.1666666666667" y="101" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">The model</text>
+          <text data-detail="context" x="578.1666666666667" y="115" class="t-muted" font-size="7" text-anchor="middle">qwen3 through Ollama</text>
+        </g>
+        <g id="node-sql" data-node-id="sql" data-node-label="Xolve SQL" tabindex="0" role="button" aria-label="Focus Xolve SQL, in process, or over Flight, Sequence participant" aria-pressed="false" data-node-kind="database" data-node-sublabel="in process, or over Flight" data-node-context="Sequence participant">
+          <title>Xolve SQL · in process, or over Flight · Sequence participant</title>
+          <rect x="705" y="72" width="175" height="60" rx="6" class="c-mask"/>
+          <rect x="705" y="72" width="175" height="60" rx="6" class="c-database" data-animate="node" style="--step:3" stroke-width="1.5"/>
+          <text data-node-label="" data-detail-anchor="" x="792.5" y="101" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Xolve SQL</text>
+          <text data-detail="context" x="792.5" y="115" class="t-muted" font-size="7" text-anchor="middle">in process, or over Flight</text>
+        </g>
+        <!-- Legend --></svg>

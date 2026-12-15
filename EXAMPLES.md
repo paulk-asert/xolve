@@ -1107,6 +1107,12 @@ Spring AI, qwen3:8b, run 1: 10 of 11 right, 14 queries run, 5 refused, 40 s
 
 With qwen3:8b, Spring AI and Embabel get 10 of 11 on every run and Burr 9; with qwen3.6:27b-coding, 11, 11 and 10.
 
+Burr's UI shows each question's run step by step, with the state after each step: here the model's first query is
+refused (`count` is a reserved word), it sends the same query again and gets the reminder instead, and then quotes the
+name, which Xolve runs.
+
+![Burr's UI for the question "How many orders are there in each region?": the steps draft, check, draft, check and so on to done, the draft, check and done graph, and the state after the last check, whose trail has the refused query, the reminder for the repeat, and the quoted one that ran](docs/img/burr-sql-agent.png)
+
 [DESIGN.md §5zzg](DESIGN.md#5zzg-built-one-sql-task-for-agents-on-spring-ai-embabel-and-apache-burr-xolve-agents)
 
 ### Arrow Flight SQL and Apache Superset

@@ -1,0 +1,152 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "One question, one agent",
+    "subtitle": "The same task for Spring AI, Embabel and Apache Burr, scored against Xolve's own answer",
+    "output": "sql-agent.html",
+    "animation": "none",
+    "column_fit": "spread",
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "participants": [
+    {
+      "id": "bench",
+      "type": "frontend",
+      "label": "The bench",
+      "sublabel": "11 questions, scoring",
+      "icon": "none"
+    },
+    {
+      "id": "agent",
+      "type": "backend",
+      "label": "The agent",
+      "sublabel": "Spring AI, Embabel or Burr",
+      "icon": "none"
+    },
+    {
+      "id": "model",
+      "type": "cloud",
+      "label": "The model",
+      "sublabel": "qwen3 through Ollama",
+      "icon": "none"
+    },
+    {
+      "id": "sql",
+      "type": "database",
+      "label": "Xolve SQL",
+      "sublabel": "in process, or over Flight",
+      "icon": "none"
+    }
+  ],
+  "segments": [
+    {
+      "from": 160,
+      "to": 250,
+      "label": "Ask"
+    },
+    {
+      "from": 265,
+      "to": 525,
+      "label": "Try queries, at most 8"
+    },
+    {
+      "from": 540,
+      "to": 630,
+      "label": "Answer"
+    },
+    {
+      "from": 645,
+      "to": 735,
+      "label": "Score"
+    }
+  ],
+  "messages": [
+    {
+      "from": "bench",
+      "to": "agent",
+      "y": 180,
+      "label": "a question, the prompt",
+      "variant": "default"
+    },
+    {
+      "from": "agent",
+      "to": "model",
+      "y": 225,
+      "label": "the question, and the trail so far",
+      "variant": "default"
+    },
+    {
+      "from": "model",
+      "to": "agent",
+      "y": 285,
+      "label": "a query to try",
+      "variant": "return"
+    },
+    {
+      "from": "agent",
+      "to": "sql",
+      "y": 330,
+      "label": "run_sql",
+      "variant": "emphasis"
+    },
+    {
+      "from": "sql",
+      "to": "agent",
+      "y": 375,
+      "label": "rows, or REFUSED and why",
+      "variant": "return"
+    },
+    {
+      "from": "agent",
+      "to": "model",
+      "y": 420,
+      "label": "what Xolve said",
+      "variant": "default"
+    },
+    {
+      "from": "model",
+      "to": "agent",
+      "y": 465,
+      "label": "another query, written another way",
+      "variant": "return"
+    },
+    {
+      "from": "agent",
+      "to": "sql",
+      "y": 505,
+      "label": "run_sql",
+      "variant": "emphasis"
+    },
+    {
+      "from": "model",
+      "to": "agent",
+      "y": 560,
+      "label": "FINAL SQL, or CANNOT and why",
+      "variant": "return"
+    },
+    {
+      "from": "agent",
+      "to": "bench",
+      "y": 605,
+      "label": "the answer, and its trail",
+      "variant": "return"
+    },
+    {
+      "from": "bench",
+      "to": "sql",
+      "y": 665,
+      "label": "the answer's SQL, and the reference",
+      "variant": "default"
+    },
+    {
+      "from": "sql",
+      "to": "bench",
+      "y": 710,
+      "label": "both sets of rows: right if they match",
+      "variant": "return"
+    }
+  ]
+}

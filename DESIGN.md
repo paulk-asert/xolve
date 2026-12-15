@@ -4955,6 +4955,12 @@ what differs is how each runs the loop:
 | **Embabel** 1.5 | typed states: in `Drafting` the model proposes a `Step`; in `Checking` Xolve runs it, with no model, and the result picks the next state (back to `Drafting`, or `Done`). Only `Checking` makes a `Done` with SQL, and only from a query Xolve accepted | in process |
 | **Apache Burr** 0.43 (incubating) | a state machine of three actions (`draft`, `check`, `done`), with transitions on the state; Burr's tracker records every step, with the state before and after, for its UI | over Arrow Flight, from Python |
 
+<!-- Drawn from docs/img/sql-agent.json: docs/img/slim-archify.py says how to redraw it -->
+<picture>
+  <source srcset="docs/img/sql-agent.svg" media="(prefers-color-scheme: light)">
+  <img src="docs/img/sql-agent-dark.svg" width="880" alt="One question, one agent, the same for Spring AI, Embabel and Apache Burr. Ask: the bench gives the agent a question and the prompt, and the agent gives the model (qwen3 through Ollama) the question and the trail so far. Try queries, at most 8: the model gives a query to try, the agent sends it to Xolve SQL with run_sql (in process, or over Flight), and Xolve gives back rows, or REFUSED and why; the agent tells the model what Xolve said, and the model writes another query another way, which the agent runs. Answer: the model gives FINAL SQL, or CANNOT and why, and the agent gives the bench the answer and its trail. Score: the bench runs the answer's SQL and the reference in Xolve, and the answer is right if the two sets of rows match.">
+</picture>
+
 * **The task.** Eleven questions about the sales table, from "how many orders in each region?" to "how many orders above
   the average price in each region?". Each has a reference answer that Xolve works out itself; one (the median of each
   category) has none, because Xolve can't take a median in one statement, and the right answer is to say so. An agent's final SQL is run and its
