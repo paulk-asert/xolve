@@ -3978,7 +3978,7 @@ What the numbers mean:
 **What the spike found:**
 * **Hop's libraries are `provided`.** Hop's jars declare them that way, because its distribution
   brings them, so a build outside Hop names `hop-core` itself. Versions line up: Hop 2.20 uses
-  Parquet 1.18, Hadoop 3.5, Arrow 20 and Calcite 1.41, as Xolve does.
+  Parquet 1.18, Hadoop 3.5 and Arrow 20, as Xolve does, and Calcite 1.41, a release behind Xolve's 1.42.
 * **A Groovy plugin works,** with one catch: `BaseTransform`'s `log` field isn't reachable from a
   Groovy subclass (`isDetailed()` and `logDetailed()` are). `@CompileStatic` catches that at
   compile time.
@@ -4825,7 +4825,7 @@ one that could be compared: Xolve by itself refuses 29, such as products that mi
   (mended there since). So a query that has failed here is never given to it again;
 * in Xolve SQL: a condition on one side of a join, used above it, failed (TPC-H's q14), and so did a join with a side that can have no rows. Both are mended.
 
-The module needs JDK 25, and jitSQL in `~/.m2` (its `build.gradle` says how), so it is only built where that is there, and isn't published. jitSQL was made with Calcite 1.36, and runs here with 1.41.
+The module needs JDK 25, and jitSQL in `~/.m2` (its `build.gradle` says how), so it is only built where that is there, and isn't published. jitSQL was made with Calcite 1.36, and runs here with 1.42.
 
 ## 5zze. Built: Apache Druid as the serving layer, through Apache Polaris (`xolve-druid`)
 

@@ -566,19 +566,16 @@ class XolveSql {
                     types.createTypeWithNullability(types.createSqlType(SqlTypeName.BIGINT), argument.nullable) : super.deriveSumType(types, argument)
         }
 
-        // a TIMESTAMP has microseconds (Calcite's own runtime stops at milliseconds)
+        // a TIMESTAMP has microseconds (Calcite's own runtime stops at milliseconds); a DECIMAL is wide enough that none
+        // loses its places, though what is computed has to fit 64 bits besides
         @Override
-        int getMaxPrecision(SqlTypeName type) { type in TIMES ? 6 : super.getMaxPrecision(type) }
+        int getMaxPrecision(SqlTypeName type) { type in TIMES ? 6 : type == SqlTypeName.DECIMAL ? 38 : super.getMaxPrecision(type) }
+
+        @Override
+        int getMaxScale(SqlTypeName type) { type == SqlTypeName.DECIMAL ? 38 : super.getMaxScale(type) }
 
         @Override
         int getDefaultPrecision(SqlTypeName type) { type in TIMES ? 6 : super.getDefaultPrecision(type) }
-
-        // types wide enough that none loses a decimal's places; what is computed has to fit 64 bits besides
-        @Override
-        int getMaxNumericPrecision() { 38 }
-
-        @Override
-        int getMaxNumericScale() { 38 }
 
         // a CAST to fewer places rounds, as in most engines, and as Xolve's does
         @Override

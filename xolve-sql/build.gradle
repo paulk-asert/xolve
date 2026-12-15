@@ -21,7 +21,7 @@ plugins {
 
 // SQL for Xolve: Apache Calcite parses, validates and plans; Xolve translates the logical plan
 // (RelNode / RexNode) into its own Query and runs it
-def calciteVersion = '1.41.0'
+def calciteVersion = '1.42.0'
 
 repositories { mavenCentral() }
 
