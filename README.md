@@ -31,7 +31,7 @@ it, and [PITCH.md](PITCH.md) says why Apache projects might care.
 **Status:** Xolve is an experimental prototype, exploring a Velox-style shared execution layer for the JVM. It is not production hardened.
 
 **Currently supported**: Apache Airflow, Arrow (including Flight SQL), Beam, Calcite, Celeborn, DataFusion, DataSketches, DolphinScheduler,
-Doris, Flink, Fluss, Gluten, Groovy, Hamilton, Hop, Iceberg, Ignite, Kafka, Kyuubi, OpenDAL, ORC, Ossie, Paimon, Parquet, Pinot, Sedona, Spark,
+Doris, Flink, Fluss, Gluten, Groovy, Hamilton, Hop, Iceberg, Ignite, Kafka, Kyuubi, OpenDAL, ORC, Ossie, Paimon, Parquet, Pinot, Polaris, Sedona, Spark,
 Superset and Wayang; and LangChain4j, Spring AI, the Model Context Protocol (MCP), jinfer, jitLLM, jitNN, jitSQL and TornadoVM.
 
 <picture>
@@ -122,7 +122,8 @@ answers exactly or refuses with the reason, Doris indexes and serves, and a loca
 
 - **Spatial, with JTS's answers:** OGC predicates under Wayang and Sedona, and row groups skipped by
   bounding box, 3 of 16 read in the test ([§5y](DESIGN.md#5y-built-spatial-predicates-the-subset-wayang-and-sedona-share)).
-- **Your data, where it lives:** Parquet, ORC, Iceberg, Paimon, Fluss log tables (read as Fluss's own Arrow
+- **Your data, where it lives:** Parquet, ORC, Iceberg (also through a catalog such as Polaris, each table read with
+  the keys the catalog gives for it, [§5m](DESIGN.md#5m-built-apache-iceberg-tables-xolve-iceberg)), Paimon, Fluss log tables (read as Fluss's own Arrow
   batches, [§5zi](DESIGN.md#5zi-built-apache-fluss-log-tables-xolve-fluss)), Ignite caches (queried on the nodes that hold
   them, a spike, [§5zza](DESIGN.md#5zza-built-a-spike-apache-ignite-2-with-xolve-and-jitnn-on-its-nodes-xolve-ignite)) and object stores through OpenDAL. Row-group
   pruning read 1 of 12 groups, 9 ms against 24 ms ([§5w](DESIGN.md#5w-built-parquet-row-group-pruning)), and four parallel writers
@@ -309,7 +310,7 @@ Apache DataFusion Java as a peer engine:
 ./gradlew startupLib                   # jars for a JDK 25 AOT cache; with -Dxolve.kernelCache=dir, a one-query process ~63% faster (DESIGN.md §5zd)
 ```
 
-Storage: Apache Iceberg, Apache Paimon, Apache Fluss, Apache Ignite, object stores through Apache OpenDAL (Apache ORC: `./gradlew :xolve-orc:test`):
+Storage: Apache Iceberg (and its catalogs, Apache Polaris among them), Apache Paimon, Apache Fluss, Apache Ignite, object stores through Apache OpenDAL (Apache ORC: `./gradlew :xolve-orc:test`):
 
 ```
 ./gradlew :xolve-opendal:test -Dxolve.s3.endpoint=http://127.0.0.1:9000   # Xolve over S3 (a local S3 server in Docker, see DESIGN.md §5p)
