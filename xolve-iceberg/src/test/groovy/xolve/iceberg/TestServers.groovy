@@ -1,0 +1,267 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package xolve.iceberg
+
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import org.apache.iceberg.catalog.Namespace
+import org.apache.iceberg.catalog.TableIdentifier
+import org.apache.iceberg.exceptions.AlreadyExistsException
+import org.apache.iceberg.exceptions.NoSuchNamespaceException
+import org.apache.iceberg.exceptions.NoSuchTableException
+import org.apache.iceberg.inmemory.InMemoryCatalog
+import org.apache.iceberg.rest.CatalogHandlers
+import org.apache.iceberg.rest.RESTCatalogProperties
+import org.apache.iceberg.rest.credentials.ImmutableCredential
+import org.apache.iceberg.rest.requests.CreateNamespaceRequest
+import org.apache.iceberg.rest.requests.CreateTableRequest
+import org.apache.iceberg.rest.requests.UpdateTableRequest
+import org.apache.iceberg.rest.responses.ConfigResponse
+import org.apache.iceberg.rest.responses.LoadTableResponse
+
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+
+/** Servers in the test's own JVM, on localhost, with credentials they make up: nothing needs an account, or leaves the machine. */
+class TestServers {
+    /** a key for the objects under one prefix, until it expires */
+    static class Key {
+        String id, secret, token, prefix
+        long expires
+    }
+
+    static HttpServer serve(Closure<?> handler) {
+        def server = HttpServer.create(new InetSocketAddress(InetAddress.loopbackAddress, 0), 0)
+        server.executor = Executors.newCachedThreadPool { Runnable r -> new Thread(r).tap { daemon = true } }
+        server.createContext('/') { HttpExchange x ->
+            try {
+                handler.call(x)
+            } catch (Throwable t) {
+                t.printStackTrace()
+                answer(x, 500, "$t".getBytes('UTF-8'))
+            } finally {
+                x.close()
+            }
+        }
+        server.start()
+        server
+    }
+
+    static void answer(HttpExchange x, int status, byte[] body = new byte[0], Map<String, String> headers = [:]) {
+        headers.each { k, v -> x.responseHeaders.set(k, v) }
+        if (x.requestMethod == 'HEAD' || status == 204) {
+            x.sendResponseHeaders(status, -1)
+            return
+        }
+        x.sendResponseHeaders(status, body.length ?: -1)
+        if (body.length) x.responseBody.write(body)
+    }
+
+    static Map<String, String> query(HttpExchange x) {
+        (x.requestURI.rawQuery ?: '').split('&').findAll { it }.collectEntries {
+            def kv = it.split('=', 2)
+            [URLDecoder.decode(kv[0], 'UTF-8'), kv.length > 1 ? URLDecoder.decode(kv[1], 'UTF-8') : '']
+        }
+    }
+
+    /**
+     * As much of S3 as reading and writing objects needs, the bucket in the path. Each request has to name a key it knows, with
+     * the key's session token, before it expires, for an object the key is for. (The signature isn't worked out again.)
+     */
+    static class S3 implements Closeable {
+        final Map<String, byte[]> objects = new ConcurrentHashMap<>()
+        final Map<String, Key> keys = new ConcurrentHashMap<>()
+        private final Map<String, Map<Integer, byte[]>> uploads = new ConcurrentHashMap<>()
+        /** the key ids that read something, in order, and why requests were refused */
+        final List<String> readWith = new CopyOnWriteArrayList<>(), refusals = new CopyOnWriteArrayList<>()
+        private final HttpServer server = serve(this.&handle)
+
+        String getEndpoint() { "http://127.0.0.1:${server.address.port}" }
+
+        private String refusal(HttpExchange x, String object) {
+            def id = (x.requestHeaders.getFirst('Authorization') ?: '') =~ /Credential=([^\/]+)\//
+            if (!id.find()) return 'no credentials'
+            def key = keys[id.group(1)]
+            if (key == null) return "no key ${id.group(1)}"
+            if (x.requestHeaders.getFirst('x-amz-security-token') != key.token) return "the token isn't $key.id's"
+            if (System.currentTimeMillis() >= key.expires) return "$key.id has expired"
+            object.startsWith(key.prefix) ? null : "$key.id is for $key.prefix, not $object"
+        }
+
+        private void handle(HttpExchange x) {
+            String object = 's3:/' + x.requestURI.path
+            def q = query(x)
+            byte[] sent = x.requestBody.bytes
+            String no = refusal(x, object)
+            if (no != null) {
+                refusals << no
+                answer(x, 403, "<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code><Message>$no</Message></Error>".getBytes('UTF-8'), ['Content-Type': 'application/xml'])
+                return
+            }
+            switch (x.requestMethod) {
+                case 'PUT':
+                    if (q.uploadId) uploads[q.uploadId][q.partNumber as int] = sent else objects[object] = sent
+                    answer(x, 200, new byte[0], [ETag: '"1"'])
+                    break
+                case 'POST':
+                    if (q.containsKey('uploads')) {
+                        String id = UUID.randomUUID()
+                        uploads[id] = new ConcurrentHashMap<>()
+                        answer(x, 200, "<InitiateMultipartUploadResult><Bucket>b</Bucket><Key>k</Key><UploadId>$id</UploadId></InitiateMultipartUploadResult>".getBytes('UTF-8'))
+                    } else {
+                        def whole = new ByteArrayOutputStream()
+                        uploads.remove(q.uploadId).sort { it.key }.each { whole.write(it.value) }
+                        objects[object] = whole.toByteArray()
+                        answer(x, 200, '<CompleteMultipartUploadResult><Bucket>b</Bucket><Key>k</Key><ETag>"1"</ETag></CompleteMultipartUploadResult>'.getBytes('UTF-8'))
+                    }
+                    break
+                case 'DELETE':
+                    objects.remove(object)
+                    answer(x, 204)
+                    break
+                default:
+                    byte[] all = objects[object]
+                    if (all == null) {
+                        answer(x, 404, '<?xml version="1.0"?><Error><Code>NoSuchKey</Code><Message>no such object</Message></Error>'.getBytes('UTF-8'))
+                        break
+                    }
+                    readWith << ((x.requestHeaders.getFirst('Authorization') =~ /Credential=([^\/]+)\//)[0][1] as String)
+                    Map<String, String> headers = [ETag: '"1"', 'Last-Modified': 'Tue, 15 Dec 2026 00:00:00 GMT', 'Accept-Ranges': 'bytes']
+                    def range = (x.requestHeaders.getFirst('Range') ?: '') =~ /bytes=(\d+)-(\d*)/
+                    if (x.requestMethod == 'HEAD') {
+                        answer(x, 200, all, headers + ['Content-Length': "$all.length".toString()])
+                    } else if (range.find()) {
+                        int from = range.group(1) as int, to = range.group(2) ? Math.min(range.group(2) as int, all.length - 1) : all.length - 1
+                        answer(x, 206, Arrays.copyOfRange(all, from, to + 1), headers + ['Content-Range': "bytes $from-$to/$all.length".toString()])
+                    } else {
+                        answer(x, 200, all, headers)
+                    }
+            }
+        }
+
+        void close() { server.stop(0) }
+    }
+
+    /**
+     * An Iceberg REST catalog: Iceberg's own handlers for one, over its in-memory catalog. A client signs in for a token, and each
+     * time it loads a table it is given a new key for that table's files, when there is an {@link S3} to have one for.
+     */
+    static class Rest implements Closeable {
+        final InMemoryCatalog catalog = new InMemoryCatalog()
+        final S3 s3
+        /** how long a key lasts, in milliseconds */
+        volatile long lifetime = 3_600_000L
+        /** whether a key comes with the place it is for (as Iceberg 1.7 on has it), or among the table's settings, as before */
+        volatile boolean withPrefix = true
+        /** tables that the client may not load */
+        final Set<String> forbidden = ConcurrentHashMap.newKeySet()
+        /** whether the client may list namespaces and tables */
+        volatile boolean lists = true
+        /** the tables loaded, in order, with the key given for each */
+        final List<String> loaded = new CopyOnWriteArrayList<>()
+        final Map<String, List<Key>> given = new ConcurrentHashMap<>()
+        private final AtomicInteger made = new AtomicInteger()
+        private final mapper
+        private final HttpServer server
+
+        Rest(String warehouse, S3 s3 = null) {
+            this.s3 = s3
+            catalog.initialize('test', [warehouse: warehouse])
+            // how the specification's JSON is written: Iceberg's, which it keeps to its package
+            def m = Class.forName('org.apache.iceberg.rest.RESTObjectMapper').getDeclaredMethod('mapper')
+            m.accessible = true
+            mapper = m.invoke(null)
+            server = serve(this.&handle)
+        }
+
+        String getUri() { "http://127.0.0.1:${server.address.port}" }
+
+        private void json(HttpExchange x, Object body, int status = 200) {
+            answer(x, status, mapper.writeValueAsBytes(body), ['Content-Type': 'application/json'])
+        }
+
+        private void error(HttpExchange x, int status, String type, String message) { json(x, [error: [message: message, type: type, code: status]], status) }
+
+        private void handle(HttpExchange x) {
+            byte[] sent = x.requestBody.bytes
+            List<String> at = x.requestURI.rawPath.split('/').findAll { it }.collect { URLDecoder.decode(it, 'UTF-8') }
+            def q = query(x)
+            if (at == ['v1', 'oauth', 'tokens']) {
+                def form = new String(sent, 'UTF-8')
+                if (!form.contains('client_id=me') || !form.contains('client_secret=secret')) { json(x, [error: 'invalid_client', error_description: 'who?'], 401); return }
+                json(x, [access_token: 'a-token', token_type: 'bearer', expires_in: 3600, issued_token_type: 'urn:ietf:params:oauth:token-type:access_token'])
+                return
+            }
+            if (x.requestHeaders.getFirst('Authorization') != 'Bearer a-token') { error(x, 401, 'NotAuthorizedException', 'no token'); return }
+            if (at == ['v1', 'config']) { json(x, ConfigResponse.builder().build()); return }
+            try {
+                route(x, at.drop(1), q, sent)
+            } catch (NoSuchTableException | NoSuchNamespaceException e) {
+                error(x, 404, e.class.simpleName, e.message)
+            } catch (AlreadyExistsException e) {
+                error(x, 409, e.class.simpleName, e.message)
+            }
+        }
+
+        private void route(HttpExchange x, List<String> at, Map<String, String> q, byte[] sent) {
+            String method = x.requestMethod
+            def ns = at.size() > 1 ? Namespace.of(at[1].split('\u001f')) : null
+            def id = at.size() > 3 ? TableIdentifier.of(ns, at[3]) : null
+            if (!lists && method == 'GET' && at.size() in [1, 3]) {
+                error(x, 403, 'ForbiddenException', 'you may not list')
+            } else if (at.size() == 1) {
+                if (method == 'POST') json(x, CatalogHandlers.createNamespace(catalog, mapper.readValue(sent, CreateNamespaceRequest)))
+                else json(x, CatalogHandlers.listNamespaces(catalog, q.parent ? Namespace.of(q.parent.split('\u001f')) : Namespace.empty()))
+            } else if (at.size() == 2) {
+                json(x, CatalogHandlers.loadNamespace(catalog, ns))
+            } else if (at.size() == 3) {
+                if (method == 'POST') json(x, table(x, CatalogHandlers.createTable(catalog, ns, mapper.readValue(sent, CreateTableRequest)), TableIdentifier.of(ns, 'new')))
+                else json(x, CatalogHandlers.listTables(catalog, ns))
+            } else if (at.size() == 4) {
+                if (method == 'POST') json(x, table(x, CatalogHandlers.updateTable(catalog, id, mapper.readValue(sent, UpdateTableRequest)), id))
+                else if (id.toString() in forbidden) error(x, 403, 'ForbiddenException', "you may not read $id")
+                else {
+                    loaded << id.toString()
+                    json(x, table(x, CatalogHandlers.loadTable(catalog, id, RESTCatalogProperties.SnapshotMode.ALL), id))
+                }
+            } else {
+                answer(x, 204)                     // metrics
+            }
+        }
+
+        /** the answer with a key for the table's files, if the client asks to have them that way */
+        private LoadTableResponse table(HttpExchange x, LoadTableResponse r, TableIdentifier id) {
+            if (s3 == null || x.requestHeaders.getFirst('X-Iceberg-Access-Delegation') != 'vended-credentials') return r
+            int n = made.incrementAndGet()
+            def key = new Key(id: "KEY$n", secret: "secret$n", token: "token$n", prefix: r.tableMetadata().location() + '/', expires: System.currentTimeMillis() + lifetime)
+            s3.keys[key.id] = key
+            given.computeIfAbsent(id.toString()) { new CopyOnWriteArrayList<>() } << key
+            Map<String, String> settings = ['s3.access-key-id': key.id, 's3.secret-access-key': key.secret, 's3.session-token': key.token,
+                                            's3.session-token-expires-at-ms': "$key.expires".toString()]
+            def b = LoadTableResponse.builder().withTableMetadata(r.tableMetadata())
+                    .addAllConfig(['s3.endpoint': s3.endpoint, 's3.path-style-access': 'true', 'client.region': 'us-west-2'] + (withPrefix ? [:] : settings))
+            if (withPrefix) b.addCredential(ImmutableCredential.builder().prefix(key.prefix).config(settings).build())
+            b.build()
+        }
+
+        void close() {
+            server.stop(0)
+            catalog.close()
+        }
+    }
+}

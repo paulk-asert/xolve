@@ -23,14 +23,36 @@ import java.nio.file.*
 import java.nio.file.attribute.UserPrincipalLookupService
 import java.nio.file.spi.FileSystemProvider
 import java.util.concurrent.atomic.AtomicLong
+import java.util.function.Supplier
 
 /** One bucket (container, root...) of one OpenDAL service, as a java.nio.file.FileSystem. */
 @CompileStatic
 class OpenDalFileSystem extends FileSystem {
     final OpenDalFileSystemProvider provider
     final String authority
-    final AsyncOperator async
-    final Operator operator
+
+    /** OpenDAL's operator for one set of credentials */
+    @CompileStatic
+    private static class Connection {
+        final AsyncOperator async
+        final Operator operator
+        /** when the credentials expire, in milliseconds since 1970, and when to renew them; 0: they last */
+        final long expires, renewAt
+
+        Connection(AsyncOperator async, long expires) {
+            this.async = async
+            this.operator = async.blocking()
+            this.expires = expires
+            long now = System.currentTimeMillis()
+            this.renewAt = expires == 0L ? 0L : now + ((expires - now) * 4L).intdiv(5)
+        }
+    }
+
+    private volatile Connection connection
+    /** those before it: a read that has begun may still use one, so they are closed with the file system */
+    private final List<Connection> replaced = []
+    private final Supplier<Map<String, ?>> renew
+    private final boolean shared
     /** ranged reads and bytes read, for tests and demos */
     final AtomicLong reads = new AtomicLong(), bytesRead = new AtomicLong()
     private volatile boolean open = true
@@ -47,7 +69,7 @@ class OpenDalFileSystem extends FileSystem {
         String k = "$key@$size#$start".toString()
         byte[] t = tails[k]
         if (t == null) {
-            t = operator.read(key, start, size - start)
+            t = getOperator().read(key, start, size - start)
             reads.incrementAndGet()
             bytesRead.addAndGet(t.length)
             tails[k] = t
@@ -55,11 +77,36 @@ class OpenDalFileSystem extends FileSystem {
         t
     }
 
-    OpenDalFileSystem(OpenDalFileSystemProvider provider, String authority, AsyncOperator async) {
+    OpenDalFileSystem(OpenDalFileSystemProvider provider, String authority, Map<String, ?> env) {
         this.provider = provider
         this.authority = authority
-        this.async = async
-        this.operator = async.blocking()
+        this.shared = env?.get(OpenDalFileSystemProvider.PRIVATE) != true
+        this.renew = (Supplier<Map<String, ?>>) env?.get(OpenDalFileSystemProvider.RENEW)
+        this.connection = connect(env)
+    }
+
+    private Connection connect(Map<String, ?> env) {
+        def expires = (Number) env?.get(OpenDalFileSystemProvider.EXPIRES)
+        new Connection(provider.operator(authority, env), expires == null ? 0L : expires.longValue())
+    }
+
+    /** OpenDAL's operator, with credentials that have time left: they are renewed when a fifth of theirs is */
+    Operator getOperator() {
+        def c = connection
+        if (c.renewAt == 0L || renew == null || System.currentTimeMillis() < c.renewAt) return c.operator
+        synchronized (replaced) {
+            if (connection.is(c)) {
+                try {
+                    def next = connect(renew.get())
+                    replaced.add(c)
+                    connection = next
+                } catch (RuntimeException e) {
+                    // the old ones do for now, and the next read tries again
+                    if (System.currentTimeMillis() >= c.expires) throw e
+                }
+            }
+            return connection.operator
+        }
     }
 
     FileSystemProvider provider() { provider }
@@ -67,9 +114,14 @@ class OpenDalFileSystem extends FileSystem {
     void close() {
         if (!open) return
         open = false
-        provider.forget(authority)
-        operator.close()
-        async.close()
+        if (shared) provider.forget(authority)
+        synchronized (replaced) {
+            for (Connection c : replaced + [connection]) {
+                c.operator.close()
+                c.async.close()
+            }
+            replaced.clear()
+        }
     }
 
     boolean isOpen() { open }

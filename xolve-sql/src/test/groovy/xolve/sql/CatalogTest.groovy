@@ -39,11 +39,15 @@ class CatalogTest {
         int growth = 0
         List<String> asked = []
 
+        /** false: a client that may read tables and not list them */
+        boolean lists = true
+
         List<String> namespaces(List<String> parent) {
+            if (!lists) return null
             rows.keySet().findAll { it.size() > parent.size() + 1 && it.take(parent.size()) == parent }.collect { it[parent.size()] }.unique()
         }
 
-        List<String> tables(List<String> namespace) { rows.keySet().findAll { it.size() == namespace.size() + 1 && it.take(namespace.size()) == namespace }*.last() }
+        List<String> tables(List<String> namespace) { !lists ? null : rows.keySet().findAll { it.size() == namespace.size() + 1 && it.take(namespace.size()) == namespace }*.last() }
 
         FileTable table(List<String> namespace, String name) {
             def id = namespace + [name]
@@ -90,6 +94,15 @@ class CatalogTest {
         assertThrows(IllegalArgumentException) { sql.use('pond') }
         sql.use()
         assert assertThrows(Exception) { count('orders') }.message.contains('orders')
+        assertThrows(Exception) { count('lake.sales.nothing') }
+    }
+
+    @Test
+    void whatMayNotBeListedCanStillBeNamed() {
+        lake.lists = false
+        assert count('lake.sales.orders') == 10 && count('lake.sales.eu.orders') == 5
+        sql.use('lake', 'sales')
+        assert count('orders') == 10
         assertThrows(Exception) { count('lake.sales.nothing') }
     }
 

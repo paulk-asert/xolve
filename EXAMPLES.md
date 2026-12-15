@@ -749,6 +749,16 @@ Iceberg reads it after columns are renamed, dropped, added or widened. Rows dele
 vectors, and v2's position delete files) are left out; equality deletes are refused, with the reason,
 rather than read wrongly. [§5m](DESIGN.md#5m-built-apache-iceberg-tables-xolve-iceberg)
 
+Tables can come from a catalog too, Apache Polaris or any with Iceberg's REST API. Each query asks it for the table, and each
+table's files are read with the short-lived S3 keys the catalog gives for that table alone, renewed as they run out:
+
+```groovy
+def lake = IcebergCatalog.polaris('http://localhost:8181/api/catalog', 'lake', 'client-id:client-secret')
+new XolveSql().catalog('lake', lake).use('lake', 'shop')
+        .execute('SELECT region, COUNT(*) AS n FROM sales GROUP BY region')
+```
+[§5m](DESIGN.md#5m-built-apache-iceberg-tables-xolve-iceberg)
+
 ### Apache Kafka, through Iceberg
 
 ```properties

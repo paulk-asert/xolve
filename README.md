@@ -314,6 +314,7 @@ Storage: Apache Iceberg, Apache Paimon, Apache Fluss, Apache Ignite, object stor
 ```
 ./gradlew :xolve-opendal:test -Dxolve.s3.endpoint=http://127.0.0.1:9000   # Xolve over S3 (a local S3 server in Docker, see DESIGN.md §5p)
 ./gradlew :xolve-iceberg:icebergDemo -Pargs="rows=2000000"   # SQL over an Iceberg table, pruned, against Iceberg's own reader
+./gradlew :xolve-iceberg:test --tests '*PolarisTest' -Dxolve.polaris=http://127.0.0.1:8181 -Dxolve.polaris.s3=http://127.0.0.1:19000   # against Apache Polaris (DESIGN.md §5m)
 ./gradlew :xolve-paimon:paimonDemo -Pargs="rows=2000000"     # the same over a Paimon table, against Paimon's own reader
 ./gradlew :xolve-fluss:flussDemo                              # a Fluss log table (in-process cluster): Xolve over its Arrow batches, against its row scanner
 ./gradlew :xolve-ossie:test                                   # Ossie's wide table compliance suite, 61 cases

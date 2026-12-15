@@ -1099,9 +1099,50 @@ about 10 long.
 
 Reading the deletion vectors is part of loading the table, for Xolve, and isn't in its times.
 
+**Tables of a catalog** (`IcebergCatalog`): Apache Polaris, or any catalog with Iceberg's REST API, or one of Iceberg's
+own (Hive, JDBC, Glue) once opened.
+
+```groovy
+def lake = IcebergCatalog.polaris('http://localhost:8181/api/catalog', 'lake', 'client-id:client-secret')
+lake.load('shop.sales').query('region == 3').execute()
+new XolveSql().catalog('lake', lake).execute('SELECT region, COUNT(*) FROM lake.shop.sales GROUP BY region')
+```
+
+* **The catalog decides who may read what.** SQL asks it for a table each time a query names one (§5h), so a table that
+  is no longer to be read isn't, and each query has the current snapshot. A table that hasn't changed since (the same
+  metadata file) isn't planned again, nor its files' footers read again.
+* **Each table has keys of its own.** A REST catalog can hand out short-lived S3 keys for a table's files
+  (`X-Iceberg-Access-Delegation: vended-credentials`, which Xolve asks for). `PathFileIO`, Iceberg's `FileIO` over
+  java.nio paths, gives those keys a private OpenDAL file system (§5p): no URI leads to it, and other tables in the
+  same bucket have their own. It asks the catalog for new keys when four fifths of their time has gone, and a
+  read already under way keeps the old ones. Iceberg's metadata is read the same way, so no AWS SDK is needed.
+* **A table's files are read with its keys or not at all.** A table whose metadata names files that its keys aren't
+  for is refused, rather than read with whatever keys the machine has. That would let whoever writes the metadata read
+  what the machine can.
+* **A client that may read a table but not list namespaces** (a common grant in Polaris) can still name it.
+  Calcite asks whether each part of a name is a namespace before it asks for a table, so where a catalog won't say,
+  a name is a namespace unless there is a table of that name.
+* Tables on the local disk work too (`file:` locations), with no keys.
+
+`IcebergCatalogTest` runs against servers in the test's own JVM: an Iceberg REST catalog (Iceberg's own handlers over its
+in-memory catalog) that hands out made-up keys for each table, and an S3 that refuses a key that is unknown, expired,
+or for another table's files. Without the account a real store needs, it checks that each table reads with its own key,
+that keys are renewed while a table is read for longer than they last, that a key that can't be renewed fails with the
+catalog's reason, that each query has the table as it is now, and that a client that can't list can still name tables.
+`PolarisTest` does it against Apache Polaris 1.9.1 itself, with RustFS as its S3, both on localhost with made-up keys:
+a principal that may read one table reads it and is refused the others, and its keys don't write.
+
+```
+polaris-bin-1.9.1/bin/server           # with POLARIS_BOOTSTRAP_CREDENTIALS=POLARIS,root,s3cr3t, and AWS_ACCESS_KEY_ID and so on as RustFS has them
+rustfs /tmp/data                       # with RUSTFS_ACCESS_KEY, RUSTFS_SECRET_KEY and RUSTFS_ADDRESS=127.0.0.1:19000, then a bucket xolve-lake
+./gradlew :xolve-iceberg:test --tests '*PolarisTest' -Dxolve.polaris=http://127.0.0.1:8181 -Dxolve.polaris.s3=http://127.0.0.1:19000
+```
+
 **Not done:** equality deletes, columns of
 types the scan doesn't decode (nested and binary ones: left out of SQL tables, refused when
-a query reads one), and Iceberg's REST or other catalogs.
+a query reads one), keys for stores other than S3 (GCS and Azure tables are read with the
+keys the machine has), writing query results to a catalog's tables, and Polaris's generic
+tables (Paimon, Delta, Parquet), for which it hands out no keys.
 
 ## 5n. Built: Apache DataFusion Java as a peer engine (`xolve-datafusion/`)
 

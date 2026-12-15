@@ -80,6 +80,15 @@ class XolveIceberg {
 
     private XolveIceberg(Table table, String location) { this.table = table; this.location = location }
 
+    /** a table that Iceberg has opened: one of a catalog's, say ({@link IcebergCatalog}) */
+    XolveIceberg(Table table) { this(table, table.location()) }
+
+    /** where one of the table's files is: read with the table's own credentials, if its catalog gave it any */
+    private Path pathOf(String location) {
+        if (table.io() instanceof PathFileIO) return ((PathFileIO) table.io()).path(location)
+        Path.of(URI.create(location.startsWith('/') ? 'file:' + location : location))
+    }
+
     static XolveIceberg load(String location) {
         new XolveIceberg(new HadoopTables(new Configuration()).load(location), location)
     }
@@ -122,7 +131,7 @@ class XolveIceberg {
                     throw new RexToXolve.Refused("${task.file().location()} has ${equality.size()} equality delete file(s): only deletes by position are supported " +
                             "(compacting the table's data files applies them)")
                 }
-                def path = Path.of(URI.create(task.file().location().startsWith('/') ? 'file:' + task.file().location() : task.file().location()))
+                def path = pathOf(task.file().location())
                 files[path] = partitionValues(task)
                 locations[path] = task.file().location()
                 if (task.deletes()) deletes[path] = task.deletes()
@@ -237,7 +246,7 @@ class XolveIceberg {
         IcebergSqlTable(XolveIceberg iceberg) { this(iceberg, iceberg.plan()) }
 
         private IcebergSqlTable(XolveIceberg iceberg, Planned planned) {
-            super(Path.of(iceberg.location), planned.files)
+            super(iceberg.table.io() instanceof PathFileIO ? iceberg.pathOf(iceberg.location) : Path.of(iceberg.location), planned.files)
             this.iceberg = iceberg
             this.planned = planned
         }

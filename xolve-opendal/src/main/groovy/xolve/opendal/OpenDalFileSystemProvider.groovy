@@ -41,12 +41,22 @@ import java.util.concurrent.ConcurrentHashMap
  * credentials can also come from where OpenDAL itself looks (for S3: the AWS environment variables
  * and profiles).
  * <p>
+ * Three more keys of the env map are Xolve's own, for credentials made for one table, as Iceberg catalogs hand them out:
+ * {@link #PRIVATE}, {@link #EXPIRES} and {@link #RENEW}.
+ * <p>
  * Reads: a channel's positioned reads are ranged reads (Parquet reads a column chunk in one), with
  * small reads rounded up to {@code xolve.opendal.readAhead} bytes (default 4 MB). Writes stream to
  * one object. Directories are prefixes.
  */
 @CompileStatic
 abstract class OpenDalFileSystemProvider extends FileSystemProvider {
+    /** true: a file system of the caller's own, with its own configuration. No URI leads to it, and a bucket can have any number */
+    static final String PRIVATE = 'xolve.private'
+    /** when the credentials expire, in milliseconds since 1970 */
+    static final String EXPIRES = 'xolve.expires'
+    /** a {@code Supplier<Map<String, ?>>} of the configuration with new credentials, and when those expire */
+    static final String RENEW = 'xolve.renew'
+
     private final Map<String, OpenDalFileSystem> systems = new ConcurrentHashMap<>()
 
     /** OpenDAL's name for the service */
@@ -59,12 +69,13 @@ abstract class OpenDalFileSystemProvider extends FileSystemProvider {
         Map<String, String> c = new LinkedHashMap<>(fromAuthority(authority))
         String prefix = "xolve.opendal.${scheme}.".toString()
         System.properties.each { k, v -> if (k.toString().startsWith(prefix)) c[k.toString().substring(prefix.length())] = v.toString() }
-        env?.each { k, v -> if (v != null) c[k] = v.toString() }
+        env?.each { k, v -> if (v != null && !k.startsWith('xolve.')) c[k] = v.toString() }
         c
     }
 
     FileSystem newFileSystem(URI uri, Map<String, ?> env) {
         String authority = uri.authority ?: ''
+        if (env?.get(PRIVATE) == true) return new OpenDalFileSystem(this, authority, env)
         if (systems.containsKey(authority)) throw new FileSystemAlreadyExistsException(uri.toString())
         create(authority, env)
     }
@@ -72,10 +83,13 @@ abstract class OpenDalFileSystemProvider extends FileSystemProvider {
     private synchronized OpenDalFileSystem create(String authority, Map<String, ?> env) {
         def existing = systems[authority]
         if (existing != null) return existing
-        def op = AsyncOperator.of(service(), config(authority, env)).layer(RetryLayer.builder().build())
-        def fs = new OpenDalFileSystem(this, authority, op)
+        def fs = new OpenDalFileSystem(this, authority, env)
         systems[authority] = fs
         fs
+    }
+
+    AsyncOperator operator(String authority, Map<String, ?> env) {
+        AsyncOperator.of(service(), config(authority, env)).layer(RetryLayer.builder().build())
     }
 
     void forget(String authority) { systems.remove(authority) }

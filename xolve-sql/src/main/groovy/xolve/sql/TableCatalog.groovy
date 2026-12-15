@@ -30,10 +30,10 @@ import org.apache.calcite.schema.lookup.Named
  */
 @CompileStatic
 interface TableCatalog {
-    /** the namespaces in one ({@code []}: the top ones), by their own names */
+    /** the namespaces in one ({@code []}: the top ones), by their own names; null if they may not be listed, as tables in them may still be read */
     List<String> namespaces(List<String> parent)
 
-    /** the names of the tables in a namespace */
+    /** the names of the tables in a namespace; null if they may not be listed */
     List<String> tables(List<String> namespace)
 
     /** a table as it is now, or null if there is none of that name */
@@ -76,7 +76,7 @@ class CatalogSchema extends AbstractSchema {
             this.load = load
         }
 
-        private List<String> all() { (List<String>) once(what + 's', '', { list.call() }) }
+        private List<String> all() { (List<String>) once(what + 's', '', { list.call() }) ?: [] as List<String> }
 
         T get(String name) { (T) once(what, name, { load.call(name) }) }
 
@@ -101,7 +101,13 @@ class CatalogSchema extends AbstractSchema {
 
     Lookup<? extends Schema> subSchemas() {
         new Names<Schema>('namespace', { catalog.namespaces(namespace) },
-                { String name -> name in (List<String>) once('namespaces', '', { catalog.namespaces(namespace) }) ? (Schema) new CatalogSchema(catalog, namespace + [name], seen) : null })
+                { String name ->
+                    def there = (List<String>) once('namespaces', '', { catalog.namespaces(namespace) })
+                    // one that can't be listed is there unless a table has the name (Calcite asks for a namespace first): whether
+                    // there is a table in it of the name a query gives, the catalog will say
+                    boolean is = there == null ? tables().get(name) == null : name in there
+                    is ? (Schema) new CatalogSchema(catalog, namespace + [name], seen) : null
+                })
     }
 
     Schema snapshot(SchemaVersion version) { this }

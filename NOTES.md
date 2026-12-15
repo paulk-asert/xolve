@@ -410,6 +410,13 @@ roadmap item 11 has what Xolve would need.
   vavr-test and Zazr's zazr-test don't, and Zazr needs Java 25. Hegel is a beta with a native library (none for Intel
   Macs), so its version is pinned, and only the drawing of queries in `SparkRandomQueriesTest` depends on it.
 
+* *[§5m](DESIGN.md#5m-built-apache-iceberg-tables-xolve-iceberg): who may read a table may not be allowed to list what is around it.* In Polaris a grant on a table
+  doesn't let its holder list namespaces, and Calcite asks whether each part of a name is a namespace before it looks for a table.
+  The stand-in catalog of the first tests allowed everything; a real one found it.
+* *§5m: a catalog's keys are for one table.* Iceberg's credential prefixes are plain string prefixes, and Polaris gives one without a
+  trailing slash, so the table's own location has to match it too.
+* *§5h: Calcite keeps a schema's tables.* Its root schema caches them unless made without, which would have kept a catalog's table at its first snapshot.
+
 ## What changed, and when
 
 Answers that were wrong, and things that were refused or slow, with the day they were mended. [DESIGN.md](DESIGN.md) has only how they are now.

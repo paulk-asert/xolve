@@ -40,6 +40,8 @@ dependencies {
     implementation "org.apache.iceberg:iceberg-parquet:$icebergVersion"
     implementation "org.apache.iceberg:iceberg-data:$icebergVersion"
 
+    testRuntimeOnly project(':xolve-opendal')       // a catalog's tables on S3
+    testImplementation "org.apache.groovy:groovy-json:$groovyVersion"
     testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
@@ -50,6 +52,8 @@ def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--add-opens=java.
 tasks.named('test') {
     useJUnitPlatform()
     jvmArgs jvmFlags
+    // PolarisTest runs when there is one: -Dxolve.polaris=http://127.0.0.1:18181 -Dxolve.polaris.s3=http://127.0.0.1:19000
+    systemProperties System.properties.findAll { it.key.toString().startsWith('xolve.') }
 }
 
 tasks.register('printClasspath') {

@@ -69,7 +69,7 @@ Every module, in the groups of the [README's diagram](README.md#layout). The § 
 
 | Path | What |
 |---|---|
-| `xolve-iceberg/` | Apache Iceberg 1.12 tables: Iceberg plans and prunes the files, Xolve scans them, less the rows deleted by position; SQL over Iceberg tables, see DESIGN.md §5m |
+| `xolve-iceberg/` | Apache Iceberg 1.12 tables: Iceberg plans and prunes the files, Xolve scans them, less the rows deleted by position; SQL over Iceberg tables, and over a catalog's (Apache Polaris, any REST catalog) with each table's own S3 keys, see DESIGN.md §5m |
 | `xolve-paimon/` | Apache Paimon 2.1 tables: Paimon plans and prunes the splits, Xolve scans those that need no merge, deletion vectors applied; SQL over Paimon tables, see DESIGN.md §5zc |
 | `xolve-orc/` | Apache ORC files through ORC's Java library, under the same queries as Parquet (fused kernels, partitions by stripe) and as Xolve SQL tables (`OrcTable`), see DESIGN.md §5q |
 | `xolve-kafka/` | Apache Kafka, through Iceberg: Avro records in a topic, Apache Iceberg's Kafka Connect sink writing a table, Xolve querying it, see DESIGN.md §5zl |
