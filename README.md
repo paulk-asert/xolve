@@ -122,8 +122,8 @@ answers exactly or refuses with the reason, Doris indexes and serves, and a loca
 
 - **Spatial, with JTS's answers:** OGC predicates under Wayang and Sedona, and row groups skipped by
   bounding box, 3 of 16 read in the test ([§5y](DESIGN.md#5y-built-spatial-predicates-the-subset-wayang-and-sedona-share)).
-- **Your data, where it lives:** Parquet, ORC, Iceberg (also through a catalog such as Polaris, each table read with
-  the keys the catalog gives for it, [§5m](DESIGN.md#5m-built-apache-iceberg-tables-xolve-iceberg)), Paimon, Fluss log tables (read as Fluss's own Arrow
+- **Your data, where it lives:** Parquet, ORC, Iceberg (also through a catalog such as Polaris, each table read and
+  written with the keys the catalog gives for it, [§5m](DESIGN.md#5m-built-apache-iceberg-tables-xolve-iceberg)), Paimon, Fluss log tables (read as Fluss's own Arrow
   batches, [§5zi](DESIGN.md#5zi-built-apache-fluss-log-tables-xolve-fluss)), Ignite caches (queried on the nodes that hold
   them, a spike, [§5zza](DESIGN.md#5zza-built-a-spike-apache-ignite-2-with-xolve-and-jitnn-on-its-nodes-xolve-ignite)) and object stores through OpenDAL. Row-group
   pruning read 1 of 12 groups, 9 ms against 24 ms ([§5w](DESIGN.md#5w-built-parquet-row-group-pruning)), and four parallel writers

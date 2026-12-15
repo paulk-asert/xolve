@@ -221,6 +221,9 @@ class XolveIceberg {
         }
     }
 
+    /** the query's rows as a new snapshot of this table (see {@link IcebergWrites#append}) */
+    IcebergWrites.Appended append(Map<String, Object> options = [:], Query query) { IcebergWrites.append(table, query, options) }
+
     /** a Query over the files the filter needs, with the filter applied (Groovy syntax, as Query takes) */
     Query query(String filter = null, Long snapshotId = null) {
         Expr f = filter == null ? null : ExprParser.parse(filter)

@@ -415,6 +415,8 @@ roadmap item 11 has what Xolve would need.
   The stand-in catalog of the first tests allowed everything; a real one found it.
 * *§5m: a catalog's keys are for one table.* Iceberg's credential prefixes are plain string prefixes, and Polaris gives one without a
   trailing slash, so the table's own location has to match it too.
+* *§5m: Iceberg's scans leave out column statistics* unless asked to keep them (`includeColumnStats`), so a test of the
+  bounds a writer gave has to ask.
 * *§5h: Calcite keeps a schema's tables.* Its root schema caches them unless made without, which would have kept a catalog's table at its first snapshot.
 
 ## What changed, and when

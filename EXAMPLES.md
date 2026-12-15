@@ -757,6 +757,14 @@ def lake = IcebergCatalog.polaris('http://localhost:8181/api/catalog', 'lake', '
 new XolveSql().catalog('lake', lake).use('lake', 'shop')
         .execute('SELECT region, COUNT(*) AS n FROM sales GROUP BY region')
 ```
+
+And a query's rows go back as a new snapshot, partitioned as the table is, in files with the table's field ids and
+statistics, committed once:
+
+```groovy
+lake.create('shop.daily', Query.parquet('events').filter('amount > 50').project(region: 'region', amount: 'amount'),
+            partitionBy: ['region'])
+```
 [§5m](DESIGN.md#5m-built-apache-iceberg-tables-xolve-iceberg)
 
 ### Apache Kafka, through Iceberg

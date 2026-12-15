@@ -1124,6 +1124,31 @@ new XolveSql().catalog('lake', lake).execute('SELECT region, COUNT(*) FROM lake.
   a name is a namespace unless there is a table of that name.
 * Tables on the local disk work too (`file:` locations), with no keys.
 
+**Writing a query's rows into a table** (`IcebergWrites`) makes one new snapshot:
+
+```groovy
+lake.create('shop.daily', query, partitionBy: ['region'])     // a new table with the query's columns
+lake.append('shop.sales', query, parallel: 4)                 // or one that is there
+```
+
+* The query runs as `Query.write` runs it (§5v): split into runs of row groups, written side by side, a GROUP BY by one
+  writer. Each writer has a Parquet file open for each partition its rows are in (a table partitioned by its columns'
+  values; one partitioned by days, buckets and so on is refused for now), and starts another after `rowsPerFile`.
+* The files are where the table's location provider puts them, written with the table's keys, and carry the table's
+  field ids. Iceberg reads each footer back for the statistics its metadata keeps, so a later query is pruned as one
+  over Iceberg's own files is. Then one commit; nothing is seen before it, and if anything fails, the files written go.
+* Columns are matched by name and have to have the table's types: a FLOAT isn't written into an INT column, nor a
+  DOUBLE into a FLOAT one, without a word. An optional column the query leaves out is NULL; a required one has to be
+  there, and a NULL in it is refused as the rows are written.
+
+`IcebergWriteTest` writes through the in-JVM catalog and S3 above and reads back with Iceberg's own reader, which knows
+nothing of Xolve: a new partitioned table (each file in its partition, with its columns' bounds, so a query of one region
+reads its files only), an append to a table with a column left out, rows split across files and writers, an aggregate,
+string partitions, and the refusals: a wrong type, a missing column, an unknown one, a NULL in a required column, a key
+that may only read, and a commit the catalog refuses, none of which leaves a file behind. Dropping the field ids, the
+clean-up, the NULL check or the routing to partitions each makes it fail. `PolarisTest` writes a partitioned table through
+Polaris too, and a principal that may only read a table is refused an append to it.
+
 <!-- Drawn from docs/img/catalog-keys.json: docs/img/slim-archify.py says how to redraw it -->
 <picture>
   <source srcset="docs/img/catalog-keys.svg" media="(prefers-color-scheme: light)">
@@ -1147,8 +1172,9 @@ rustfs /tmp/data                       # with RUSTFS_ACCESS_KEY, RUSTFS_SECRET_K
 **Not done:** equality deletes, columns of
 types the scan doesn't decode (nested and binary ones: left out of SQL tables, refused when
 a query reads one), keys for stores other than S3 (GCS and Azure tables are read with the
-keys the machine has), writing query results to a catalog's tables, and Polaris's generic
-tables (Paimon, Delta, Parquet), for which it hands out no keys.
+keys the machine has), writing to tables partitioned by a transform (days, buckets) or with
+a sort order, overwriting (an `INSERT OVERWRITE` or a `MERGE`), SQL's `INSERT INTO`, and
+Polaris's generic tables (Paimon, Delta, Parquet), for which it hands out no keys.
 
 ## 5n. Built: Apache DataFusion Java as a peer engine (`xolve-datafusion/`)
 
@@ -1892,8 +1918,7 @@ back to the rows the query returns; parquet-java's own footer reader checks the 
 and codec. `OrcWriteTest` does the same for ORC, with ORC's reader checking the schema;
 `OpenDalTest` writes part files and a single file straight to OpenDAL's memory service.
 
-**Not done:** partitioned output (a directory per key value, Hive-style), Iceberg tables (appending
-a snapshot), ORC to object stores, and a Parquet writer that bypasses parquet-java's record API
+**Not done:** partitioned output (a directory per key value, Hive-style; Iceberg tables are, §5m), ORC to object stores, and a Parquet writer that bypasses parquet-java's record API
 (column by column from the Arrow buffers).
 
 ## 5w. Built: Parquet row-group pruning

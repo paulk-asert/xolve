@@ -43,6 +43,8 @@ class TestServers {
     static class Key {
         String id, secret, token, prefix
         long expires
+        /** whether it may write, as well as read */
+        boolean writes = true
     }
 
     static HttpServer serve(Closure<?> handler) {
@@ -100,7 +102,8 @@ class TestServers {
             if (key == null) return "no key ${id.group(1)}"
             if (x.requestHeaders.getFirst('x-amz-security-token') != key.token) return "the token isn't $key.id's"
             if (System.currentTimeMillis() >= key.expires) return "$key.id has expired"
-            object.startsWith(key.prefix) ? null : "$key.id is for $key.prefix, not $object"
+            if (!object.startsWith(key.prefix)) return "$key.id is for $key.prefix, not $object"
+            x.requestMethod in ['GET', 'HEAD'] || key.writes ? null : "$key.id may only read"
         }
 
         private void handle(HttpExchange x) {
@@ -168,8 +171,8 @@ class TestServers {
         volatile long lifetime = 3_600_000L
         /** whether a key comes with the place it is for (as Iceberg 1.7 on has it), or among the table's settings, as before */
         volatile boolean withPrefix = true
-        /** tables that the client may not load */
-        final Set<String> forbidden = ConcurrentHashMap.newKeySet()
+        /** tables that the client may not load, those it may only read, and those it may not commit to */
+        final Set<String> forbidden = ConcurrentHashMap.newKeySet(), readOnly = ConcurrentHashMap.newKeySet(), noCommits = ConcurrentHashMap.newKeySet()
         /** whether the client may list namespaces and tables */
         volatile boolean lists = true
         /** the tables loaded, in order, with the key given for each */
@@ -233,7 +236,8 @@ class TestServers {
                 if (method == 'POST') json(x, table(x, CatalogHandlers.createTable(catalog, ns, mapper.readValue(sent, CreateTableRequest)), TableIdentifier.of(ns, 'new')))
                 else json(x, CatalogHandlers.listTables(catalog, ns))
             } else if (at.size() == 4) {
-                if (method == 'POST') json(x, table(x, CatalogHandlers.updateTable(catalog, id, mapper.readValue(sent, UpdateTableRequest)), id))
+                if (method == 'POST' && id.toString() in noCommits) error(x, 403, 'ForbiddenException', "you may not change $id")
+                else if (method == 'POST') json(x, table(x, CatalogHandlers.updateTable(catalog, id, mapper.readValue(sent, UpdateTableRequest)), id))
                 else if (id.toString() in forbidden) error(x, 403, 'ForbiddenException', "you may not read $id")
                 else {
                     loaded << id.toString()
@@ -248,7 +252,8 @@ class TestServers {
         private LoadTableResponse table(HttpExchange x, LoadTableResponse r, TableIdentifier id) {
             if (s3 == null || x.requestHeaders.getFirst('X-Iceberg-Access-Delegation') != 'vended-credentials') return r
             int n = made.incrementAndGet()
-            def key = new Key(id: "KEY$n", secret: "secret$n", token: "token$n", prefix: r.tableMetadata().location() + '/', expires: System.currentTimeMillis() + lifetime)
+            def key = new Key(id: "KEY$n", secret: "secret$n", token: "token$n", prefix: r.tableMetadata().location() + '/', expires: System.currentTimeMillis() + lifetime,
+                    writes: !(id.toString() in readOnly))
             s3.keys[key.id] = key
             given.computeIfAbsent(id.toString()) { new CopyOnWriteArrayList<>() } << key
             Map<String, String> settings = ['s3.access-key-id': key.id, 's3.secret-access-key': key.secret, 's3.session-token': key.token,

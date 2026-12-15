@@ -23,6 +23,9 @@ import org.apache.iceberg.exceptions.ForbiddenException
 import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.apache.iceberg.data.IcebergGenerics
+import org.junit.jupiter.api.io.TempDir
+import xolve.Query
 import xolve.exec.CpuBackend
 import xolve.io.SalesData
 import xolve.sql.XolveSql
@@ -41,6 +44,8 @@ class PolarisTest {
     static final String POLARIS = System.getProperty('xolve.polaris'), S3 = System.getProperty('xolve.polaris.s3')
     static final String ROOT = System.getProperty('xolve.polaris.root', 'root:s3cr3t')
     private final HttpClient http = HttpClient.newHttpClient()
+    @TempDir
+    java.nio.file.Path dir
     private String token
 
     @BeforeEach
@@ -109,6 +114,20 @@ class PolarisTest {
         // its keys read and don't write
         def table = read.load('shop.sales').table
         assertThrows(Exception) { table.io().newOutputFile(table.location() + '/data/mine.parquet').create().withCloseable { it.write(1) } }
+
+        // a query's rows as a new table, written with Polaris's keys for it, read back by Iceberg's own reader
+        SalesData.write(dir.resolve('local'), 3000, 2)
+        def q = Query.parquet(dir.resolve('local')).filter('price > 50').project(region: 'region', category: 'category', price: 'price')
+        def want = Query.parquet(dir.resolve('local')).filter('price > 50').execute(new CpuBackend()).rows
+        def made = admin.create('shop.dear', q, partitionBy: ['region'])
+        assert made.rows == want.size()
+        def dear = admin.load('shop.dear').table
+        assert IcebergGenerics.read(dear).build().withCloseable { it.collect { it.getField('price') } }.size() == want.size()
+        assert rows(sql, 'SELECT COUNT(*) FROM lake.shop.dear WHERE region = 2') == [[want.count { it.region == 2 } as long]]
+        // the reader may not add to a table it may read
+        def snapshot = table.currentSnapshot().snapshotId()
+        assertThrows(Exception) { read.append('shop.sales', Query.parquet(dir.resolve('local')).project(id: 'id', region: 'region', price: 'price', tax: 'tax', category: 'category')) }
+        assert admin.load('shop.sales').table.currentSnapshot().snapshotId() == snapshot
         [admin, read]*.close()
     }
 }

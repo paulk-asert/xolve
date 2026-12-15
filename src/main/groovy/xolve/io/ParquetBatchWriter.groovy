@@ -56,7 +56,8 @@ import java.nio.file.Path
  * of dim × 4 bytes, little-endian floats, as the scan reads them); a nullable column becomes an
  * optional field.
  * Options: {@code compression} (snappy by default; zstd, gzip, lz4_raw, uncompressed) and
- * {@code rowGroupBytes} (128 MB by default).
+ * {@code rowGroupBytes} (128 MB by default). For a table format: {@code fieldIds}, a map from column names to the ids
+ * the file's schema gives them, and {@code required}, the columns that may have no NULL (a row with one is refused).
  */
 @CompileStatic
 class ParquetBatchWriter implements WriteFormat.BatchWriter {
@@ -65,11 +66,13 @@ class ParquetBatchWriter implements WriteFormat.BatchWriter {
     private long rows
 
     ParquetBatchWriter(Path file, Map<String, Field> fields, Map<String, Object> options) {
-        def unknown = options.keySet() - ['compression', 'rowGroupBytes', 'dictionary']
-        if (unknown) throw new IllegalArgumentException("Parquet: unknown options $unknown (compression, rowGroupBytes, dictionary)")
+        def unknown = options.keySet() - ['compression', 'rowGroupBytes', 'dictionary', 'fieldIds', 'required']
+        if (unknown) throw new IllegalArgumentException("Parquet: unknown options $unknown (compression, rowGroupBytes, dictionary, fieldIds, required)")
         def codec = CompressionCodecName.valueOf(((options.compression ?: 'snappy') as String).toUpperCase())
         long rowGroup = options.rowGroupBytes == null ? 128L * 1024 * 1024 : ((Number) options.rowGroupBytes).longValue()
-        support = new BatchWriteSupport(schemaOf(fields), fields.keySet().toList())
+        def required = ((Collection<String>) options.required ?: []) as Set<String>
+        support = new BatchWriteSupport(schemaOf(fields, (Map<String, Integer>) options.fieldIds ?: [:], required), fields.keySet().toList())
+        support.required = fields.keySet().collect { it in required } as boolean[]
         def out = XolvePaths.isLocal(file) ? (OutputFile) new LocalOutputFile(file) : new PathOutputFile(file)
         writer = new Builder(out, support)
                 .withConf(new PlainParquetConfiguration())
@@ -80,24 +83,26 @@ class ParquetBatchWriter implements WriteFormat.BatchWriter {
                 .build()
     }
 
-    static MessageType schemaOf(Map<String, Field> fields) {
+    static MessageType schemaOf(Map<String, Field> fields, Map<String, Integer> ids = [:], Set<String> required = [] as Set) {
         def b = Types.buildMessage()
         fields.each { String name, Field f ->
-            def rep = f.nullable ? Type.Repetition.OPTIONAL : Type.Repetition.REQUIRED
+            def rep = f.nullable && !(name in required) ? Type.Repetition.OPTIONAL : Type.Repetition.REQUIRED
             def t = f.type
-            if (t instanceof ArrowType.Int && ((ArrowType.Int) t).bitWidth == 32) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.INT32, rep).named(name))
-            else if (t instanceof ArrowType.Int && ((ArrowType.Int) t).bitWidth == 64) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.INT64, rep).named(name))
-            else if (t instanceof ArrowType.FloatingPoint && ((ArrowType.FloatingPoint) t).precision == FloatingPointPrecision.SINGLE) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.FLOAT, rep).named(name))
-            else if (t instanceof ArrowType.FloatingPoint && ((ArrowType.FloatingPoint) t).precision == FloatingPointPrecision.DOUBLE) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.DOUBLE, rep).named(name))
-            else if (xolve.memory.DeviceColumn.isDate32(t)) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.INT32, rep).as(LogicalTypeAnnotation.dateType()).named(name))
-            else if (xolve.memory.DeviceColumn.isTime(t)) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.INT64, rep)
-                    .as(LogicalTypeAnnotation.timestampType(xolve.memory.DeviceColumn.isInstant(t), LogicalTypeAnnotation.TimeUnit.MICROS)).named(name))
-            else if (t instanceof ArrowType.Bool) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.BOOLEAN, rep).named(name))
-            else if (t instanceof ArrowType.Utf8) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.BINARY, rep).as(LogicalTypeAnnotation.stringType()).named(name))
-            else if (t instanceof ArrowType.Binary) b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.BINARY, rep).named(name))   // sketches: Pinot's BYTES
+            Integer id = ids[name]
+            def add = { Types.PrimitiveBuilder<PrimitiveType> p -> b.addField(id == null ? p.named(name) : p.id(id).named(name)) }
+            if (t instanceof ArrowType.Int && ((ArrowType.Int) t).bitWidth == 32) add(Types.primitive(PrimitiveType.PrimitiveTypeName.INT32, rep))
+            else if (t instanceof ArrowType.Int && ((ArrowType.Int) t).bitWidth == 64) add(Types.primitive(PrimitiveType.PrimitiveTypeName.INT64, rep))
+            else if (t instanceof ArrowType.FloatingPoint && ((ArrowType.FloatingPoint) t).precision == FloatingPointPrecision.SINGLE) add(Types.primitive(PrimitiveType.PrimitiveTypeName.FLOAT, rep))
+            else if (t instanceof ArrowType.FloatingPoint && ((ArrowType.FloatingPoint) t).precision == FloatingPointPrecision.DOUBLE) add(Types.primitive(PrimitiveType.PrimitiveTypeName.DOUBLE, rep))
+            else if (xolve.memory.DeviceColumn.isDate32(t)) add(Types.primitive(PrimitiveType.PrimitiveTypeName.INT32, rep).as(LogicalTypeAnnotation.dateType()))
+            else if (xolve.memory.DeviceColumn.isTime(t)) add(Types.primitive(PrimitiveType.PrimitiveTypeName.INT64, rep)
+                    .as(LogicalTypeAnnotation.timestampType(xolve.memory.DeviceColumn.isInstant(t), LogicalTypeAnnotation.TimeUnit.MICROS)))
+            else if (t instanceof ArrowType.Bool) add(Types.primitive(PrimitiveType.PrimitiveTypeName.BOOLEAN, rep))
+            else if (t instanceof ArrowType.Utf8) add(Types.primitive(PrimitiveType.PrimitiveTypeName.BINARY, rep).as(LogicalTypeAnnotation.stringType()))
+            else if (t instanceof ArrowType.Binary) add(Types.primitive(PrimitiveType.PrimitiveTypeName.BINARY, rep))   // sketches: Pinot's BYTES
             else if (xolve.memory.DeviceColumn.isVector(f)) {
-                b.addField(Types.primitive(PrimitiveType.PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY, rep)
-                        .length(xolve.memory.DeviceColumn.dimension(f) * 4).named(name))
+                add(Types.primitive(PrimitiveType.PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY, rep)
+                        .length(xolve.memory.DeviceColumn.dimension(f) * 4))
             }
             else throw new UnsupportedOperationException("Parquet: can't write column '$name' of type $t")
         }
@@ -111,6 +116,13 @@ class ParquetBatchWriter implements WriteFormat.BatchWriter {
             writer.write(r)
             rows++
         }
+    }
+
+    /** the batch's rows given, the first {@code count} of {@code rows}, whether selected or not */
+    void write(DeviceBatch batch, int[] rows, int count) {
+        support.bind(batch)
+        for (int i = 0; i < count; i++) writer.write(rows[i])
+        this.rows += count
     }
 
     long getRows() { rows }
@@ -127,6 +139,8 @@ class ParquetBatchWriter implements WriteFormat.BatchWriter {
         private int[] kinds
 
         private List<Object> vectorList
+        /** by column: whether a NULL is refused */
+        boolean[] required
 
         BatchWriteSupport(MessageType schema, List<String> names) { this.schema = schema; this.names = names }
 
@@ -164,6 +178,9 @@ class ParquetBatchWriter implements WriteFormat.BatchWriter {
             out.startMessage()
             for (int c = 0; c < n; c++) {
                 Object v = vs.get(c)
+                if (required != null && required[c] && ((FieldVector) vectors[c]).isNull(r)) {
+                    throw new IllegalArgumentException("a NULL in ${ns.get(c)}, which the table requires to have a value")
+                }
                 if (v instanceof IntVector) {
                     if (v.isNull(r)) continue
                     out.startField(ns.get(c), c); out.addInteger(v.get(r))

@@ -1226,6 +1226,13 @@ class Query implements Cloneable {
     }
 
     /**
+     * The query as up to {@code n} queries over contiguous runs of its files' row groups, to run side by side, as
+     * {@link #write} does: the rows of all of them are the query's. A query with a GROUP BY is not split, as each part
+     * would have partial groups.
+     */
+    List<Query> slices(int n) { n <= 1 || steps.any { it.kind == 'aggregate' } ? [this] : partitions(n) }
+
+    /**
      * The query over contiguous runs of its units (row groups, stripes), about equal in size: in
      * order, so files written from them in order hold the rows in the query's order.
      */
