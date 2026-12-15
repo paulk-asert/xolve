@@ -342,12 +342,12 @@ svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-fram
           <text data-node-label="" data-detail-anchor="" x="175" y="560" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Engines</text>
         <text data-detail="context" x="175" y="576" class="t-muted" font-size="10.5" text-anchor="middle">spark, gluten, flink</text>
         </g>
-        <g id="node-stores" data-node-id="stores" data-node-label="Stores" tabindex="0" role="button" aria-label="Focus Stores, fluss, ignite, pinot, opendal, Architecture component" aria-pressed="false" data-node-kind="database" data-node-sublabel="fluss, ignite, pinot, opendal" data-node-context="Architecture component">
-          <title>Stores · fluss, ignite, pinot, opendal · Architecture component</title>
+        <g id="node-stores" data-node-id="stores" data-node-label="Stores" tabindex="0" role="button" aria-label="Focus Stores, fluss, ignite, pinot, druid, opendal, Architecture component" aria-pressed="false" data-node-kind="database" data-node-sublabel="fluss, ignite, pinot, druid, opendal" data-node-context="Architecture component">
+          <title>Stores · fluss, ignite, pinot, druid, opendal · Architecture component</title>
           <rect x="320" y="530" width="230" height="64" rx="8" class="c-mask"/>
           <rect x="320" y="530" width="230" height="64" rx="8" class="c-database" data-animate="node" style="--step:8" stroke-width="1.5"/>
           <text data-node-label="" data-detail-anchor="" x="435" y="560" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Stores</text>
-        <text data-detail="context" x="435" y="576" class="t-muted" font-size="10.5" text-anchor="middle">fluss, ignite, pinot, opendal</text>
+        <text data-detail="context" x="435" y="576" class="t-muted" font-size="10.2" text-anchor="middle">fluss, ignite, pinot, druid, opendal</text>
         </g>
         <g id="node-ai" data-node-id="ai" data-node-label="Models and AI" tabindex="0" role="button" aria-label="Focus Models and AI, jitnn, jitllm, spring-ai, langchain4j, Architecture component" aria-pressed="false" data-node-kind="security" data-node-sublabel="jitnn, jitllm, spring-ai, langchain4j" data-node-context="Architecture component">
           <title>Models and AI · jitnn, jitllm, spring-ai, langchain4j · Architecture component</title>

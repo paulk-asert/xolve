@@ -2673,7 +2673,7 @@ the version Spark 4.3 pins, so modules that share a class path with Spark agree.
   round. Spark's `hll_sketch_estimate` reads Xolve's bytes and returns Xolve's estimates. Plain
   estimates can differ slightly: one sketch built in a single pass uses HLL's order-dependent HIP
   estimator, while Spark merges its partitions' sketches, which can't. Both are within the error.
-  Druid and Pinot use the same library and format, untested here.
+  Druid uses the same library and format, and merges these sketches (§5zze); Pinot reads none of DataSketches' HLL (§5zf).
 
 `SketchAggTest` checks each estimate against a sketch built directly over the same values (equal),
 and against the exact answers (within 3%), quantile ranks, serialising and merging, the empty and
@@ -4778,43 +4778,6 @@ TornadoVM, with data of their own, crash every time. So a query now leaves the d
 Each kernel also has its own copy of a zone's list, so tasks don't wait for each other over it. `testSharedGpu`, six threads of short queries, crashed in one run of three without this, and in none of ten with it.
 When it can go is in [what Xolve is waiting for](NOTES.md#waiting-on-other-projects).
 
-## 6. Orchestration (the Hamilton / Airflow question)
-
-* **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
-  top-level project). Neither has to be JVM-native, since they launch jobs and never touch
-  batches. But according to an Airflow PMC member, **Airflow 3.4 natively supports Dags and tasks
-  written in Java (JVM)**, so the integration gets simpler:
-  * a Xolve query can be an ordinary JVM task that calls `Query...execute()` in the worker's JVM,
-    with no `spark-submit` or subprocess wrapper. Its result summary (row counts, the profile,
-    where each kernel ran) goes into XCom, and the batches stay out of it;
-  * Dags can be written in Groovy, the same language as Xolve's query DSL, so a pipeline and its
-    queries can live in one code base;
-  * the in-process DAG layer below can then sit inside one Airflow task, with Airflow scheduling
-    the coarse-grained work across systems and Xolve fusing the fine-grained steps.
-
-  Built: `xolve-airflow/` runs the demo query as a Groovy Dag with three tasks
-  (generate the data, run the query, report). Under `airflow standalone` (3.4.0) it parsed and
-  ran, with results identical to `runCpu`. What it showed:
-  * **JVM flags are per coordinator, not per Dag.** Airflow starts every task's JVM itself, with
-    the coordinator's `java_executable` and `jvm_args` from airflow.cfg. Xolve's
-    `--enable-preview` and opens go there, and every Dag on that queue shares them, so a
-    TornadoVM queue means a coordinator, and worker hosts, set up for it.
-  * **Only XCom values pass between tasks.** Tasks get JSON values (strings, numbers, lists,
-    maps), not handles, and each runs in its own JVM. Batches can't flow from task to task, so
-    the fusion boundary is the task. An Airflow task should be a whole Xolve query (or a whole
-    in-process DAG, below), not a single operator.
-  * **Every task pays a cold JVM.** The query takes 0.8 s in a task against 55 ms warm. That's
-    fine for daily batch work, but it is another reason to keep tasks coarse.
-  * **Concurrent runs share external state.** Two runs writing the same data directory at once
-    collide, so the Dag allows one active run, and the data is written to a temporary directory
-    and renamed into place atomically.
-
-* **Inside a process (Hamilton).** A Groovy dataflow DAG layer is the gap worth filling. Each node
-  is a method whose parameter names declare its inputs. Nodes return `Query` plans or batches, so
-  adjacent nodes can be fused into one kernel, and Groovy 6's `groovy.concurrent` runs independent
-  branches. Apache Burr covers agent and LLM state machines, Apache Wayang cross-platform
-  placement (Xolve as a Wayang platform: §5g), and Apache Beam portable pipelines.
-
 ## 5zzd. Built: exact GROUP BYs by jitSQL (xolve-jitsql)
 
 [jitSQL](https://github.com/beestream-ai/jitSQL) (Apache-2.0, by TornadoVM's lead) is a SQL engine whose operators are generated Java, compiled for the CPU with the Vector API or for a GPU by
@@ -4864,6 +4827,101 @@ one that could be compared: Xolve by itself refuses 29, such as products that mi
 * in Xolve SQL: a condition on one side of a join, used above it, failed (TPC-H's q14), and so did a join with a side that can have no rows. Both are mended.
 
 The module needs JDK 25, and jitSQL in `~/.m2` (its `build.gradle` says how), so it is only built where that is there, and isn't published. jitSQL was made with Calcite 1.36, and runs here with 1.41.
+
+## 5zze. Built: Apache Druid as the serving layer, through Apache Polaris (`xolve-druid`)
+
+The fraud story of §5zf with Druid serving it, and with a catalog in between: Xolve scores a million transactions and
+aggregates them per region and hour into rows with DataSketches columns, written as an Iceberg table of Polaris (§5m);
+Druid ingests that table through Polaris, and answers any range of hours and regions by merging the sketches.
+
+* **The sketches are the kinds Druid merges:** HLL (`hllSketch`, §5ze: Druid's `HLLSketchMerge` and
+  `APPROX_COUNT_DISTINCT_DS_HLL` take its bytes as they are, where Pinot reads no DataSketches HLL) and KLL doubles
+  (`kllSketch`: Druid's `KllDoublesSketch`, from its native queries; Druid SQL has no KLL functions). Druid hashes strings
+  as UTF-16 unless told otherwise, so its own sketches of the same strings wouldn't merge with these; the ids here are numbers.
+* **`DruidFraudJob`** is the query, Druid's ingestion spec and its question. `IcebergCatalog.create` writes the rows into
+  Polaris (an Iceberg table can now have binary columns). Druid's Iceberg input source reads the table's metadata through
+  Polaris with Iceberg's REST client, and its data files with Druid's own S3 input source; the hour becomes Druid's time,
+  and the HLL and KLL columns are merged as they are ingested. `DruidRest` is Druid's HTTP API: no Druid jars.
+* **`DruidFraudTest`** (run when Druid, Polaris and their S3 are there): Druid's sums by region are Xolve's, its distinct
+  counts are the same HLL sketches merged here with DataSketches, to the last digit, and its p99 scores for the night are within
+  KLL's rank error of the exact ones, from every transaction Xolve scored.
+
+`./gradlew :xolve-druid:druidDemo` (1M transactions, CPU, M4 Pro):
+
+| step | time |
+|---|---|
+| Xolve: score, aggregate into 192 hourly rows with sketches, write them into Polaris | 3.1 s |
+| Druid: ingest the table through Polaris | 6.7 s |
+| Druid: by region over the day, merging 24 hourly sketches each | 17 ms |
+| Druid: by region over the night, merging 6 | 17 ms |
+
+The night stands out as it does in Pinot: p99 fraud scores of 0.49 to 0.67, against 0.25 to 0.41 over the whole day.
+
+**Setting it up** (Druid 39.0.0, which needs Java 25; Polaris and RustFS as for `PolarisTest`, §5m; all on 127.0.0.1):
+* Druid's Iceberg extension is a contributed one, not in the release: `java -cp "lib/*" -Ddruid.extensions.directory=extensions
+  org.apache.druid.cli.Main tools pull-deps -c org.apache.druid.extensions.contrib:druid-iceberg-extensions:39.0.0`. It has
+  Hadoop's S3A but not the AWS SDK's S3 client and transfer manager that S3A needs, so the six `*-2.55.6.jar` files of
+  `druid-s3-extensions` it lacks are copied into it (`s3`, `s3-transfer-manager`, `arns`, `aws-query-protocol`,
+  `aws-xml-protocol`, `crt-core`).
+* `conf/druid/auto/_common`: `druid-s3-extensions` and `druid-iceberg-extensions` in the load list; `druid.host=127.0.0.1`
+  and `druid.bindOnHost=true`; `druid.s3.endpoint.url`, `.signingRegion`, `druid.s3.enablePathStyleAccess` and
+  `druid.s3.protocol` for the local S3 (Druid's S3 client wants a region when it starts); and a `core-site.xml` that maps
+  `s3://` to S3A on the local S3 with its keys, for Iceberg's metadata. ZooKeeper gets `clientPortAddress=127.0.0.1` and
+  `admin.enableServer=false` (its admin server would take port 8080).
+* Druid can't run from an exFAT volume: its supervisor makes FIFOs, and macOS's `._` files beside each jar stop it loading
+  extensions. It is in `build/druid-39.0.0`, started with `bin/start-druid -m 6g`.
+
+```
+./gradlew :xolve-druid:test -Dxolve.druid=http://127.0.0.1:8888 -Dxolve.polaris=http://127.0.0.1:18181 -Dxolve.polaris.s3=http://127.0.0.1:19000
+./gradlew :xolve-druid:druidDemo -Pargs="druid=http://127.0.0.1:8888 polaris=http://127.0.0.1:18181 s3=http://127.0.0.1:19000"
+```
+
+**It found a fault in Xolve's writes.** Iceberg's location provider names an unpartitioned table's files `data//x.parquet`,
+with an empty partition directory, and Xolve's object store paths collapse the `//`, so the file went to `data/x.parquet`
+while the table's metadata had the other name. Xolve read it back, as it collapses both alike; Druid asked the store for
+the name as written and was refused. Unpartitioned tables now take the provider's own form, and `IcebergWriteTest` checks
+that each file the metadata names is an object of exactly that name.
+
+**Not done:** Druid reading with the keys Polaris gives each table (it reads with its own here; its Arrow reader goes
+through Iceberg's `FileIO`, and could), Druid's own catalog of the table (Druid 39's `CREATE TABLE`), and a dashboard over
+Druid, as there is over Pinot.
+
+## 6. Orchestration (the Hamilton / Airflow question)
+
+* **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
+  top-level project). Neither has to be JVM-native, since they launch jobs and never touch
+  batches. But according to an Airflow PMC member, **Airflow 3.4 natively supports Dags and tasks
+  written in Java (JVM)**, so the integration gets simpler:
+  * a Xolve query can be an ordinary JVM task that calls `Query...execute()` in the worker's JVM,
+    with no `spark-submit` or subprocess wrapper. Its result summary (row counts, the profile,
+    where each kernel ran) goes into XCom, and the batches stay out of it;
+  * Dags can be written in Groovy, the same language as Xolve's query DSL, so a pipeline and its
+    queries can live in one code base;
+  * the in-process DAG layer below can then sit inside one Airflow task, with Airflow scheduling
+    the coarse-grained work across systems and Xolve fusing the fine-grained steps.
+
+  Built: `xolve-airflow/` runs the demo query as a Groovy Dag with three tasks
+  (generate the data, run the query, report). Under `airflow standalone` (3.4.0) it parsed and
+  ran, with results identical to `runCpu`. What it showed:
+  * **JVM flags are per coordinator, not per Dag.** Airflow starts every task's JVM itself, with
+    the coordinator's `java_executable` and `jvm_args` from airflow.cfg. Xolve's
+    `--enable-preview` and opens go there, and every Dag on that queue shares them, so a
+    TornadoVM queue means a coordinator, and worker hosts, set up for it.
+  * **Only XCom values pass between tasks.** Tasks get JSON values (strings, numbers, lists,
+    maps), not handles, and each runs in its own JVM. Batches can't flow from task to task, so
+    the fusion boundary is the task. An Airflow task should be a whole Xolve query (or a whole
+    in-process DAG, below), not a single operator.
+  * **Every task pays a cold JVM.** The query takes 0.8 s in a task against 55 ms warm. That's
+    fine for daily batch work, but it is another reason to keep tasks coarse.
+  * **Concurrent runs share external state.** Two runs writing the same data directory at once
+    collide, so the Dag allows one active run, and the data is written to a temporary directory
+    and renamed into place atomically.
+
+* **Inside a process (Hamilton).** A Groovy dataflow DAG layer is the gap worth filling. Each node
+  is a method whose parameter names declare its inputs. Nodes return `Query` plans or batches, so
+  adjacent nodes can be fused into one kernel, and Groovy 6's `groovy.concurrent` runs independent
+  branches. Apache Burr covers agent and LLM state machines, Apache Wayang cross-platform
+  placement (Xolve as a Wayang platform: §5g), and Apache Beam portable pipelines.
 
 ## 7. Roadmap
 

@@ -72,6 +72,13 @@ class IcebergWriteTest {
 
     private Set<String> dataObjects() { s3.objects.keySet().findAll { it.contains('/data/') } as Set }
 
+    /** each data file the table's metadata names is an object of exactly that name, as other readers (Druid, Spark) ask for it */
+    private void filesAreWhereTheMetadataSays(Table table) {
+        table.refresh()
+        def named = table.newScan().planFiles().collect { it.file().location() }
+        assert named && named.every { String at -> !at.substring(5).contains('//') && s3.objects.containsKey(at) } : named.findAll { !s3.objects.containsKey(it) }
+    }
+
     @Test
     void aQueryMakesAPartitionedTable() {
         def q = source().filter('price > 20').project(region: 'region', category: 'category', v: 'price * 2', qty: 'qty')
@@ -91,6 +98,7 @@ class IcebergWriteTest {
         // so a query of one region reads only its files, and Xolve reads them as Iceberg does
         def three = lake.load('shop.big').plan(xolve.expr.ExprParser.parse('region == 3'))
         assert three.files.size() == files.count { it.partition().get(0, Integer) == 3 } && three.total == files.size()
+        filesAreWhereTheMetadataSays(table)
         def sql = new XolveSql().catalog('lake', lake)
         assert sql.execute('SELECT region, COUNT(*) AS n FROM lake.shop.big GROUP BY region ORDER BY region', new CpuBackend()).rows ==
                 want.groupBy { it.region }.sort().collect { k, v -> [k, (long) v.size()] }
@@ -111,8 +119,10 @@ class IcebergWriteTest {
         assert back.count { it.review == null } == sales.size() + SalesData.rows(500, 7, 0).count { it.review == null }
         assert back.findAll { it.id >= 0 }*.id.sort() == ((SalesData.rows(500, 7, 0)*.id) + sales*.id).sort()
         assert table.snapshots().size() == 2
-        // and the aggregate of what Xolve wrote, a GROUP BY, which isn't split
+        filesAreWhereTheMetadataSays(table)
+        // and the aggregate of what Xolve wrote, a GROUP BY, which isn't split, into a table with no partitions
         lake.create('shop.byregion', source().aggregate(['region'], sum('price', 'revenue'), count(null, 'n')))
+        filesAreWhereTheMetadataSays(lake.load('shop.byregion').table)
         assert read(lake.load('shop.byregion').table).collect { [it.region, it.n] }.sort() ==
                 sales.groupBy { it.region }.collect { k, v -> [k, (long) v.size()] }.sort()
     }

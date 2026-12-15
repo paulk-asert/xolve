@@ -189,6 +189,9 @@ Xolve is the engine they call for the work in the middle.
 - **Pinot:** Xolve does the heavy work behind Pinot's user- and agent-facing analytics: it scores
   transactions with a fraud model and writes hourly rows with DataSketches sketches, which Pinot
   merges at query time in milliseconds, with answers that match Xolve's own.
+- **Druid:** the same story served by Druid, with a catalog between them: Xolve writes the hourly rows with HLL and KLL
+  sketches into an Apache Polaris table, and Druid ingests that table through Polaris and merges the sketches at query
+  time (17 ms by region, over 1M transactions' worth).
 - **Arrow:** a pure-Java (FFM) Arrow C Data exporter, Flight into Python (pyarrow, pandas,
   Hamilton), and Arrow Flight SQL, so ADBC and other SQL tools can query Xolve.
 - **Superset:** a dashboard over Xolve through Flight SQL, ADBC and a small SQLAlchemy dialect. Its

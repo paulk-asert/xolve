@@ -149,6 +149,7 @@ class IcebergWrites {
         if (t instanceof ArrowType.FloatingPoint) return ((ArrowType.FloatingPoint) t).precision == FloatingPointPrecision.SINGLE ? Types.FloatType.get() : Types.DoubleType.get()
         if (t instanceof ArrowType.Bool) return Types.BooleanType.get()
         if (t instanceof ArrowType.Utf8) return Types.StringType.get()
+        if (t instanceof ArrowType.Binary) return Types.BinaryType.get()          // a sketch, say
         if (DeviceColumn.isDate32(t)) return Types.DateType.get()
         if (DeviceColumn.isTime(t)) return DeviceColumn.isInstant(t) ? Types.TimestampType.withZone() : Types.TimestampType.withoutZone()
         null
@@ -213,7 +214,10 @@ class IcebergWrites {
                             if (o == null) {
                                 def partition = GenericRecord.create(spec.partitionType())
                                 key.eachWithIndex { Object v, int i -> partition.set(i, v) }
-                                String location = provider.newDataLocation(spec, partition, "${UUID.randomUUID()}.parquet")
+                                // an unpartitioned table's from the provider's own form: the partitioned one leaves an empty
+                                // directory in the name (data//x.parquet), which other readers take as written
+                                String file = "${UUID.randomUUID()}.parquet"
+                                String location = spec.isPartitioned() ? provider.newDataLocation(spec, partition, file) : provider.newDataLocation(file)
                                 o = new Open(location, partition, new ParquetBatchWriter(path(table, location), fields, options))
                                 open[key] = o
                             }

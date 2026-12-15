@@ -169,7 +169,7 @@
       "id": "stores",
       "type": "database",
       "label": "Stores",
-      "sublabel": "fluss, ignite, pinot, opendal",
+      "sublabel": "fluss, ignite, pinot, druid, opendal",
       "pos": [
         320,
         530

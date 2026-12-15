@@ -417,6 +417,11 @@ roadmap item 11 has what Xolve would need.
   trailing slash, so the table's own location has to match it too.
 * *§5m: Iceberg's scans leave out column statistics* unless asked to keep them (`includeColumnStats`), so a test of the
   bounds a writer gave has to ask.
+* *§5p: OpenDAL's Java binding starts threads that aren't daemons*, so a program that has used an object store
+  doesn't end when its `main` does; the Druid demo calls `System.exit`.
+* *§5zze: Druid's Iceberg extension can't read S3 as it comes.* It has Hadoop's S3A, which needs the AWS SDK's S3 client
+  and transfer manager, and doesn't have them; they are copied from `druid-s3-extensions`. Its S3 client also wants a
+  region when Druid starts, even when an ingestion spec gives one.
 * *Groovy 6.0.1: a syntax error can be reported at another line.* A map key that is an expression needs parentheses, as
   ever (`[("x.$a".toString()): v]`), but without them 6.0.1 says "Missing ')'" at the first parameter of some other method,
   before or after it, where Groovy 3, 4 and 5 point at the ':'. In a 450-line test it took a search by halves. It is
@@ -447,6 +452,8 @@ Answers that were wrong, and things that were refused or slow, with the day they
   * *§5m:* a table with S3 keys from its catalog refused an S3 file they weren't for, but would have read a file on
     another store, or the local disk, with what the machine itself can read.
   * *§5m:* Google Cloud Storage's and Azure's tokens from a catalog are used, as S3's were; before, such a table was refused.
+  * *§5zze:* an unpartitioned Iceberg table that Xolve wrote on an object store had files under another name than its
+    metadata gave (`data/x` for `data//x`): Xolve read them, Druid couldn't.
   * *§5h:* a scan looked its table up by the last part of its name. That was right while every table was registered by one name; with catalogs, a table could have stood in for another.
 
 ## Waiting on other projects

@@ -88,6 +88,7 @@ Every module, in the groups of the [README's diagram](README.md#layout). The § 
 |---|---|
 | `xolve-fluss/` | Apache Fluss 1.0 log tables, read as Fluss's own Arrow batches (a bounded snapshot), tested on Fluss's in-process cluster, see DESIGN.md §5zi |
 | `xolve-ignite/` | Apache Ignite 2 caches (a spike): GROUP BYs run by Xolve on the nodes that hold the partitions, and merged; with `xolve-jitnn`, k-means the same way, see DESIGN.md §5zza |
+| `xolve-druid/` | Apache Druid as the serving layer through Apache Polaris: Xolve writes hourly rows with HLL and KLL sketches into a Polaris table, Druid ingests it and merges them at query time, see DESIGN.md §5zze |
 | `xolve-pinot/` | Apache Pinot as the serving layer: Xolve scores and aggregates, writing hourly rows with KLL and CPC sketches Pinot merges at query time, see DESIGN.md §5zf |
 | `xolve-opendal/` | Apache OpenDAL as java.nio file systems: Parquet on S3, GCS, Azure (and OpenDAL's memory and fs services) wherever Xolve takes a Path, see DESIGN.md §5p |
 

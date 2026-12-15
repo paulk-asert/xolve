@@ -1,0 +1,63 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+plugins { id 'groovy' }
+
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+// Apache Druid as the serving layer over Xolve's work, through an Iceberg catalog (Apache Polaris): Xolve scores and
+// aggregates, writing hourly rows with DataSketches columns into a catalog's table, and Druid ingests that table and
+// merges the sketches at query time. Druid is reached over its HTTP APIs (no Druid jars)
+dependencies {
+    implementation rootProject
+    implementation project(':xolve-iceberg')
+    implementation "org.apache.groovy:groovy:$groovyVersion"
+    implementation "org.apache.groovy:groovy-json:$groovyVersion"
+    implementation "org.apache.arrow:arrow-vector:$arrowVersion"
+    implementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
+    implementation 'org.apache.datasketches:datasketches-java:6.2.0'
+    // the Iceberg table's API, and its rows read back to check Druid's answers
+    implementation 'org.apache.iceberg:iceberg-core:1.12.0'
+    implementation 'org.apache.iceberg:iceberg-data:1.12.0'
+    runtimeOnly project(':xolve-opendal')
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+def jvmFlags = ['--add-opens=java.base/java.nio=ALL-UNNAMED', '--add-opens=java.base/java.lang=ALL-UNNAMED',
+                '--enable-native-access=ALL-UNNAMED', '--enable-preview', '-Dorg.slf4j.simpleLogger.defaultLogLevel=warn']
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+    // DruidFraudTest runs when there are Druid, Polaris and their S3 to run against: -Dxolve.druid=http://127.0.0.1:8888
+    systemProperties System.properties.findAll { it.key.toString().startsWith('xolve.') }
+}
+
+// the fraud story end to end (see DESIGN.md §5zf): Xolve scores and aggregates into a Polaris table, Druid ingests
+// it and answers
+tasks.register('druidDemo', JavaExec) {
+    group = 'application'
+    description = 'Xolve scores transactions into hourly sketches in a Polaris table; Druid (on localhost) ingests it and answers'
+    mainClass = 'xolve.druid.DruidFraudDemo'
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgs jvmFlags
+    args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}

@@ -113,7 +113,7 @@ def band(y, h, title, chips, fill, stroke, ink):
 svg.append(band(y, 46, 'YOUR APPLICATIONS', [('APACHE SUPERSET: dashboards over Arrow Flight SQL', False),
                                              ('NOTEBOOKS: Jupyter (groovy-jupyter)', False),
                                              ('AGENTS: Burr · Embabel · Spring AI Agent', True),
-                                             ('APACHE PINOT: serving', False)],
+                                             ('APACHE PINOT · DRUID: serving', False)],
                 '#f8fafc', '#64748b', '#334155'))
 y += 58
 # a semantic layer the applications and agents ask, which asks the engines (DESIGN.md section 8)
