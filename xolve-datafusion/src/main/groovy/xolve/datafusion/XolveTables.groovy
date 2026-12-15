@@ -89,6 +89,72 @@ class XolveTables {
     static void register(SessionContext ctx, String name, Supplier<Query> query, Backend backend = Query.backend('auto'),
                          int partitions = DEFAULT_PARTITIONS) {
         def sample = query.get()
+        if (handBack) {
+            String why = handedBack(ctx, name, sample, backend)
+            if (why != null) { decisions[name] = why; return }
+        }
+        registerWithXolve(ctx, name, query, sample, backend, partitions)
+    }
+
+    /**
+     * Hand the work to DataFusion where Xolve wouldn't be faster: DataFusion is a fast CPU engine, and a Xolve scan or a
+     * CPU kernel in front of it costs it time (§5n of DESIGN.md: 2 to 3.5 times as long); Xolve earns its place with work
+     * on the GPU. False: every table is Xolve's, as asked (-Dxolve.datafusion.handBack=false).
+     */
+    static volatile boolean handBack = !'false'.equals(System.getProperty('xolve.datafusion.handBack'))
+
+    /** who runs each table registered, and why: "DataFusion: ..." or "Xolve: ..." */
+    static final Map<String, String> decisions = Collections.synchronizedMap(new LinkedHashMap<String, String>())
+
+    /**
+     * Registers {@code name} as DataFusion's own, its files read by DataFusion and the query as a view over them,
+     * if nothing in it would run on the device and DataFusion can run all of it; returns why, or null where Xolve
+     * keeps it (and then says why in {@link #decisions}).
+     */
+    private static String handedBack(SessionContext ctx, String name, Query query, Backend backend) {
+        List<String> device = query.deviceWork(backend)
+        if (device) {
+            decisions[name] = "Xolve: ${device.join(', ')} would run on the device (${backend.name})".toString()
+            return null
+        }
+        String why = null, sql = null, path = null
+        if (!(query.format instanceof xolve.io.ParquetFormat)) why = "its ${query.format.name} files are read by Xolve"
+        else if (!query.wholeFiles) why = 'it reads parts of its files, or as a caller set them up'
+        else if ((path = onePath(query.files)) == null) why = 'its files are not one file or one directory DataFusion can read'
+        else {
+            try {
+                sql = DataFusionSql.sql(query, "${name}__parquet")
+            } catch (DataFusionSql.Unsupported u) {
+                why = "DataFusion has no SQL here for ${u.message}"
+            }
+        }
+        if (why != null) {
+            decisions[name] = "Xolve: nothing on the device, but $why".toString()
+            return null
+        }
+        boolean plain = query.stepList.isEmpty() && query.wanted == null
+        ctx.registerParquet(plain ? name : "${name}__parquet".toString(), path)
+        if (!plain) {
+            new RootAllocator().withCloseable { BufferAllocator a ->
+                ctx.sql("CREATE VIEW ${quote(name)} AS $sql").withCloseable { df -> df.collect(a).close() }
+            }
+        }
+        "DataFusion: nothing would run on the device (${backend.name}), and DataFusion reads and computes faster on the CPU${plain ? '' : ': its files, and the query as a view'}".toString()
+    }
+
+    /** the one file, or the one local directory whose data files are exactly these, else null */
+    private static String onePath(List<Path> files) {
+        if (files.any { it.fileSystem != java.nio.file.FileSystems.default }) return null
+        if (files.size() == 1) return files[0].toAbsolutePath().toString()
+        def dir = files[0].parent
+        if (files.any { it.parent != dir }) return null
+        def all = xolve.io.XolvePaths.dataFiles(dir, xolve.io.ParquetFormat.INSTANCE.extension)
+        all*.toAbsolutePath().toSet() == files*.toAbsolutePath().toSet() ? dir.toAbsolutePath().toString() : null
+    }
+
+    private static void registerWithXolve(SessionContext ctx, String name, Supplier<Query> query, Query sample, Backend backend,
+                                          int partitions) {
+        if (!handBack) decisions[name] = 'Xolve: as asked (XolveTables.handBack is off)'
         List<Map<Path, List<Integer>>> groups = split(sample.files, partitions, sample.format)
         // the parts of a variance or a sketch can't be added up: one partition computes them
         if (groups.size() <= 1 || (sample.aggregate && !sample.aggregates.every { HashAggregate.mergeable(it.fn) })) {

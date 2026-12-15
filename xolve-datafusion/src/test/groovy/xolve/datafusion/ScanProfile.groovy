@@ -30,6 +30,7 @@ class ScanProfile {
     static double best(int runs, Closure c) { (1..runs).collect { long t = System.nanoTime(); c(); (System.nanoTime() - t) / 1e6d }.min() }
 
     static void main(String[] args) {
+        XolveTables.handBack = false   // the costs of Xolve's tables themselves
         Path dir = Path.of(args[0]).toAbsolutePath()
         int runs = args.length > 1 ? args[1] as int : 7
         int batch = args.length > 2 ? args[2] as int : 64 * 1024

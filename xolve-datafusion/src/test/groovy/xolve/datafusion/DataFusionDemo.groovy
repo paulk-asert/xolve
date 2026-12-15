@@ -29,7 +29,8 @@ import static xolve.ops.HashAggregate.sum
 /**
  * DataFusion alone against DataFusion over Xolve tables, on the same Parquet files.
  * Usage: DataFusionDemo [rows=N] [files=N] [rowGroupMB=N] [runs=N] [backend=cpu|gpu|auto] [partitions=N] [push=false]
- *        [weight=N] [batch=N] [only=text]
+ *        [weight=N] [batch=N] [only=text] [handBack=false]
+ * handBack=false makes every table Xolve's, as asked, to measure them; by default DataFusion takes those Xolve wouldn't be faster for.
  */
 class DataFusionDemo {
     static final String NAMES = "(VALUES (0, 'north'), (1, 'south'), (2, 'east'), (3, 'west'), (4, 'up'), (5, 'down'), (6, 'in'), (7, 'out')) AS n(region, name)"
@@ -44,6 +45,7 @@ class DataFusionDemo {
         int rowGroups = Query.parquet(dir).files.sum { xolve.ops.ParquetScan.rowGroupBytes(it).length } as int
 
         XolveTables.pushdown = opts.push != 'false'
+        XolveTables.handBack = opts.handBack != 'false'
         int partitions = (opts.partitions ?: XolveTables.DEFAULT_PARTITIONS) as int
         def alone = new SessionContext(), withXolve = new SessionContext()
         alone.registerParquet('sales', dir.toString())
@@ -59,6 +61,7 @@ class DataFusionDemo {
         XolveTables.register(withXolve, 'heavy', { ->
             Query.parquet(dir).batchSize(batch).filter('qty != null').project(region: 'region', v: heavy).aggregate(['region'], sum('v'), count())
         } as Supplier<Query>, backend, partitions)
+        XolveTables.decisions.each { String table, String why -> println "  $table: $why" }
         println "${String.format('%,d', rows * files)} rows in $files Parquet file(s), $rowGroups row groups; Xolve backend ${backend.name}, ${Math.min(partitions, rowGroups)} partition(s)"
 
         [['join: revenue by region name',

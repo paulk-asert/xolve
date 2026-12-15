@@ -22,6 +22,7 @@ import xolve.Query
 import xolve.exec.CpuBackend
 import xolve.io.SalesData
 import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 
@@ -35,6 +36,13 @@ import static xolve.ops.HashAggregate.sum
  * DataFusion's SQL over Xolve tables, against DataFusion reading the same Parquet files itself.
  */
 class XolveDataFusionTest {
+    // these check Xolve's tables themselves: every one Xolve's, whatever DataFusion could do alone (HandBackTest has that)
+    @BeforeAll
+    static void xolveTables() { XolveTables.handBack = false }
+
+    @AfterAll
+    static void asBefore() { XolveTables.handBack = true }
+
     @TempDir
     static Path dir
     static Path sales

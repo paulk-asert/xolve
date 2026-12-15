@@ -488,7 +488,8 @@ ctx.sql("SELECT n.name, r.sum_revenue FROM revenue r " +
 DataFusion plans the SQL and runs the joins and strings; Xolve runs whole fused queries as tables,
 with DataFusion's filters pushed down. DataFusion is the faster CPU engine for plain scans (10 ms
 against 22–29 ms); Xolve earns its place where it brings the GPU: on arithmetic-heavy work, 57 ms
-against DataFusion alone's 104 ms.
+against DataFusion alone's 104 ms. So a table with nothing for the GPU is DataFusion's own: it reads
+the files, and runs the query as a view, and `XolveTables.decisions` says who runs each table and why.
 [§5n](DESIGN.md#5n-built-apache-datafusion-java-as-a-peer-engine-xolve-datafusion)
 
 ## 3. Analytics and AI in one query

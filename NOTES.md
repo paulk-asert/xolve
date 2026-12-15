@@ -478,6 +478,11 @@ Answers that were wrong, and things that were refused or slow, with the day they
     application had two SLF4J providers and a warning, or, with Spring Boot, didn't start; the MCP server had slf4j-nop
     and slf4j-simple both, and Spark's, Beam's, Hop's and Wayang's tests had theirs too. A module's own runs and tests now get
     one provider through `logging`, without the ones those platforms bring, and nothing that depends on a module gets it.
+* **16 December 2026**
+  * *§5n:* a DataFusion table was Xolve's whatever it held, so a plain scan or a query with nothing for the GPU took DataFusion
+    2 to 3.5 times as long as reading the files itself. DataFusion now gets those, the files and the query as a view.
+  * *§5n:* the demo's heavy query no longer reached the GPU: its sines and cosines may drift there, which Xolve now allows
+    only when asked. The demo's GPU command asks (`-Dxolve.allowDrift=true`).
 
 ## Waiting on other projects
 

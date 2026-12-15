@@ -1277,6 +1277,26 @@ batches sized for the GPU (1M rows: 4 kernel launches instead of 62), DataFusion
 everywhere in Xolve: it fuses and offloads the numeric core, the host engine (here DataFusion)
 does everything else, and the fewer rows cross between them, the better.
 
+**Who runs a table.** So `XolveTables.register` hands DataFusion a table Xolve wouldn't be faster for, as the Spark
+rule leaves Spark the work below `spark.xolve.minCost`. It builds the query's plan without running it (as `explain`
+does) and asks the backend where each kernel would go: by its cost per row, as for any query, and whether its
+functions may drift on the device. If none would run on the device, DataFusion reads the files itself
+(`registerParquet`), and a query with steps becomes a view over them, written as DataFusion SQL by
+`DataFusionSql`: filters, projections and a GROUP BY with SUM, COUNT, AVG, MIN and MAX, over numbers,
+arithmetic (a quotient in double, NULL when dividing by zero, as Xolve's), comparisons, AND, OR, NOT, IS NULL,
+CASE, casts and the math functions both have. Xolve keeps a table, and says why, when a kernel would run on the
+device, when DataFusion has no SQL for a step (`ROUND`, a standard deviation, a model, strings computed from
+strings), and when DataFusion can't read the files as Xolve does (ORC, parts of files, an object store with a
+catalog's keys). `XolveTables.decisions` has each table's reason; `XolveTables.handBack = false`
+(`-Dxolve.datafusion.handBack=false`) makes every table Xolve's, as asked, which is how the tables above were
+measured. `HandBackTest` checks the views against Xolve's own answers, and each case of keeping a table.
+
+On Metal (4M rows, one file of five row groups, best of 5), the plain scan and the revenue query go to DataFusion,
+and the four queries over them take 8 to 17 ms, no more than DataFusion alone's 8 to 31, where Xolve's tables took 22 to 42;
+the heavy query stays with Xolve, on the GPU: 66 to 73 ms against DataFusion alone's 112 to 113 (one partition,
+best of 10), 1.5 to 1.7 times as fast. Its sines and cosines go to the device only with `-Dxolve.allowDrift=true`,
+since Xolve keeps functions whose device results may drift off the device unless that is allowed (§4).
+
 **Filter pushdown.** `supportsFiltersPushdown` receives DataFusion's filters as protobuf
 `LogicalExprNode`s; `DataFusionFilters` translates what Xolve can evaluate into Xolve's IR, and the
 scan adds it as a filter step, fused into Xolve's kernels before any row crosses. Translated:

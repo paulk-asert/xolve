@@ -366,6 +366,42 @@ class Query implements Cloneable {
         (["on $device:".toString()] + explained(backend, null).collect { '  ' + it }).join('\n')
     }
 
+    /**
+     * The operators whose kernels the backend would run on its device, by name, without running the query (as
+     * {@link #explain} works it out): none on the CPU backend, nor where every kernel is too cheap to be worth the device.
+     */
+    List<String> deviceWork(Backend backend = backend('auto')) {
+        def q = (Query) clone()
+        q.explaining = []
+        new RootAllocator().withCloseable { BufferAllocator allocator ->
+            new QueryMemory(allocator, q.memoryBudget).withCloseable { QueryMemory memory ->
+                q.build(backend, memory).withCloseable { Operator root ->
+                    List<String> names = []
+                    onDevice(root, backend, names)
+                    names
+                }
+            }
+        } as List<String>
+    }
+
+    private static void onDevice(Operator op, Backend backend, List<String> into) {
+        def kernel = op instanceof FusedAggregate ? ((FusedAggregate) op).kernel : op instanceof ComputeOperator ? ((ComputeOperator) op).kernel : null
+        if (kernel != null && backend.place(kernel).onDevice) into << op.getClass().simpleName
+        op.children.each { onDevice(it, backend, into) }
+    }
+
+    /**
+     * What another engine needs to run this query itself, as xolve-datafusion does when Xolve wouldn't be faster: the
+     * steps, read only, and whether the query reads whole files of its own with nothing a caller has set on the scan
+     * (row groups, columns, DECIMAL units, another engine's batches).
+     */
+    List<Map<String, Object>> getStepList() { steps.collect { Collections.unmodifiableMap(new LinkedHashMap<String, Object>(it)) }.asImmutable() }
+
+    boolean isWholeFiles() { source == null && rowGroups == null && columns == null && sourceColumns == null && decimals.isEmpty() }
+
+    /** the output columns a consumer asked for with {@link #keep}, or null */
+    List<String> getWanted() { wanted?.asImmutable() }
+
     /** the operators' lines; {@code fields}, if given, gets the output columns */
     private List<String> explained(Backend backend, Map<String, org.apache.arrow.vector.types.pojo.Field> fields) {
         def q = (Query) clone()

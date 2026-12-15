@@ -20,6 +20,8 @@ import xolve.Query
 import xolve.ai.FraudModel
 import xolve.ai.TransactionData
 import xolve.exec.CpuBackend
+import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 
@@ -31,6 +33,13 @@ import java.util.function.Supplier
  * DataFusion doing the rest (names, ranking); against DataFusion running the same model as SQL.
  */
 class DataFusionFraudScoringTest {
+    // these check Xolve's tables themselves: every one Xolve's, whatever DataFusion could do alone (HandBackTest has that)
+    @BeforeAll
+    static void xolveTables() { XolveTables.handBack = false }
+
+    @AfterAll
+    static void asBefore() { XolveTables.handBack = true }
+
     @TempDir
     static Path dir
 
