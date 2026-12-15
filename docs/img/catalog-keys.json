@@ -1,0 +1,189 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "A catalog's table, read with its own keys",
+    "subtitle": "Xolve SQL over Apache Polaris (or any Iceberg REST catalog) and S3",
+    "output": "catalog-keys.html",
+    "animation": "none",
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "participants": [
+    {
+      "id": "sql",
+      "type": "frontend",
+      "label": "Xolve SQL",
+      "sublabel": "a query",
+      "icon": "none"
+    },
+    {
+      "id": "catalog",
+      "type": "backend",
+      "label": "IcebergCatalog",
+      "sublabel": "xolve-iceberg",
+      "icon": "none"
+    },
+    {
+      "id": "polaris",
+      "type": "security",
+      "label": "Apache Polaris",
+      "sublabel": "who may read what",
+      "icon": "none"
+    },
+    {
+      "id": "fs",
+      "type": "backend",
+      "label": "The table's files",
+      "sublabel": "PathFileIO, OpenDAL",
+      "icon": "none"
+    },
+    {
+      "id": "s3",
+      "type": "database",
+      "label": "S3",
+      "sublabel": "data and metadata",
+      "icon": "none"
+    }
+  ],
+  "segments": [
+    {
+      "from": 160,
+      "to": 250,
+      "label": "Sign in, once"
+    },
+    {
+      "from": 265,
+      "to": 465,
+      "label": "Each query asks for its tables"
+    },
+    {
+      "from": 480,
+      "to": 650,
+      "label": "Read with the table's keys"
+    },
+    {
+      "from": 680,
+      "to": 890,
+      "label": "Before they expire"
+    },
+    {
+      "from": 905,
+      "to": 985,
+      "label": "Never other keys"
+    }
+  ],
+  "messages": [
+    {
+      "from": "catalog",
+      "to": "polaris",
+      "y": 180,
+      "label": "client id and secret",
+      "variant": "security"
+    },
+    {
+      "from": "polaris",
+      "to": "catalog",
+      "y": 225,
+      "label": "a token",
+      "variant": "return"
+    },
+    {
+      "from": "sql",
+      "to": "catalog",
+      "y": 290,
+      "label": "lake.shop.sales?",
+      "variant": "default"
+    },
+    {
+      "from": "catalog",
+      "to": "polaris",
+      "y": 335,
+      "label": "load it, with keys",
+      "variant": "security",
+      "note": "Polaris checks the grant first"
+    },
+    {
+      "from": "polaris",
+      "to": "catalog",
+      "y": 395,
+      "label": "metadata, keys for shop/sales",
+      "variant": "return",
+      "note": "they last an hour or so"
+    },
+    {
+      "from": "catalog",
+      "to": "fs",
+      "y": 455,
+      "label": "a file system of its own",
+      "variant": "default"
+    },
+    {
+      "from": "sql",
+      "to": "fs",
+      "y": 500,
+      "label": "read the files planned",
+      "variant": "default"
+    },
+    {
+      "from": "fs",
+      "to": "s3",
+      "y": 545,
+      "label": "ranged reads, signed",
+      "variant": "emphasis",
+      "note": "with this table's key"
+    },
+    {
+      "from": "s3",
+      "to": "fs",
+      "y": 595,
+      "label": "column chunks",
+      "variant": "return"
+    },
+    {
+      "from": "fs",
+      "to": "sql",
+      "y": 640,
+      "label": "batches for the kernels",
+      "variant": "return"
+    },
+    {
+      "from": "fs",
+      "to": "catalog",
+      "y": 710,
+      "label": "four fifths of the time gone",
+      "variant": "dashed"
+    },
+    {
+      "from": "catalog",
+      "to": "polaris",
+      "y": 755,
+      "label": "load it again",
+      "variant": "security"
+    },
+    {
+      "from": "polaris",
+      "to": "catalog",
+      "y": 800,
+      "label": "new keys, or why not",
+      "variant": "return"
+    },
+    {
+      "from": "catalog",
+      "to": "fs",
+      "y": 845,
+      "label": "the new keys",
+      "variant": "dashed",
+      "note": "reads under way keep the old ones"
+    },
+    {
+      "from": "fs",
+      "to": "sql",
+      "y": 925,
+      "label": "refused: a file its keys aren't for",
+      "variant": "security",
+      "note": "not read with the machine's own keys"
+    }
+  ]
+}

@@ -16,7 +16,7 @@
 """Takes out of an SVG exported by archify what our diagrams don't need: the font (JetBrains Mono; the
 reader's own monospace font is used instead) and the notices for that font and for brand icons, which we don't use.
 
-To redraw a diagram (who-runs, inside-spark, modules or dashboard-query), change its .json here, and with Archify
+To redraw a diagram (who-runs, inside-spark, modules, dashboard-query or catalog-keys), change its .json here, and with Archify
 3.3.5 (github.com/tt-a1i/archify, tag v3.3.5; nothing to install but Node):
 
     node archify/bin/archify.mjs export-svg TYPE docs/img/NAME.json /tmp/NAME --theme both

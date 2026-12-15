@@ -1124,6 +1124,12 @@ new XolveSql().catalog('lake', lake).execute('SELECT region, COUNT(*) FROM lake.
   a name is a namespace unless there is a table of that name.
 * Tables on the local disk work too (`file:` locations), with no keys.
 
+<!-- Drawn from docs/img/catalog-keys.json: docs/img/slim-archify.py says how to redraw it -->
+<picture>
+  <source srcset="docs/img/catalog-keys.svg" media="(prefers-color-scheme: light)">
+  <img src="docs/img/catalog-keys-dark.svg" width="880" alt="A catalog's table, read with its own keys. Sign in, once: IcebergCatalog sends Apache Polaris a client id and secret and gets a token. Each query asks for its tables: Xolve SQL asks IcebergCatalog for lake.shop.sales; IcebergCatalog asks Polaris to load it with keys, and Polaris checks the grant first; Polaris returns the metadata and keys for shop/sales, which last an hour or so; IcebergCatalog gives the table's files a file system of their own (PathFileIO, OpenDAL). Read with the table's keys: Xolve SQL reads the files planned, with ranged reads to S3 signed with this table's key, and gets column chunks back, as batches for the kernels. Before they expire: when four fifths of their time has gone, the file system asks IcebergCatalog, which loads the table from Polaris again and gets new keys, or why not; reads under way keep the old ones. Never other keys: a file the keys aren't for is refused, not read with the machine's own keys.">
+</picture>
+
 `IcebergCatalogTest` runs against servers in the test's own JVM: an Iceberg REST catalog (Iceberg's own handlers over its
 in-memory catalog) that hands out made-up keys for each table, and an S3 that refuses a key that is unknown, expired,
 or for another table's files. Without the account a real store needs, it checks that each table reads with its own key,
