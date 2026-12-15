@@ -50,8 +50,8 @@ columns = [
      None, None),
     ('Apache Wayang', ('#7c3aed', '#a78bfa', '#5b21b6'), ['WAYANG PLAN', 'COST OPTIMIZER', 'EXECUTION STAGE', None, 'JAVA STREAMS'], False, None, None),
     ('Xolve SQL', ('#2563eb', '#60a5fa', '#1d4ed8'), ['SQL · KYUUBI JDBC', 'APACHE CALCITE', 'XOLVE QUERY', None, 'JVM'], False, None, None),
-    ('Apache Groovy', ('#4d7c0f', '#84cc16', '#365a0b'), ['GROOVY DSL', 'SIMPLIFIER', 'FUSED PIPELINE', None, 'JVM'], False, None,
-     'DATAFLOW (SPIKE)'),
+    ('Apache Groovy', ('#4d7c0f', '#84cc16', '#365a0b'), ['GROOVY DSL/DAG', 'SIMPLIFIER', 'FUSED PIPELINE', None, 'JVM'], False, None,
+     None),
     ('Python', ('#475569', '#94a3b8', '#334155'), ['APACHE HAMILTON', 'PYARROW', 'ARROW FLIGHT', None, 'FLIGHT SERVICE'], False, None, None),
     # agents reach Xolve through its MCP server (DESIGN.md 5zn), as in the agent loop beside Doris (5zo)
     ('AI agents', ('#c026d3', '#e879f9', '#86198f'), ['AGENT · JITLLM', 'MCP TOOLS', 'XOLVE SQL', None, 'MCP SERVER'], False, None, None),
@@ -116,6 +116,10 @@ def band(y, title, chips, fill, stroke, ink):
             cx = x0 + LEFT
         rows[-1].append((cx, w, label, dashed, plain))
         cx += w + 14
+        if plain:
+            # a band's sentence has its line to itself: the chips start on the next
+            rows.append([])
+            cx = x0 + LEFT
     h = 16 + len(rows) * ROW - 6
     s = [f'<rect x="{x0}" y="{y}" width="{content_w}" height="{h}" rx="8" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>',
          text(x0 + 18, y + 8 + (ROW - 6) / 2 + 6, title, 18, 800, ink, 'start')]
@@ -153,7 +157,7 @@ y += bh_ + 62
 
 # ---- the stacks
 extra_y = y + 34                  # the optional dashed brick above a column
-top_y = extra_y + bh + gap + 6
+top_y = (extra_y + bh + gap + 6) if any(col[5] for col in columns) else extra_y + 10   # room above only for an extra brick
 for i, (name, colors, layers, roadmap, note, extra) in enumerate(columns):
     x = x0 + i * step + (dots_w if i == n - 1 else 0)
     title_fill = MUTED if roadmap else INK

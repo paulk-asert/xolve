@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="2042" height="1232" viewBox="0 0 2042 1232" font-family="Helvetica, Arial, sans-serif">
-<rect width="2042" height="1232" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="2042" height="1162" viewBox="0 0 2042 1162" font-family="Helvetica, Arial, sans-serif">
+<rect width="2042" height="1162" fill="#ffffff"/>
 <rect x="40" y="30" width="1962" height="100" rx="8" fill="#f8fafc" stroke="#64748b" stroke-width="1.5"/>
 <text x="58" y="63.5" text-anchor="start" font-size="18" font-weight="800" fill="#334155">YOUR APPLICATIONS</text>
 <rect x="330" y="38" width="651.7900000000001" height="39" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.4"/>
@@ -23,221 +23,217 @@
 <rect x="1495.0500000000002" y="217" width="459.85" height="39" rx="6" fill="#ffffff" stroke="#0284c7" stroke-width="1.4"/>
 <text x="1724.9750000000001" y="244.06" text-anchor="middle" font-size="21" font-weight="700" fill="#075985">APACHE HOP: a Xolve query transform</text>
 <text x="146.0" y="332" text-anchor="middle" font-size="21" font-weight="700" fill="#1f2937">Apache Spark</text>
-<polygon points="40,440 56,430.4 252,430.4 236,440" fill="#fb923c"/>
-<polygon points="236,440 252,430.4 252,486.4 236,496" fill="#b84509"/>
-<rect x="40" y="440" width="196" height="56" fill="#ea580c"/>
-<text x="138.0" y="473.3529411764706" text-anchor="middle" font-size="14.869281045751634" font-weight="700" fill="#ffffff" letter-spacing="0.5">SPARK SQL · KYUUBI</text>
-<polygon points="40,514 56,504.4 252,504.4 236,514" fill="#fb923c"/>
-<polygon points="236,514 252,504.4 252,560.4 236,570" fill="#b84509"/>
-<rect x="40" y="514" width="196" height="56" fill="#ea580c"/>
-<text x="138.0" y="548.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">CATALYST</text>
-<polygon points="40,588 56,578.4 252,578.4 236,588" fill="#fb923c"/>
-<polygon points="236,588 252,578.4 252,634.4 236,644" fill="#b84509"/>
-<rect x="40" y="588" width="196" height="56" fill="#ea580c"/>
-<text x="138.0" y="621.6678200692041" text-anchor="middle" font-size="15.7439446366782" font-weight="700" fill="#ffffff" letter-spacing="0.5">GLUTEN · OWN RULE</text>
-<polygon points="40,662 56,652.4 252,652.4 236,662" fill="#14b8a6"/>
-<polygon points="236,662 252,652.4 252,708.4 236,718" fill="#0b5952"/>
-<rect x="40" y="662" width="196" height="56" fill="#0f766e"/>
-<text x="138.0" y="698.28" text-anchor="middle" font-size="23" font-weight="800" fill="#ffffff" letter-spacing="0.5">Xolve</text>
-<polygon points="40,736 56,726.4 252,726.4 236,736" fill="#fb923c"/>
-<polygon points="236,736 252,726.4 252,782.4 236,792" fill="#b84509"/>
-<rect x="40" y="736" width="196" height="56" fill="#ea580c"/>
-<text x="138.0" y="768.8176470588236" text-anchor="middle" font-size="13.38235294117647" font-weight="700" fill="#ffffff" letter-spacing="0.5">EXECUTORS · CELEBORN</text>
+<polygon points="40,370 56,360.4 252,360.4 236,370" fill="#fb923c"/>
+<polygon points="236,370 252,360.4 252,416.4 236,426" fill="#b84509"/>
+<rect x="40" y="370" width="196" height="56" fill="#ea580c"/>
+<text x="138.0" y="403.3529411764706" text-anchor="middle" font-size="14.869281045751634" font-weight="700" fill="#ffffff" letter-spacing="0.5">SPARK SQL · KYUUBI</text>
+<polygon points="40,444 56,434.4 252,434.4 236,444" fill="#fb923c"/>
+<polygon points="236,444 252,434.4 252,490.4 236,500" fill="#b84509"/>
+<rect x="40" y="444" width="196" height="56" fill="#ea580c"/>
+<text x="138.0" y="478.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">CATALYST</text>
+<polygon points="40,518 56,508.4 252,508.4 236,518" fill="#fb923c"/>
+<polygon points="236,518 252,508.4 252,564.4 236,574" fill="#b84509"/>
+<rect x="40" y="518" width="196" height="56" fill="#ea580c"/>
+<text x="138.0" y="551.6678200692041" text-anchor="middle" font-size="15.7439446366782" font-weight="700" fill="#ffffff" letter-spacing="0.5">GLUTEN · OWN RULE</text>
+<polygon points="40,592 56,582.4 252,582.4 236,592" fill="#14b8a6"/>
+<polygon points="236,592 252,582.4 252,638.4 236,648" fill="#0b5952"/>
+<rect x="40" y="592" width="196" height="56" fill="#0f766e"/>
+<text x="138.0" y="628.28" text-anchor="middle" font-size="23" font-weight="800" fill="#ffffff" letter-spacing="0.5">Xolve</text>
+<polygon points="40,666 56,656.4 252,656.4 236,666" fill="#fb923c"/>
+<polygon points="236,666 252,656.4 252,712.4 236,722" fill="#b84509"/>
+<rect x="40" y="666" width="196" height="56" fill="#ea580c"/>
+<text x="138.0" y="698.8176470588236" text-anchor="middle" font-size="13.38235294117647" font-weight="700" fill="#ffffff" letter-spacing="0.5">EXECUTORS · CELEBORN</text>
 <text x="382.0" y="332" text-anchor="middle" font-size="21" font-weight="700" fill="#1f2937">Apache Flink</text>
-<polygon points="276,440 292,430.4 488,430.4 472,440" fill="#f472b6"/>
-<polygon points="472,440 488,430.4 488,486.4 472,496" fill="#8c1145"/>
-<rect x="276" y="440" width="196" height="56" fill="#be185d"/>
-<text x="374.0" y="474.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">FLINK SQL</text>
-<polygon points="276,514 292,504.4 488,504.4 472,514" fill="#f472b6"/>
-<polygon points="472,514 488,504.4 488,560.4 472,570" fill="#8c1145"/>
-<rect x="276" y="514" width="196" height="56" fill="#be185d"/>
-<text x="374.0" y="548.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">CALCITE PLANNER</text>
-<polygon points="276,588 292,578.4 488,578.4 472,588" fill="#f472b6"/>
-<polygon points="472,588 488,578.4 488,634.4 472,644" fill="#8c1145"/>
-<rect x="276" y="588" width="196" height="56" fill="#be185d"/>
-<text x="374.0" y="622.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">ACCELERATOR SPI</text>
-<polygon points="276,662 292,652.4 488,652.4 472,662" fill="#14b8a6"/>
-<polygon points="472,662 488,652.4 488,708.4 472,718" fill="#0b5952"/>
-<rect x="276" y="662" width="196" height="56" fill="#0f766e"/>
-<text x="374.0" y="698.28" text-anchor="middle" font-size="23" font-weight="800" fill="#ffffff" letter-spacing="0.5">Xolve</text>
-<polygon points="276,736 292,726.4 488,726.4 472,736" fill="#f472b6"/>
-<polygon points="472,736 488,726.4 488,782.4 472,792" fill="#8c1145"/>
-<rect x="276" y="736" width="196" height="56" fill="#be185d"/>
-<text x="374.0" y="770.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">TASK MANAGERS</text>
+<polygon points="276,370 292,360.4 488,360.4 472,370" fill="#f472b6"/>
+<polygon points="472,370 488,360.4 488,416.4 472,426" fill="#8c1145"/>
+<rect x="276" y="370" width="196" height="56" fill="#be185d"/>
+<text x="374.0" y="404.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">FLINK SQL</text>
+<polygon points="276,444 292,434.4 488,434.4 472,444" fill="#f472b6"/>
+<polygon points="472,444 488,434.4 488,490.4 472,500" fill="#8c1145"/>
+<rect x="276" y="444" width="196" height="56" fill="#be185d"/>
+<text x="374.0" y="478.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">CALCITE PLANNER</text>
+<polygon points="276,518 292,508.4 488,508.4 472,518" fill="#f472b6"/>
+<polygon points="472,518 488,508.4 488,564.4 472,574" fill="#8c1145"/>
+<rect x="276" y="518" width="196" height="56" fill="#be185d"/>
+<text x="374.0" y="552.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">ACCELERATOR SPI</text>
+<polygon points="276,592 292,582.4 488,582.4 472,592" fill="#14b8a6"/>
+<polygon points="472,592 488,582.4 488,638.4 472,648" fill="#0b5952"/>
+<rect x="276" y="592" width="196" height="56" fill="#0f766e"/>
+<text x="374.0" y="628.28" text-anchor="middle" font-size="23" font-weight="800" fill="#ffffff" letter-spacing="0.5">Xolve</text>
+<polygon points="276,666 292,656.4 488,656.4 472,666" fill="#f472b6"/>
+<polygon points="472,666 488,656.4 488,712.4 472,722" fill="#8c1145"/>
+<rect x="276" y="666" width="196" height="56" fill="#be185d"/>
+<text x="374.0" y="700.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">TASK MANAGERS</text>
 <text x="618.0" y="332" text-anchor="middle" font-size="21" font-weight="700" fill="#1f2937">Apache Beam</text>
-<polygon points="512,440 528,430.4 724,430.4 708,440" fill="#f59e0b"/>
-<polygon points="708,440 724,430.4 724,486.4 708,496" fill="#7c3a06"/>
-<rect x="512" y="440" width="196" height="56" fill="#b45309"/>
-<text x="610.0" y="474.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">BEAM SQL</text>
-<polygon points="512,514 528,504.4 724,504.4 708,514" fill="#f59e0b"/>
-<polygon points="708,514 724,504.4 724,560.4 708,570" fill="#7c3a06"/>
-<rect x="512" y="514" width="196" height="56" fill="#b45309"/>
-<text x="610.0" y="548.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">BEAM PLANNER</text>
-<polygon points="512,588 528,578.4 724,578.4 708,588" fill="#f59e0b"/>
-<polygon points="708,588 724,578.4 724,634.4 708,644" fill="#7c3a06"/>
-<rect x="512" y="588" width="196" height="56" fill="#b45309"/>
-<text x="610.0" y="621.3529411764706" text-anchor="middle" font-size="14.869281045751634" font-weight="700" fill="#ffffff" letter-spacing="0.5">XOLVE TABLE / READ</text>
-<polygon points="512,662 528,652.4 724,652.4 708,662" fill="#14b8a6"/>
-<polygon points="708,662 724,652.4 724,708.4 708,718" fill="#0b5952"/>
-<rect x="512" y="662" width="196" height="56" fill="#0f766e"/>
-<text x="610.0" y="698.28" text-anchor="middle" font-size="23" font-weight="800" fill="#ffffff" letter-spacing="0.5">Xolve</text>
-<polygon points="512,736 528,726.4 724,726.4 708,736" fill="#f59e0b"/>
-<polygon points="708,736 724,726.4 724,782.4 708,792" fill="#7c3a06"/>
-<rect x="512" y="736" width="196" height="56" fill="#b45309"/>
-<text x="610.0" y="768.379679144385" text-anchor="middle" font-size="12.165775401069517" font-weight="700" fill="#ffffff" letter-spacing="0.5">FLINK · SPARK · DIRECT</text>
+<polygon points="512,370 528,360.4 724,360.4 708,370" fill="#f59e0b"/>
+<polygon points="708,370 724,360.4 724,416.4 708,426" fill="#7c3a06"/>
+<rect x="512" y="370" width="196" height="56" fill="#b45309"/>
+<text x="610.0" y="404.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">BEAM SQL</text>
+<polygon points="512,444 528,434.4 724,434.4 708,444" fill="#f59e0b"/>
+<polygon points="708,444 724,434.4 724,490.4 708,500" fill="#7c3a06"/>
+<rect x="512" y="444" width="196" height="56" fill="#b45309"/>
+<text x="610.0" y="478.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">BEAM PLANNER</text>
+<polygon points="512,518 528,508.4 724,508.4 708,518" fill="#f59e0b"/>
+<polygon points="708,518 724,508.4 724,564.4 708,574" fill="#7c3a06"/>
+<rect x="512" y="518" width="196" height="56" fill="#b45309"/>
+<text x="610.0" y="551.3529411764706" text-anchor="middle" font-size="14.869281045751634" font-weight="700" fill="#ffffff" letter-spacing="0.5">XOLVE TABLE / READ</text>
+<polygon points="512,592 528,582.4 724,582.4 708,592" fill="#14b8a6"/>
+<polygon points="708,592 724,582.4 724,638.4 708,648" fill="#0b5952"/>
+<rect x="512" y="592" width="196" height="56" fill="#0f766e"/>
+<text x="610.0" y="628.28" text-anchor="middle" font-size="23" font-weight="800" fill="#ffffff" letter-spacing="0.5">Xolve</text>
+<polygon points="512,666 528,656.4 724,656.4 708,666" fill="#f59e0b"/>
+<polygon points="708,666 724,656.4 724,712.4 708,722" fill="#7c3a06"/>
+<rect x="512" y="666" width="196" height="56" fill="#b45309"/>
+<text x="610.0" y="698.379679144385" text-anchor="middle" font-size="12.165775401069517" font-weight="700" fill="#ffffff" letter-spacing="0.5">FLINK · SPARK · DIRECT</text>
 <text x="854.0" y="332" text-anchor="middle" font-size="21" font-weight="700" fill="#1f2937">Apache Wayang</text>
-<polygon points="748,440 764,430.4 960,430.4 944,440" fill="#a78bfa"/>
-<polygon points="944,440 960,430.4 960,486.4 944,496" fill="#5b21b6"/>
-<rect x="748" y="440" width="196" height="56" fill="#7c3aed"/>
-<text x="846.0" y="474.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">WAYANG PLAN</text>
-<polygon points="748,514 764,504.4 960,504.4 944,514" fill="#a78bfa"/>
-<polygon points="944,514 960,504.4 960,560.4 944,570" fill="#5b21b6"/>
-<rect x="748" y="514" width="196" height="56" fill="#7c3aed"/>
-<text x="846.0" y="548.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">COST OPTIMIZER</text>
-<polygon points="748,588 764,578.4 960,578.4 944,588" fill="#a78bfa"/>
-<polygon points="944,588 960,578.4 960,634.4 944,644" fill="#5b21b6"/>
-<rect x="748" y="588" width="196" height="56" fill="#7c3aed"/>
-<text x="846.0" y="622.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">EXECUTION STAGE</text>
-<polygon points="748,662 764,652.4 960,652.4 944,662" fill="#14b8a6"/>
-<polygon points="944,662 960,652.4 960,708.4 944,718" fill="#0b5952"/>
-<rect x="748" y="662" width="196" height="56" fill="#0f766e"/>
-<text x="846.0" y="698.28" text-anchor="middle" font-size="23" font-weight="800" fill="#ffffff" letter-spacing="0.5">Xolve</text>
-<polygon points="748,736 764,726.4 960,726.4 944,736" fill="#a78bfa"/>
-<polygon points="944,736 960,726.4 960,782.4 944,792" fill="#5b21b6"/>
-<rect x="748" y="736" width="196" height="56" fill="#7c3aed"/>
-<text x="846.0" y="770.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">JAVA STREAMS</text>
+<polygon points="748,370 764,360.4 960,360.4 944,370" fill="#a78bfa"/>
+<polygon points="944,370 960,360.4 960,416.4 944,426" fill="#5b21b6"/>
+<rect x="748" y="370" width="196" height="56" fill="#7c3aed"/>
+<text x="846.0" y="404.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">WAYANG PLAN</text>
+<polygon points="748,444 764,434.4 960,434.4 944,444" fill="#a78bfa"/>
+<polygon points="944,444 960,434.4 960,490.4 944,500" fill="#5b21b6"/>
+<rect x="748" y="444" width="196" height="56" fill="#7c3aed"/>
+<text x="846.0" y="478.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">COST OPTIMIZER</text>
+<polygon points="748,518 764,508.4 960,508.4 944,518" fill="#a78bfa"/>
+<polygon points="944,518 960,508.4 960,564.4 944,574" fill="#5b21b6"/>
+<rect x="748" y="518" width="196" height="56" fill="#7c3aed"/>
+<text x="846.0" y="552.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">EXECUTION STAGE</text>
+<polygon points="748,592 764,582.4 960,582.4 944,592" fill="#14b8a6"/>
+<polygon points="944,592 960,582.4 960,638.4 944,648" fill="#0b5952"/>
+<rect x="748" y="592" width="196" height="56" fill="#0f766e"/>
+<text x="846.0" y="628.28" text-anchor="middle" font-size="23" font-weight="800" fill="#ffffff" letter-spacing="0.5">Xolve</text>
+<polygon points="748,666 764,656.4 960,656.4 944,666" fill="#a78bfa"/>
+<polygon points="944,666 960,656.4 960,712.4 944,722" fill="#5b21b6"/>
+<rect x="748" y="666" width="196" height="56" fill="#7c3aed"/>
+<text x="846.0" y="700.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">JAVA STREAMS</text>
 <text x="1090.0" y="332" text-anchor="middle" font-size="21" font-weight="700" fill="#1f2937">Xolve SQL</text>
-<polygon points="984,440 1000,430.4 1196,430.4 1180,440" fill="#60a5fa"/>
-<polygon points="1180,440 1196,430.4 1196,486.4 1180,496" fill="#1d4ed8"/>
-<rect x="984" y="440" width="196" height="56" fill="#2563eb"/>
-<text x="1082.0" y="473.66782006920414" text-anchor="middle" font-size="15.7439446366782" font-weight="700" fill="#ffffff" letter-spacing="0.5">SQL · KYUUBI JDBC</text>
-<polygon points="984,514 1000,504.4 1196,504.4 1180,514" fill="#60a5fa"/>
-<polygon points="1180,514 1196,504.4 1196,560.4 1180,570" fill="#1d4ed8"/>
-<rect x="984" y="514" width="196" height="56" fill="#2563eb"/>
-<text x="1082.0" y="548.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">APACHE CALCITE</text>
-<polygon points="984,588 1000,578.4 1196,578.4 1180,588" fill="#60a5fa"/>
-<polygon points="1180,588 1196,578.4 1196,634.4 1180,644" fill="#1d4ed8"/>
-<rect x="984" y="588" width="196" height="56" fill="#2563eb"/>
-<text x="1082.0" y="622.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">XOLVE QUERY</text>
-<polygon points="984,662 1000,652.4 1196,652.4 1180,662" fill="#14b8a6"/>
-<polygon points="1180,662 1196,652.4 1196,708.4 1180,718" fill="#0b5952"/>
-<rect x="984" y="662" width="196" height="56" fill="#0f766e"/>
-<text x="1082.0" y="698.28" text-anchor="middle" font-size="23" font-weight="800" fill="#ffffff" letter-spacing="0.5">Xolve</text>
-<polygon points="984,736 1000,726.4 1196,726.4 1180,736" fill="#60a5fa"/>
-<polygon points="1180,736 1196,726.4 1196,782.4 1180,792" fill="#1d4ed8"/>
-<rect x="984" y="736" width="196" height="56" fill="#2563eb"/>
-<text x="1082.0" y="770.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">JVM</text>
+<polygon points="984,370 1000,360.4 1196,360.4 1180,370" fill="#60a5fa"/>
+<polygon points="1180,370 1196,360.4 1196,416.4 1180,426" fill="#1d4ed8"/>
+<rect x="984" y="370" width="196" height="56" fill="#2563eb"/>
+<text x="1082.0" y="403.66782006920414" text-anchor="middle" font-size="15.7439446366782" font-weight="700" fill="#ffffff" letter-spacing="0.5">SQL · KYUUBI JDBC</text>
+<polygon points="984,444 1000,434.4 1196,434.4 1180,444" fill="#60a5fa"/>
+<polygon points="1180,444 1196,434.4 1196,490.4 1180,500" fill="#1d4ed8"/>
+<rect x="984" y="444" width="196" height="56" fill="#2563eb"/>
+<text x="1082.0" y="478.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">APACHE CALCITE</text>
+<polygon points="984,518 1000,508.4 1196,508.4 1180,518" fill="#60a5fa"/>
+<polygon points="1180,518 1196,508.4 1196,564.4 1180,574" fill="#1d4ed8"/>
+<rect x="984" y="518" width="196" height="56" fill="#2563eb"/>
+<text x="1082.0" y="552.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">XOLVE QUERY</text>
+<polygon points="984,592 1000,582.4 1196,582.4 1180,592" fill="#14b8a6"/>
+<polygon points="1180,592 1196,582.4 1196,638.4 1180,648" fill="#0b5952"/>
+<rect x="984" y="592" width="196" height="56" fill="#0f766e"/>
+<text x="1082.0" y="628.28" text-anchor="middle" font-size="23" font-weight="800" fill="#ffffff" letter-spacing="0.5">Xolve</text>
+<polygon points="984,666 1000,656.4 1196,656.4 1180,666" fill="#60a5fa"/>
+<polygon points="1180,666 1196,656.4 1196,712.4 1180,722" fill="#1d4ed8"/>
+<rect x="984" y="666" width="196" height="56" fill="#2563eb"/>
+<text x="1082.0" y="700.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">JVM</text>
 <text x="1326.0" y="332" text-anchor="middle" font-size="21" font-weight="700" fill="#1f2937">Apache Groovy</text>
-<polygon points="1220,360 1236,350.4 1432,350.4 1416,360" fill="#84cc16"/>
-<polygon points="1416,360 1432,350.4 1432,406.4 1416,416" fill="#365a0b"/>
-<rect x="1220" y="360" width="196" height="56" fill="#4d7c0f"/>
-<text x="1318.0" y="394.0220588235294" text-anchor="middle" font-size="16.727941176470587" font-weight="700" fill="#ffffff" letter-spacing="0.5">DATAFLOW (SPIKE)</text>
-<polygon points="1220,440 1236,430.4 1432,430.4 1416,440" fill="#84cc16"/>
-<polygon points="1416,440 1432,430.4 1432,486.4 1416,496" fill="#365a0b"/>
-<rect x="1220" y="440" width="196" height="56" fill="#4d7c0f"/>
-<text x="1318.0" y="474.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">GROOVY DSL</text>
-<polygon points="1220,514 1236,504.4 1432,504.4 1416,514" fill="#84cc16"/>
-<polygon points="1416,514 1432,504.4 1432,560.4 1416,570" fill="#365a0b"/>
-<rect x="1220" y="514" width="196" height="56" fill="#4d7c0f"/>
-<text x="1318.0" y="548.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">SIMPLIFIER</text>
-<polygon points="1220,588 1236,578.4 1432,578.4 1416,588" fill="#84cc16"/>
-<polygon points="1416,588 1432,578.4 1432,634.4 1416,644" fill="#365a0b"/>
-<rect x="1220" y="588" width="196" height="56" fill="#4d7c0f"/>
-<text x="1318.0" y="622.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">FUSED PIPELINE</text>
-<polygon points="1220,662 1236,652.4 1432,652.4 1416,662" fill="#14b8a6"/>
-<polygon points="1416,662 1432,652.4 1432,708.4 1416,718" fill="#0b5952"/>
-<rect x="1220" y="662" width="196" height="56" fill="#0f766e"/>
-<text x="1318.0" y="698.28" text-anchor="middle" font-size="23" font-weight="800" fill="#ffffff" letter-spacing="0.5">Xolve</text>
-<polygon points="1220,736 1236,726.4 1432,726.4 1416,736" fill="#84cc16"/>
-<polygon points="1416,736 1432,726.4 1432,782.4 1416,792" fill="#365a0b"/>
-<rect x="1220" y="736" width="196" height="56" fill="#4d7c0f"/>
-<text x="1318.0" y="770.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">JVM</text>
+<polygon points="1220,370 1236,360.4 1432,360.4 1416,370" fill="#84cc16"/>
+<polygon points="1416,370 1432,360.4 1432,416.4 1416,426" fill="#365a0b"/>
+<rect x="1220" y="370" width="196" height="56" fill="#4d7c0f"/>
+<text x="1318.0" y="404.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">GROOVY DSL/DAG</text>
+<polygon points="1220,444 1236,434.4 1432,434.4 1416,444" fill="#84cc16"/>
+<polygon points="1416,444 1432,434.4 1432,490.4 1416,500" fill="#365a0b"/>
+<rect x="1220" y="444" width="196" height="56" fill="#4d7c0f"/>
+<text x="1318.0" y="478.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">SIMPLIFIER</text>
+<polygon points="1220,518 1236,508.4 1432,508.4 1416,518" fill="#84cc16"/>
+<polygon points="1416,518 1432,508.4 1432,564.4 1416,574" fill="#365a0b"/>
+<rect x="1220" y="518" width="196" height="56" fill="#4d7c0f"/>
+<text x="1318.0" y="552.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">FUSED PIPELINE</text>
+<polygon points="1220,592 1236,582.4 1432,582.4 1416,592" fill="#14b8a6"/>
+<polygon points="1416,592 1432,582.4 1432,638.4 1416,648" fill="#0b5952"/>
+<rect x="1220" y="592" width="196" height="56" fill="#0f766e"/>
+<text x="1318.0" y="628.28" text-anchor="middle" font-size="23" font-weight="800" fill="#ffffff" letter-spacing="0.5">Xolve</text>
+<polygon points="1220,666 1236,656.4 1432,656.4 1416,666" fill="#84cc16"/>
+<polygon points="1416,666 1432,656.4 1432,712.4 1416,722" fill="#365a0b"/>
+<rect x="1220" y="666" width="196" height="56" fill="#4d7c0f"/>
+<text x="1318.0" y="700.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">JVM</text>
 <text x="1562.0" y="332" text-anchor="middle" font-size="21" font-weight="700" fill="#1f2937">Python</text>
-<polygon points="1456,440 1472,430.4 1668,430.4 1652,440" fill="#94a3b8"/>
-<polygon points="1652,440 1668,430.4 1668,486.4 1652,496" fill="#334155"/>
-<rect x="1456" y="440" width="196" height="56" fill="#475569"/>
-<text x="1554.0" y="474.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">APACHE HAMILTON</text>
-<polygon points="1456,514 1472,504.4 1668,504.4 1652,514" fill="#94a3b8"/>
-<polygon points="1652,514 1668,504.4 1668,560.4 1652,570" fill="#334155"/>
-<rect x="1456" y="514" width="196" height="56" fill="#475569"/>
-<text x="1554.0" y="548.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">PYARROW</text>
-<polygon points="1456,588 1472,578.4 1668,578.4 1652,588" fill="#94a3b8"/>
-<polygon points="1652,588 1668,578.4 1668,634.4 1652,644" fill="#334155"/>
-<rect x="1456" y="588" width="196" height="56" fill="#475569"/>
-<text x="1554.0" y="622.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">ARROW FLIGHT</text>
-<polygon points="1456,662 1472,652.4 1668,652.4 1652,662" fill="#14b8a6"/>
-<polygon points="1652,662 1668,652.4 1668,708.4 1652,718" fill="#0b5952"/>
-<rect x="1456" y="662" width="196" height="56" fill="#0f766e"/>
-<text x="1554.0" y="698.28" text-anchor="middle" font-size="23" font-weight="800" fill="#ffffff" letter-spacing="0.5">Xolve</text>
-<polygon points="1456,736 1472,726.4 1668,726.4 1652,736" fill="#94a3b8"/>
-<polygon points="1652,736 1668,726.4 1668,782.4 1652,792" fill="#334155"/>
-<rect x="1456" y="736" width="196" height="56" fill="#475569"/>
-<text x="1554.0" y="770.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">FLIGHT SERVICE</text>
+<polygon points="1456,370 1472,360.4 1668,360.4 1652,370" fill="#94a3b8"/>
+<polygon points="1652,370 1668,360.4 1668,416.4 1652,426" fill="#334155"/>
+<rect x="1456" y="370" width="196" height="56" fill="#475569"/>
+<text x="1554.0" y="404.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">APACHE HAMILTON</text>
+<polygon points="1456,444 1472,434.4 1668,434.4 1652,444" fill="#94a3b8"/>
+<polygon points="1652,444 1668,434.4 1668,490.4 1652,500" fill="#334155"/>
+<rect x="1456" y="444" width="196" height="56" fill="#475569"/>
+<text x="1554.0" y="478.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">PYARROW</text>
+<polygon points="1456,518 1472,508.4 1668,508.4 1652,518" fill="#94a3b8"/>
+<polygon points="1652,518 1668,508.4 1668,564.4 1652,574" fill="#334155"/>
+<rect x="1456" y="518" width="196" height="56" fill="#475569"/>
+<text x="1554.0" y="552.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">ARROW FLIGHT</text>
+<polygon points="1456,592 1472,582.4 1668,582.4 1652,592" fill="#14b8a6"/>
+<polygon points="1652,592 1668,582.4 1668,638.4 1652,648" fill="#0b5952"/>
+<rect x="1456" y="592" width="196" height="56" fill="#0f766e"/>
+<text x="1554.0" y="628.28" text-anchor="middle" font-size="23" font-weight="800" fill="#ffffff" letter-spacing="0.5">Xolve</text>
+<polygon points="1456,666 1472,656.4 1668,656.4 1652,666" fill="#94a3b8"/>
+<polygon points="1652,666 1668,656.4 1668,712.4 1652,722" fill="#334155"/>
+<rect x="1456" y="666" width="196" height="56" fill="#475569"/>
+<text x="1554.0" y="700.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">FLIGHT SERVICE</text>
 <text x="1896.0" y="332" text-anchor="middle" font-size="21" font-weight="700" fill="#1f2937">AI agents</text>
-<polygon points="1790,440 1806,430.4 2002,430.4 1986,440" fill="#e879f9"/>
-<polygon points="1986,440 2002,430.4 2002,486.4 1986,496" fill="#86198f"/>
-<rect x="1790" y="440" width="196" height="56" fill="#c026d3"/>
-<text x="1888.0" y="474.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">AGENT · JITLLM</text>
-<polygon points="1790,514 1806,504.4 2002,504.4 1986,514" fill="#e879f9"/>
-<polygon points="1986,514 2002,504.4 2002,560.4 1986,570" fill="#86198f"/>
-<rect x="1790" y="514" width="196" height="56" fill="#c026d3"/>
-<text x="1888.0" y="548.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">MCP TOOLS</text>
-<polygon points="1790,588 1806,578.4 2002,578.4 1986,588" fill="#e879f9"/>
-<polygon points="1986,588 2002,578.4 2002,634.4 1986,644" fill="#86198f"/>
-<rect x="1790" y="588" width="196" height="56" fill="#c026d3"/>
-<text x="1888.0" y="622.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">XOLVE SQL</text>
-<polygon points="1790,662 1806,652.4 2002,652.4 1986,662" fill="#14b8a6"/>
-<polygon points="1986,662 2002,652.4 2002,708.4 1986,718" fill="#0b5952"/>
-<rect x="1790" y="662" width="196" height="56" fill="#0f766e"/>
-<text x="1888.0" y="698.28" text-anchor="middle" font-size="23" font-weight="800" fill="#ffffff" letter-spacing="0.5">Xolve</text>
-<polygon points="1790,736 1806,726.4 2002,726.4 1986,736" fill="#e879f9"/>
-<polygon points="1986,736 2002,726.4 2002,782.4 1986,792" fill="#86198f"/>
-<rect x="1790" y="736" width="196" height="56" fill="#c026d3"/>
-<text x="1888.0" y="770.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">MCP SERVER</text>
-<circle cx="1678" cy="690.0" r="7" fill="#5eead4"/>
-<circle cx="1700" cy="690.0" r="7" fill="#5eead4"/>
-<circle cx="1722" cy="690.0" r="7" fill="#5eead4"/>
-<circle cx="1744" cy="690.0" r="7" fill="#5eead4"/>
-<rect x="40" y="824" width="1962" height="100" rx="8" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>
-<text x="58" y="857.5" text-anchor="start" font-size="18" font-weight="800" fill="#0f5f59">UNDER EVERY XOLVE BRICK</text>
-<text x="330" y="859.06" text-anchor="start" font-size="21" font-weight="600" fill="#0f5f59">Arrow columns shared with TornadoVM · generated Groovy kernels · GPU or CPU</text>
-<rect x="1259.21" y="832" width="301.93" height="39" rx="6" fill="#ffffff" stroke="#0f766e" stroke-width="1.4"/>
-<text x="1410.175" y="859.06" text-anchor="middle" font-size="21" font-weight="700" fill="#0f5f59">APACHE DATASKETCHES</text>
-<rect x="1575.14" y="832" width="296.68" height="39" rx="6" fill="#ffffff" stroke="#0f766e" stroke-width="1.4"/>
-<text x="1723.48" y="859.06" text-anchor="middle" font-size="21" font-weight="700" fill="#0f5f59">ARROW C DATA via FFM</text>
-<rect x="330" y="877" width="338.05" height="39" rx="6" fill="#ffffff" stroke="#0f766e" stroke-width="1.4"/>
-<text x="499.025" y="904.06" text-anchor="middle" font-size="21" font-weight="700" fill="#0f5f59">PEER: DATAFUSION (Java)</text>
-<rect x="682.05" y="877" width="179.29" height="39" rx="6" fill="#ffffff" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="6 4"/>
-<text x="771.6949999999999" y="904.06" text-anchor="middle" font-size="21" font-weight="600" fill="#0f5f59">PEER: VELOX</text>
-<rect x="40" y="936" width="1962" height="100" rx="8" fill="#fdf4ff" stroke="#a21caf" stroke-width="1.5"/>
-<text x="58" y="969.5" text-anchor="start" font-size="18" font-weight="800" fill="#701a75">MODELS IN THE QUERY</text>
-<rect x="330" y="944" width="895.3900000000001" height="39" rx="6" fill="#ffffff" stroke="#a21caf" stroke-width="1.4"/>
-<text x="777.695" y="971.06" text-anchor="middle" font-size="21" font-weight="700" fill="#701a75">NEURAL NET in the fused kernel: fraud scoring, same model in every engine</text>
-<rect x="1239.39" y="944" width="337.63" height="39" rx="6" fill="#ffffff" stroke="#a21caf" stroke-width="1.4"/>
-<text x="1408.2050000000002" y="971.06" text-anchor="middle" font-size="21" font-weight="700" fill="#701a75">JITNN: k-means on the GPU</text>
-<rect x="330" y="989" width="588.16" height="39" rx="6" fill="#ffffff" stroke="#a21caf" stroke-width="1.4"/>
-<text x="624.0799999999999" y="1016.06" text-anchor="middle" font-size="21" font-weight="700" fill="#701a75">VECTOR SEARCH · AI_FILTER · JITLLM JUDGE</text>
-<rect x="932.16" y="989" width="448.72" height="39" rx="6" fill="#ffffff" stroke="#a21caf" stroke-width="1.4"/>
-<text x="1156.52" y="1016.06" text-anchor="middle" font-size="21" font-weight="700" fill="#701a75">JITLLM: EMBEDDINGS · Query.embed</text>
-<rect x="40" y="1048" width="1962" height="100" rx="8" fill="#fafaf9" stroke="#78716c" stroke-width="1.5"/>
-<text x="58" y="1081.5" text-anchor="start" font-size="18" font-weight="800" fill="#44403c">STORAGE</text>
-<rect x="330" y="1056" width="227.38" height="39" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
-<text x="443.69" y="1083.06" text-anchor="middle" font-size="21" font-weight="700" fill="#44403c">APACHE PARQUET</text>
-<rect x="571.38" y="1056" width="167.74" height="39" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
-<text x="655.25" y="1083.06" text-anchor="middle" font-size="21" font-weight="700" fill="#44403c">APACHE ORC</text>
-<rect x="753.12" y="1056" width="475.6" height="39" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
-<text x="990.9200000000001" y="1083.06" text-anchor="middle" font-size="21" font-weight="700" fill="#44403c">APACHE ICEBERG · POLARIS · KAFKA</text>
-<rect x="1242.72" y="1056" width="293.32" height="39" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
-<text x="1389.38" y="1083.06" text-anchor="middle" font-size="21" font-weight="700" fill="#44403c">APACHE PAIMON tables</text>
-<rect x="1550.04" y="1056" width="324.61" height="39" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
-<text x="1712.345" y="1083.06" text-anchor="middle" font-size="21" font-weight="700" fill="#44403c">APACHE FLUSS log tables</text>
-<rect x="330" y="1101" width="212.47" height="39" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
-<text x="436.235" y="1128.06" text-anchor="middle" font-size="21" font-weight="700" fill="#44403c">APACHE IGNITE</text>
-<rect x="556.47" y="1101" width="452.08000000000004" height="39" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
-<text x="782.51" y="1128.06" text-anchor="middle" font-size="21" font-weight="700" fill="#44403c">APACHE OPENDAL: S3 · GCS · Azure</text>
-<rect x="40" y="1178" width="34" height="20" fill="#0f766e"/>
-<text x="84" y="1193" text-anchor="start" font-size="17" font-weight="600" fill="#334155">built in this repo</text>
-<rect x="260" y="1178" width="34" height="20" fill="#ffffff" stroke="#0f766e" stroke-width="1.6" stroke-dasharray="6 4"/>
-<text x="304" y="1193" text-anchor="start" font-size="17" font-weight="600" fill="#334155">roadmap</text>
-<g transform="translate(1602,1196)"><circle cx="26" cy="-12" r="22" fill="none" stroke="#0f766e" stroke-width="3"/><circle cx="26" cy="-12" r="9" fill="#14b8a6"/><ellipse cx="26" cy="-12" rx="34" ry="12" fill="none" stroke="#0f766e" stroke-width="2" transform="rotate(-30 26 -12)"/><text x="70" y="0" font-size="44" font-weight="800" fill="#0f3d3a">Xolve</text><text x="200" y="-6" font-size="15" fill="#475569">a JVM-native composable</text><text x="200" y="12" font-size="15" fill="#475569">execution engine</text></g>
+<polygon points="1790,370 1806,360.4 2002,360.4 1986,370" fill="#e879f9"/>
+<polygon points="1986,370 2002,360.4 2002,416.4 1986,426" fill="#86198f"/>
+<rect x="1790" y="370" width="196" height="56" fill="#c026d3"/>
+<text x="1888.0" y="404.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">AGENT · JITLLM</text>
+<polygon points="1790,444 1806,434.4 2002,434.4 1986,444" fill="#e879f9"/>
+<polygon points="1986,444 2002,434.4 2002,490.4 1986,500" fill="#86198f"/>
+<rect x="1790" y="444" width="196" height="56" fill="#c026d3"/>
+<text x="1888.0" y="478.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">MCP TOOLS</text>
+<polygon points="1790,518 1806,508.4 2002,508.4 1986,518" fill="#e879f9"/>
+<polygon points="1986,518 2002,508.4 2002,564.4 1986,574" fill="#86198f"/>
+<rect x="1790" y="518" width="196" height="56" fill="#c026d3"/>
+<text x="1888.0" y="552.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">XOLVE SQL</text>
+<polygon points="1790,592 1806,582.4 2002,582.4 1986,592" fill="#14b8a6"/>
+<polygon points="1986,592 2002,582.4 2002,638.4 1986,648" fill="#0b5952"/>
+<rect x="1790" y="592" width="196" height="56" fill="#0f766e"/>
+<text x="1888.0" y="628.28" text-anchor="middle" font-size="23" font-weight="800" fill="#ffffff" letter-spacing="0.5">Xolve</text>
+<polygon points="1790,666 1806,656.4 2002,656.4 1986,666" fill="#e879f9"/>
+<polygon points="1986,666 2002,656.4 2002,712.4 1986,722" fill="#86198f"/>
+<rect x="1790" y="666" width="196" height="56" fill="#c026d3"/>
+<text x="1888.0" y="700.12" text-anchor="middle" font-size="17.0" font-weight="700" fill="#ffffff" letter-spacing="0.5">MCP SERVER</text>
+<circle cx="1678" cy="620.0" r="7" fill="#5eead4"/>
+<circle cx="1700" cy="620.0" r="7" fill="#5eead4"/>
+<circle cx="1722" cy="620.0" r="7" fill="#5eead4"/>
+<circle cx="1744" cy="620.0" r="7" fill="#5eead4"/>
+<rect x="40" y="754" width="1962" height="100" rx="8" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>
+<text x="58" y="787.5" text-anchor="start" font-size="18" font-weight="800" fill="#0f5f59">UNDER EVERY XOLVE BRICK</text>
+<text x="330" y="789.06" text-anchor="start" font-size="21" font-weight="600" fill="#0f5f59">Arrow columns shared with TornadoVM · generated Groovy kernels · GPU or CPU</text>
+<rect x="330" y="807" width="301.93" height="39" rx="6" fill="#ffffff" stroke="#0f766e" stroke-width="1.4"/>
+<text x="480.96500000000003" y="834.06" text-anchor="middle" font-size="21" font-weight="700" fill="#0f5f59">APACHE DATASKETCHES</text>
+<rect x="645.9300000000001" y="807" width="296.68" height="39" rx="6" fill="#ffffff" stroke="#0f766e" stroke-width="1.4"/>
+<text x="794.2700000000001" y="834.06" text-anchor="middle" font-size="21" font-weight="700" fill="#0f5f59">ARROW C DATA via FFM</text>
+<rect x="956.6100000000001" y="807" width="338.05" height="39" rx="6" fill="#ffffff" stroke="#0f766e" stroke-width="1.4"/>
+<text x="1125.6350000000002" y="834.06" text-anchor="middle" font-size="21" font-weight="700" fill="#0f5f59">PEER: DATAFUSION (Java)</text>
+<rect x="1308.66" y="807" width="179.29" height="39" rx="6" fill="#ffffff" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="6 4"/>
+<text x="1398.305" y="834.06" text-anchor="middle" font-size="21" font-weight="600" fill="#0f5f59">PEER: VELOX</text>
+<rect x="40" y="866" width="1962" height="100" rx="8" fill="#fdf4ff" stroke="#a21caf" stroke-width="1.5"/>
+<text x="58" y="899.5" text-anchor="start" font-size="18" font-weight="800" fill="#701a75">MODELS IN THE QUERY</text>
+<rect x="330" y="874" width="895.3900000000001" height="39" rx="6" fill="#ffffff" stroke="#a21caf" stroke-width="1.4"/>
+<text x="777.695" y="901.06" text-anchor="middle" font-size="21" font-weight="700" fill="#701a75">NEURAL NET in the fused kernel: fraud scoring, same model in every engine</text>
+<rect x="1239.39" y="874" width="337.63" height="39" rx="6" fill="#ffffff" stroke="#a21caf" stroke-width="1.4"/>
+<text x="1408.2050000000002" y="901.06" text-anchor="middle" font-size="21" font-weight="700" fill="#701a75">JITNN: k-means on the GPU</text>
+<rect x="330" y="919" width="588.16" height="39" rx="6" fill="#ffffff" stroke="#a21caf" stroke-width="1.4"/>
+<text x="624.0799999999999" y="946.06" text-anchor="middle" font-size="21" font-weight="700" fill="#701a75">VECTOR SEARCH · AI_FILTER · JITLLM JUDGE</text>
+<rect x="932.16" y="919" width="448.72" height="39" rx="6" fill="#ffffff" stroke="#a21caf" stroke-width="1.4"/>
+<text x="1156.52" y="946.06" text-anchor="middle" font-size="21" font-weight="700" fill="#701a75">JITLLM: EMBEDDINGS · Query.embed</text>
+<rect x="40" y="978" width="1962" height="100" rx="8" fill="#fafaf9" stroke="#78716c" stroke-width="1.5"/>
+<text x="58" y="1011.5" text-anchor="start" font-size="18" font-weight="800" fill="#44403c">STORAGE</text>
+<rect x="330" y="986" width="227.38" height="39" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
+<text x="443.69" y="1013.06" text-anchor="middle" font-size="21" font-weight="700" fill="#44403c">APACHE PARQUET</text>
+<rect x="571.38" y="986" width="167.74" height="39" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
+<text x="655.25" y="1013.06" text-anchor="middle" font-size="21" font-weight="700" fill="#44403c">APACHE ORC</text>
+<rect x="753.12" y="986" width="475.6" height="39" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
+<text x="990.9200000000001" y="1013.06" text-anchor="middle" font-size="21" font-weight="700" fill="#44403c">APACHE ICEBERG · POLARIS · KAFKA</text>
+<rect x="1242.72" y="986" width="293.32" height="39" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
+<text x="1389.38" y="1013.06" text-anchor="middle" font-size="21" font-weight="700" fill="#44403c">APACHE PAIMON tables</text>
+<rect x="1550.04" y="986" width="324.61" height="39" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
+<text x="1712.345" y="1013.06" text-anchor="middle" font-size="21" font-weight="700" fill="#44403c">APACHE FLUSS log tables</text>
+<rect x="330" y="1031" width="212.47" height="39" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
+<text x="436.235" y="1058.06" text-anchor="middle" font-size="21" font-weight="700" fill="#44403c">APACHE IGNITE</text>
+<rect x="556.47" y="1031" width="452.08000000000004" height="39" rx="6" fill="#ffffff" stroke="#78716c" stroke-width="1.4"/>
+<text x="782.51" y="1058.06" text-anchor="middle" font-size="21" font-weight="700" fill="#44403c">APACHE OPENDAL: S3 · GCS · Azure</text>
+<rect x="40" y="1108" width="34" height="20" fill="#0f766e"/>
+<text x="84" y="1123" text-anchor="start" font-size="17" font-weight="600" fill="#334155">built in this repo</text>
+<rect x="260" y="1108" width="34" height="20" fill="#ffffff" stroke="#0f766e" stroke-width="1.6" stroke-dasharray="6 4"/>
+<text x="304" y="1123" text-anchor="start" font-size="17" font-weight="600" fill="#334155">roadmap</text>
+<g transform="translate(1602,1126)"><circle cx="26" cy="-12" r="22" fill="none" stroke="#0f766e" stroke-width="3"/><circle cx="26" cy="-12" r="9" fill="#14b8a6"/><ellipse cx="26" cy="-12" rx="34" ry="12" fill="none" stroke="#0f766e" stroke-width="2" transform="rotate(-30 26 -12)"/><text x="70" y="0" font-size="44" font-weight="800" fill="#0f3d3a">Xolve</text><text x="200" y="-6" font-size="15" fill="#475569">a JVM-native composable</text><text x="200" y="12" font-size="15" fill="#475569">execution engine</text></g>
 </svg>
