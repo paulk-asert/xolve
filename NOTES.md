@@ -438,8 +438,8 @@ roadmap item 11 has what Xolve would need.
   prompt too.
 * *§5zzg: pyarrow raises a Flight `INVALID_ARGUMENT` as `ArrowInvalid`*, not a `FlightError`, so a Python client that
   catches Flight errors misses Xolve's refusals.
-* *§5zzg: Spring Boot logs with Logback and won't start beside slf4j-simple*, which the core brings; the Embabel source
-  set leaves it out.
+* *§5zzg: Spring Boot logs with Logback and won't start beside slf4j-simple*, so the Embabel source set doesn't take the
+  build's `logging` provider.
 * *§5zzg: an agent whose prompt is its trail must see its repeats.* At temperature 0 the same prompt gives the same step,
   so a repeated query that isn't written into the trail is asked for again and again, until Embabel's action budget ends
   the process with no result (a `NullPointerException` from Kotlin).
@@ -474,6 +474,10 @@ Answers that were wrong, and things that were refused or slow, with the day they
   * *§5zzg:* a column compared with a scalar subquery (`price > (SELECT AVG(price) ...)`) was refused as "a join without an
     equality condition", about a join nobody wrote; an agent sent the same query again and again. The reason now says to run
     the subquery on its own and put its value in.
+  * *Build:* the core passed slf4j-simple on to everything that depended on it, Xolve's published POM included, so an
+    application had two SLF4J providers and a warning, or, with Spring Boot, didn't start; the MCP server had slf4j-nop
+    and slf4j-simple both, and Spark's, Beam's, Hop's and Wayang's tests had theirs too. A module's own runs and tests now get
+    one provider through `logging`, without the ones those platforms bring, and nothing that depends on a module gets it.
 
 ## Waiting on other projects
 

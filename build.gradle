@@ -17,6 +17,7 @@
 plugins {
     id 'groovy'
     id 'java-library'
+    id 'io.github.ben-manes.versions' version '0.66.0'
     id 'org.nosphere.apache.rat' version '0.11.0'
 }
 
@@ -25,6 +26,30 @@ version = '0.1.0-SNAPSHOT'
 
 apply from: 'gradle/publishing.gradle'   // ./gradlew publishToMavenLocal
 apply from: 'gradle/rat.gradle'          // ./gradlew rat: every file has a licence header
+
+// Xolve logs nothing itself, but Hadoop, Parquet, Arrow and others log through SLF4J, which with no provider warns when a
+// program starts and drops their messages. Every module's own runs and tests get slf4j-simple (warnings and errors on
+// stderr), through `logging`, which nothing that depends on a module inherits: an application picks its own provider.
+// A module that wants another names it in `logging` instead (xolve-mcp: slf4j-nop), and a source set of its own adds
+// `logging` where it wants it (xolve-agents).
+allprojects {
+    plugins.withId('java') {
+        configurations {
+            logging {
+                canBeConsumed = false
+                canBeResolved = false
+                defaultDependencies { add(project.dependencies.create('org.slf4j:slf4j-simple:2.0.20')) }
+            }
+            // and not the providers platforms bring along (Log4j's through Spark, Beam's Spark runner and Hop; reload4j
+            // through Wayang): with two, SLF4J warns and takes the first it finds
+            [runtimeClasspath, testRuntimeClasspath].each {
+                it.extendsFrom logging
+                it.exclude group: 'org.apache.logging.log4j', module: 'log4j-slf4j2-impl'
+                it.exclude group: 'org.slf4j', module: 'slf4j-reload4j'
+            }
+        }
+    }
+}
 
 // TornadoVM 8.3.0 comes from Maven Central as ordinary jars: API, runtime and one driver (no SDK,
 // no launcher). -PtornadoDriver=metal|opencl|cuda picks the driver (metal on macOS, else opencl).
@@ -68,7 +93,6 @@ dependencies {
     runtimeOnly 'commons-collections:commons-collections:3.2.2'
     runtimeOnly 'org.apache.commons:commons-collections4:4.5.0'   // compression codecs go through Configuration
     runtimeOnly 'org.apache.hadoop.thirdparty:hadoop-shaded-guava:1.4.0'
-    runtimeOnly 'org.slf4j:slf4j-simple:2.0.17'
 
     // the API types (FloatArray, TaskGraph...) are all the CPU backend needs; the GPU tasks add
     // the runtime and a driver

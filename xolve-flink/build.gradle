@@ -51,7 +51,6 @@ dependencies {
     testImplementation "org.apache.flink:flink-clients:$flinkVersion"
     testImplementation "org.apache.flink:flink-connector-files:$flinkVersion"
     testImplementation "org.apache.flink:flink-csv:$flinkVersion"
-    testRuntimeOnly 'org.slf4j:slf4j-simple:2.0.17'
     testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 

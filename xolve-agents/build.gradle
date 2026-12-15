@@ -61,8 +61,11 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
-// Spring Boot logs with Logback, and won't start beside the simple logger the core brings
-configurations.embabelRuntimeClasspath { exclude group: 'org.slf4j', module: 'slf4j-simple' }
+// SLF4J's simple logger for the Spring AI and Burr agents; Embabel's Spring Boot brings Logback, and won't start beside it
+configurations {
+    springAiRuntimeClasspath.extendsFrom logging
+    burrRuntimeClasspath.extendsFrom logging
+}
 
 // Embabel reads actions' parameters by name
 tasks.withType(GroovyCompile).configureEach { groovyOptions.parameters = true }
