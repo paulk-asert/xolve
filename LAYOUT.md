@@ -106,6 +106,7 @@ Every module, in the groups of the [README's diagram](README.md#layout). The § 
 | Path | What |
 |---|---|
 | `xolve-airflow/` | the demo query as an Airflow 3.4 Dag (Java SDK, declared in Groovy), see its README |
+| `xolve-dataflow/` | A Groovy dataflow in one process (a spike): steps whose parameter names say what they take, run with Groovy 6's async tasks; plans passed on fuse into one query, see DESIGN.md §5zzf |
 | `xolve-dolphinscheduler/` | Apache DolphinScheduler: the fraud-scoring workflow as Shell tasks, defined and run through its REST API, see DESIGN.md §5r |
 
 ## Notebooks

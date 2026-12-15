@@ -276,6 +276,7 @@ Spark SQL through the extension, and through Apache Gluten:
 ./gradlew :xolve-kyuubi:kyuubiJdbcDemo # Kyuubi's JDBC engine in front of Xolve (Flight SQL) and Apache Doris (Docker)
 ./gradlew deviceShareDemo           # several sessions' queries sharing one GPU (xolve.gpu.slots, xolve.gpu.whenBusy)
 ./gradlew cacheBench                # repeated queries without the table cache, then with it cold and warm
+./gradlew :xolve-dataflow:dataflowDemo   # a Groovy dataflow: steps named by their parameters, plans fused, branches in parallel (a spike)
 ./gradlew :xolve-groovy:ginqDemo    # GINQ over a Xolve result: Xolve aggregates, GINQ joins, orders and limits
 ./gradlew :xolve-ginq:ginqSqlDemo   # GINQ as SQL (Groovy 7 preview, GEP-26) on Xolve and Apache Doris (Docker)
 ```

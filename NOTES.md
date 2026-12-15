@@ -422,6 +422,8 @@ roadmap item 11 has what Xolve would need.
 * *§5zze: Druid's Iceberg extension can't read S3 as it comes.* It has Hadoop's S3A, which needs the AWS SDK's S3 client
   and transfer manager, and doesn't have them; they are copied from `druid-s3-extensions`. Its S3 client also wants a
   region when Druid starts, even when an ingestion spec gives one.
+* *§5zzf: a closure's parameter names are kept only with Groovy's `parameters` option*, so a dataflow that goes by them
+  needs it where the steps are compiled; without it they are `arg0`, `arg1`.
 * *Groovy 6.0.1: a syntax error can be reported at another line.* A map key that is an expression needs parentheses, as
   ever (`[("x.$a".toString()): v]`), but without them 6.0.1 says "Missing ')'" at the first parameter of some other method,
   before or after it, where Groovy 3, 4 and 5 point at the ':'. In a 450-line test it took a search by halves. It is

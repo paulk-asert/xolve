@@ -127,6 +127,26 @@ class Query implements Cloneable {
     /** the GROUP BY keys of the last step, if it is an aggregate */
     List<String> getAggregateKeys() { aggregate ? (List<String>) steps.last().keys : null }
 
+    /**
+     * Another query with this one's steps so far, to go on from separately: the builder methods change a query and
+     * return it, so two consumers of one plan each take a copy. Not for a query over another engine's batches.
+     */
+    Query copy() {
+        if (source != null) throw new IllegalStateException('a query over batches can be run only once, so it has no copies')
+        def q = new Query(files)
+        q.format = format
+        q.wanted = wanted
+        q.rowGroups = rowGroups
+        q.columns = columns
+        q.sourceColumns = sourceColumns
+        q.decimals = new LinkedHashMap<>(decimals)
+        q.batchSize = batchSize
+        q.memoryLimit = memoryLimit
+        q.fuse = fuse
+        steps.each { q.steps << new LinkedHashMap<String, Object>(it) }
+        q
+    }
+
     /** the aggregates of the last step, if it is an aggregate */
     List<HashAggregate.Agg> getAggregates() { aggregate ? (List<HashAggregate.Agg>) steps.last().aggs : null }
 

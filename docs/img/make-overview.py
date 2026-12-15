@@ -51,7 +51,7 @@ columns = [
     ('Apache Wayang', ('#7c3aed', '#a78bfa', '#5b21b6'), ['WAYANG PLAN', 'COST OPTIMIZER', 'EXECUTION STAGE', None, 'JAVA STREAMS'], False, None, None),
     ('Xolve SQL', ('#2563eb', '#60a5fa', '#1d4ed8'), ['SQL · KYUUBI JDBC', 'APACHE CALCITE', 'XOLVE QUERY', None, 'JVM'], False, None, None),
     ('Apache Groovy', ('#4d7c0f', '#84cc16', '#365a0b'), ['GROOVY DSL', 'SIMPLIFIER', 'FUSED PIPELINE', None, 'JVM'], False, None,
-     'GROOVY DATAFLOW DAG'),
+     'DATAFLOW (SPIKE)'),
     ('Python', ('#475569', '#94a3b8', '#334155'), ['APACHE HAMILTON', 'PYARROW', 'ARROW FLIGHT', None, 'FLIGHT SERVICE'], False, None, None),
     # agents reach Xolve through its MCP server (DESIGN.md 5zn), as in the agent loop beside Doris (5zo)
     ('AI agents', ('#c026d3', '#e879f9', '#86198f'), ['AGENT · JITLLM', 'MCP TOOLS', 'XOLVE SQL', None, 'MCP SERVER'], False, None, None),
@@ -164,7 +164,7 @@ for i, (name, colors, layers, roadmap, note, extra) in enumerate(columns):
                    f'stroke="{colors[0]}" stroke-width="1.2" stroke-dasharray="5 3"/>')
         svg.append(text(x + bw / 2 + d / 2, y + 30, note, 12, 600, colors[0]))
     if extra:
-        svg.append(brick(x, extra_y, colors, extra, dashed=True))
+        svg.append(brick(x, extra_y, colors, extra))
     for j, label in enumerate(layers):
         by = top_y + j * (bh + gap)
         if label is None:

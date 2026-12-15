@@ -4886,6 +4886,64 @@ that each file the metadata names is an object of exactly that name.
 through Iceberg's `FileIO`, and could), Druid's own catalog of the table (Druid 39's `CREATE TABLE`), and a dashboard over
 Druid, as there is over Pinot.
 
+## 5zzf. Built (a spike): a Groovy dataflow in one process (`xolve-dataflow`)
+
+The in-process half of the orchestration question (§6): named steps that say, by their parameters' names, which others they
+take, as Apache Hamilton's functions do; run with Groovy 6's own concurrency; and Xolve's plans passed from step to step,
+so that a chain of steps is one fused query.
+
+```groovy
+def flow = Dataflow.define {
+    sales           { String dir -> Query.parquet(dir) }                   // dir is given to the run
+    revenueByRegion { Query sales, double minPrice ->                      // a plan: it goes on in the same kernel
+        sales.filter { price > minPrice && qty != null }.project(region: 'region', revenue: 'price * qty * (1 + tax)')
+             .aggregate(['region'], sum('revenue', 'revenue'), count(null, 'orders'))
+    }
+    bigOrders       { Query sales, double minQty -> sales.filter { qty >= minQty && price > 190 }.project(category: 'category', revenue: 'price * qty') }
+    revenueShare    { List revenueByRegion -> ... }                        // rows: the plan is run, once
+    bigOrdersByCategory(retries: 2) { List bigOrders -> ... }
+}
+def run = flow.run(['revenueShare', 'bigOrdersByCategory'], dir: 'data/sales', minPrice: 20d, minQty: 15d)
+run.revenueShare; run.events; flow.explain('revenueShare'); flow.mermaid('revenueShare')
+```
+
+* **Where the ideas come from.** Hamilton: a step's parameters name what it takes, and a run asks for outputs and runs only
+  what they need. Gradle's build scripts: the DSL, a call per step with its name and a closure, options in front
+  (`bigOrders(retries: 2) { ... }`). Groovy 6's dataflow variables and async tasks: the runner (below). Airflow: retries.
+  Apache Burr: a record of each step's start, end, thread and outcome (`run.events`), with the plans' runs among them.
+* **A step's parameter types say what it takes of a plan.** `Query` is the plan itself, to go on with: a filter step and the
+  aggregate after it run as one query, as if written so. `Result` or `List` is the plan run, once however many steps take
+  it (`run.taken` says which it was). Untyped, a step takes what was given. Two steps that go on from one plan each get a
+  copy of it (`Query.copy()`, new): the builder methods change a query in place.
+* **Runs use Groovy 6.** Each run is an `AsyncScope`, each step an `async` task on a virtual thread with a
+  `DataflowVariable` for its value; a step waits on its inputs' variables, so independent branches run side by side
+  without the runner ordering anything. A step that fails, after its retries, fails what takes it, with its name.
+* **Three ways to write it, one engine:** the DSL; a class whose public methods are the steps (`Dataflow.of(new SalesSteps())`,
+  nearest to Hamilton); and plain calls that say what each step takes (`step('big', from: ['sales']) { ... }`).
+* **Parameter names have to be in the class files.** Groovy keeps them with its `parameters` option (Gradle:
+  `groovyOptions.parameters = true`; `CompilerConfiguration.parameters` for a script), javac with `-parameters`. Without,
+  a step is refused with that said, or names its inputs with `from:`. A closure's implicit `it` names nothing.
+
+`DataflowTest` checks the answers against the rows themselves, that a plan passed on is fused (the filter is in the
+aggregate's kernel), that a plan two steps want as rows is run once, that two branches overlap in time, that only the
+steps an output needs run, retries and failures, the class and plain forms, `explain` and `mermaid`, and the refusals
+(an input not given, a cycle, a step with no known names). Dropping the copies, the sharing of a plan's rows, or the
+concurrency each makes it fail.
+
+`./gradlew :xolve-dataflow:dataflowDemo` is the dataflow of §5j, which Hamilton runs in Python over Xolve's Flight service:
+the same four steps, here in one process. 4M rows, CPU, warm, median of 5:
+
+| | ms |
+|---|---|
+| the Groovy dataflow: two Xolve plans side by side (101 and 49 ms), then Groovy over their rows | 138 |
+| the same written out by hand, one query after the other | 173 |
+| for comparison, Hamilton in Python over Flight (§5j, measured earlier, so only roughly comparable) | 157 |
+
+**Not done (it is a spike):** caching a step's value between runs when its inputs haven't changed (as Gradle's up-to-date
+checks, or Hamilton's caching); a plan two steps go on from is read twice, where it could be read once into the table
+cache (§5zq); timeouts; steps that are themselves Xolve SQL; a step's own backend; and running a dataflow inside an Airflow
+or DolphinScheduler task, which §6 has as the way the two layers meet.
+
 ## 6. Orchestration (the Hamilton / Airflow question)
 
 * **Across systems (Airflow).** Use Apache Airflow, or Apache DolphinScheduler (Java, ASF
@@ -4917,15 +4975,14 @@ Druid, as there is over Pinot.
     collide, so the Dag allows one active run, and the data is written to a temporary directory
     and renamed into place atomically.
 
-* **Inside a process (Hamilton).** A Groovy dataflow DAG layer is the gap worth filling. Each node
-  is a method whose parameter names declare its inputs. Nodes return `Query` plans or batches, so
-  adjacent nodes can be fused into one kernel, and Groovy 6's `groovy.concurrent` runs independent
-  branches. Apache Burr covers agent and LLM state machines, Apache Wayang cross-platform
+* **Inside a process (Hamilton).** A Groovy dataflow layer is the gap worth filling, and is now a spike (§5zzf): each step
+  is a closure or a method whose parameter names declare its inputs; steps pass `Query` plans, so adjacent steps are fused
+  into one kernel, and Groovy 6's `groovy.concurrent` runs independent branches. Apache Burr covers agent and LLM state machines, Apache Wayang cross-platform
   placement (Xolve as a Wayang platform: §5g), and Apache Beam portable pipelines.
 
 ## 7. Roadmap
 
-What's built is §2 and §5b–§5zzd; this is what comes next, by theme. Each item names the section it
+What's built is §2 and §5b–§5zzf; this is what comes next, by theme. Each item names the section it
 builds on.
 
 **Execution**
@@ -5074,7 +5131,8 @@ builds on.
     questions as an evaluation set scored over repeated runs.
 
 **Orchestration and platform**
-26. **A Groovy dataflow DAG** in process (the Hamilton question, §6).
+26. **A Groovy dataflow** in process (the Hamilton question, §6): a spike (§5zzf). Next: caching steps between runs, reading a
+    plan that two steps go on from once, and a dataflow as one Airflow or DolphinScheduler task.
 27. **DolphinScheduler and Apache Hop.**
     * DolphinScheduler: a native Xolve task type (§5r).
     * Hop (§5zs, a spike: an `XolveQuery` source transform on Hop's local engine, about 15× Hop's

@@ -199,7 +199,7 @@
       "id": "jobs",
       "type": "frontend",
       "label": "Scheduled jobs",
-      "sublabel": "airflow, dolphinscheduler",
+      "sublabel": "airflow, dolphinscheduler, dataflow",
       "pos": [
         860,
         530

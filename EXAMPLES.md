@@ -89,6 +89,22 @@ Query.parquet('build/sales')
 
 [DESIGN.md §5zb](DESIGN.md#5zb-built-expressions-as-groovy-closures-xolve-groovy)
 
+### A dataflow of steps (a spike)
+
+Steps that name, by their parameters, the steps they take, as in Apache Hamilton. A `Query` parameter goes on with the
+plan, so the steps run as one fused query; a `List` or `Result` parameter gets its rows. Independent branches run at once:
+
+```groovy
+def flow = Dataflow.define {
+    sales    { String dir -> Query.parquet(dir) }
+    big      { Query sales -> sales.filter { price > 20 } }
+    byRegion { Query big -> big.aggregate(['region'], sum('price', 'revenue')) }
+    best     { List byRegion -> byRegion.max { it.revenue }.region }
+}
+assert flow.run(['best'], dir: 'data/sales').best in 0..7
+```
+[DESIGN.md §5zzf](DESIGN.md#5zzf-built-a-spike-a-groovy-dataflow-in-one-process-xolve-dataflow)
+
 ### Strings and dates
 
 ```groovy
