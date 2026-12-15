@@ -35,7 +35,7 @@ dependencies {
     implementation "org.apache.groovy:groovy-sql:$groovy7"
     implementation "org.apache.groovy:groovy-ginq:$groovy7"
     implementation "org.apache.groovy:groovy-ginq-sql:$groovy7"
-    compileOnly 'org.jooq:jooq:3.19.36'          // the jooq-sql provider renders at compile time: MySQL's SQL for Doris
+    compileOnly 'org.jooq:jooq:3.19.40'          // the jooq-sql provider renders at compile time: MySQL's SQL for Doris
     runtimeOnly "org.apache.arrow:flight-sql-jdbc-driver:$arrowVersion"
     runtimeOnly 'com.mysql:mysql-connector-j:8.4.0'
 }

@@ -35,7 +35,7 @@ configurations.api.extendsFrom = configurations.api.extendsFrom.findAll { it.nam
 dependencies {
     antlr "org.antlr:antlr4:$antlrVersion"
     implementation "org.antlr:antlr4-runtime:$antlrVersion"
-    implementation 'org.yaml:snakeyaml:2.5'
+    implementation 'org.yaml:snakeyaml:2.7'
     api rootProject
     api project(':xolve-sql')
     implementation "org.apache.groovy:groovy:$groovyVersion"
@@ -44,7 +44,7 @@ dependencies {
     compileOnly("org.apache.hadoop:hadoop-common:$hadoopVersion") { transitive = false }
 
     testImplementation "org.apache.parquet:parquet-hadoop:$parquetVersion"      // the suite's data
-    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.14.5'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 

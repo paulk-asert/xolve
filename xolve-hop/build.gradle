@@ -17,7 +17,7 @@
 buildscript {
     repositories { mavenCentral() }
     // Hop finds its plugins through a Jandex index of each jar (META-INF/jandex.idx)
-    dependencies { classpath 'io.smallrye:jandex:3.6.0' }
+    dependencies { classpath 'io.smallrye:jandex:3.6.1' }
 }
 
 plugins {
@@ -48,7 +48,7 @@ dependencies {
     testImplementation "org.apache.hop:hop-transform-memgroupby:$hopVersion"
     testImplementation "org.apache.hop:hop-tech-parquet:$hopVersion"
     testImplementation "org.apache.hop:hop-transform-datagrid:$hopVersion"
-    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.14.5'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 

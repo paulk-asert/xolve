@@ -47,7 +47,7 @@ dependencies {
 
     // Beam's own Parquet table for Beam SQL: the independent oracle (Beam reads and computes everything)
     testRuntimeOnly "org.apache.beam:beam-sdks-java-io-parquet:$beamVersion"
-    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.14.5'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 

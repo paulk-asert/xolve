@@ -36,7 +36,7 @@ dependencies {
     logging 'org.slf4j:slf4j-nop:2.0.20'         // stdout is the protocol's: nothing else may write there
 
     testImplementation "org.apache.parquet:parquet-hadoop:$parquetVersion"   // the test's DATE table
-    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.14.5'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 

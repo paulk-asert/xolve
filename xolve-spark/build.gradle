@@ -57,7 +57,7 @@ dependencies {
     testImplementation 'io.trino.tpch:tpch:1.4'
     // property-based testing, which cuts a failing query down to a small one (MIT; a beta, so pinned). The -jna one is for JDK 21
     testImplementation 'dev.hegel:hegel-jna:0.14.7'
-    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.14.5'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 

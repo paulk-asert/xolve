@@ -49,7 +49,7 @@ dependencies {
     testImplementation "org.apache.groovy:groovy:$groovyVersion"
     testImplementation "org.apache.arrow:arrow-vector:$arrowVersion"
     testImplementation "io.github.beehive-lab:tornado-api:$tornadoVersion"
-    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.14.5'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 
     connect "org.apache.kafka:connect-runtime:$kafkaVersion"

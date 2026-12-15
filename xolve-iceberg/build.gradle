@@ -42,7 +42,7 @@ dependencies {
 
     testRuntimeOnly project(':xolve-opendal')       // a catalog's tables on S3
     testImplementation "org.apache.groovy:groovy-json:$groovyVersion"
-    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.14.5'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 

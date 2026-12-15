@@ -51,7 +51,7 @@ dependencies {
     testImplementation "org.apache.flink:flink-clients:$flinkVersion"
     testImplementation "org.apache.flink:flink-connector-files:$flinkVersion"
     testImplementation "org.apache.flink:flink-csv:$flinkVersion"
-    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.14.5'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 
     tornadoRuntime "io.github.beehive-lab:tornado-runtime:$tornadoVersion"

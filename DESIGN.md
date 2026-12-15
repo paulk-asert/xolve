@@ -2242,7 +2242,7 @@ Each time it compares the ids, best first, the scores (to 1e-5), the text and th
 same every time. `vectorStoreGpu` runs the 40 searches on the device: the same documents and
 scores as on the CPU.
 
-**LangChain4j's `EmbeddingStore`** (`xolve-langchain4j`, against LangChain4j 1.24): the same engine
+**LangChain4j's `EmbeddingStore`** (`xolve-langchain4j`, against LangChain4j 1.25): the same engine
 under LangChain4j's API. The storage and search are the core's `VectorTable`, shared by both
 adapters:
 * the Parquet files and state;

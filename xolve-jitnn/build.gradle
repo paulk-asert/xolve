@@ -43,7 +43,7 @@ dependencies {
     implementation "ai.beestream:jitnn-nn:$jitnnVersion"
     implementation "io.github.beehive-lab:tornado-api:$tornado22"
     testImplementation 'org.apache.ignite:ignite-ml-ext:1.0.0'      // Ignite's former ML library, to compare with
-    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.14.5'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 
     tornadoRuntime "io.github.beehive-lab:tornado-runtime:$tornado22"

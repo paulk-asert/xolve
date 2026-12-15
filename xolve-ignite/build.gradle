@@ -37,7 +37,7 @@ dependencies {
     // Ignite's own SQL engines, to compare with: H2 (the default in 2.18) and Calcite (the default from 2.19)
     testImplementation "org.apache.ignite:ignite-indexing:$igniteVersion"
     testImplementation "org.apache.ignite:ignite-calcite:$igniteVersion"
-    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.14.5'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 

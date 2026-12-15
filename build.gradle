@@ -17,7 +17,7 @@
 plugins {
     id 'groovy'
     id 'java-library'
-    id 'io.github.ben-manes.versions' version '0.66.0'
+    id 'io.github.ben-manes.versions' version '0.67.0'
     id 'org.nosphere.apache.rat' version '0.11.0'
 }
 
@@ -88,11 +88,11 @@ dependencies {
     // parquet-hadoop still needs Configuration and friends on the class path, not a cluster
     implementation("org.apache.hadoop:hadoop-common:$hadoopVersion") { transitive = false }
     runtimeOnly("org.apache.hadoop:hadoop-mapreduce-client-core:$hadoopVersion") { transitive = false }
-    runtimeOnly 'com.fasterxml.woodstox:woodstox-core:7.1.1'
-    runtimeOnly 'org.apache.commons:commons-configuration2:2.12.0'
+    runtimeOnly 'com.fasterxml.woodstox:woodstox-core:7.3.0'
+    runtimeOnly 'org.apache.commons:commons-configuration2:2.15.1'
     runtimeOnly 'commons-collections:commons-collections:3.2.2'
-    runtimeOnly 'org.apache.commons:commons-collections4:4.5.0'   // compression codecs go through Configuration
-    runtimeOnly 'org.apache.hadoop.thirdparty:hadoop-shaded-guava:1.4.0'
+    runtimeOnly 'org.apache.commons:commons-collections4:4.6.0'   // compression codecs go through Configuration
+    runtimeOnly 'org.apache.hadoop.thirdparty:hadoop-shaded-guava:1.6.0'
 
     // the API types (FloatArray, TaskGraph...) are all the CPU backend needs; the GPU tasks add
     // the runtime and a driver
@@ -103,7 +103,7 @@ dependencies {
 
     // Arrow Java's own C Data importer (JNI-based): an independent consumer to check the FFM export against
     testImplementation "org.apache.arrow:arrow-c-data:$arrowVersion"
-    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.14.5'
     // the reference for spatial predicates: what Wayang's Java platform, Sedona and Calcite compute with
     testImplementation 'org.locationtech.jts:jts-core:1.20.0'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
