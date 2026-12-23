@@ -107,7 +107,7 @@ class SemanticFilterOperator implements Operator {
                         "($judged text(s) judged so far, $left still to ask in this batch). Filter more first, or raise maxCalls.") } as java.util.function.IntFunction<RuntimeException>)
         // keep the rows answered yes: a selection of our own over the input's columns
         def sel = out.selection
-        for (int b = 0; b < (n + 7) >> 3; b++) sel.buf.setByte(xolve.memory.DeviceColumn.HEADER + b, 0)
+        for (int b = 0; b < (n + 7) >> 3; b++) sel.buf.setByte(b, 0)
         long keptHere = 0
         for (int r = 0; r < n; r++) {
             probCol?.setNull(r)
@@ -117,7 +117,7 @@ class SemanticFilterOperator implements Operator {
             Double p = cache[t]
             if (p != null) probCol?.setFloat(r, p.floatValue())
             if (p != null && p >= threshold) {
-                long off = xolve.memory.DeviceColumn.HEADER + (r >> 3)
+                long off = r >> 3
                 sel.buf.setByte(off, sel.buf.getByte(off) | (1 << (r & 7)))
                 keptHere++
             }

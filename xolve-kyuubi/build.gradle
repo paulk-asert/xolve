@@ -37,7 +37,7 @@ configurations {
 dependencies {
     // supplied by Kyuubi's JDBC engine at runtime
     compileOnly "org.apache.kyuubi:kyuubi-jdbc-engine_2.12:$kyuubiVersion"
-    compileOnly 'org.scala-lang:scala-library:2.12.19'
+    compileOnly 'org.scala-lang:scala-library:2.12.21'
 
     flightJdbc "org.apache.arrow:flight-sql-jdbc-driver:$arrowVersion"
     mysqlJdbc 'com.mysql:mysql-connector-j:8.4.0'
@@ -51,7 +51,7 @@ dependencies {
     testRuntimeOnly 'com.mysql:mysql-connector-j:8.4.0'
     // XolvePluginTest loads the plugin as Kyuubi's JDBC engine does
     testImplementation "org.apache.kyuubi:kyuubi-jdbc-engine_2.12:$kyuubiVersion"
-    testImplementation 'org.scala-lang:scala-library:2.12.19'
+    testImplementation 'org.scala-lang:scala-library:2.12.21'
     testImplementation 'org.junit.jupiter:junit-jupiter:5.14.5'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }

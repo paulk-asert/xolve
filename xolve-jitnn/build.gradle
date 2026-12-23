@@ -16,15 +16,12 @@
 
 plugins { id 'groovy' }
 
-// jitNN (beestream-ai/jitNN, Apache-2.0) is not on Maven Central yet: build it locally with
-//   cd jitNN && ./mvnw install -DskipTests -pl jitnn-core,jitnn-nn,jitnn-onnx -am   (JDK 22+)
-// It needs JDK 22+ and TornadoVM's -jdk22plus artifacts, so this module runs on JDK 25, while the
+// jitNN (beestream-ai/jitNN, Apache-2.0) needs JDK 22+ and TornadoVM's -jdk22plus artifacts, so this module runs on JDK 25, while the
 // core (compiled for 21) and xolve-flink (Flink 2.3 has no JDK 22+ profile) stay on 21.
-def jitnnVersion = '0.1.0-SNAPSHOT'
+def jitnnVersion = '0.3.0'
 def tornado22 = tornadoVersion.replace('-jdk21', '-jdk22plus')
 
 repositories {
-    mavenLocal { content { includeGroup 'ai.beestream' } }
     mavenCentral()
 }
 

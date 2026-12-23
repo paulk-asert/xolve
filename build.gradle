@@ -51,7 +51,7 @@ allprojects {
     }
 }
 
-// TornadoVM 8.3.0 comes from Maven Central as ordinary jars: API, runtime and one driver (no SDK,
+// TornadoVM 8.3.1 comes from Maven Central as ordinary jars: API, runtime and one driver (no SDK,
 // no launcher). -PtornadoDriver=metal|opencl|cuda picks the driver (metal on macOS, else opencl).
 // The SDK route is still there: -PtornadoHome=/path/to/sdk adds runGpuSdk/testGpuSdk.
 def tornadoDriver = providers.gradleProperty('tornadoDriver')
@@ -77,7 +77,7 @@ dependencies {
     implementation "org.apache.groovy:groovy:$groovyVersion"
     implementation "org.apache.groovy:groovy-json:$groovyVersion"   // FraudModel weights
     // approximate aggregates (HLL distinct counts, KLL quantiles): the version Spark 4.3 pins, so
-    // modules that share a class path with Spark agree
+    // modules that share a class path with Spark agree (and 9 needs JDK 25)
     implementation 'org.apache.datasketches:datasketches-java:6.2.0'
     implementation project(':gpukernel')
 

@@ -20,7 +20,7 @@ plugins {
 
 // Xolve as a Spring AI VectorStore: documents and their embeddings in Parquet, similarity search
 // with Spring AI's filter expressions fused into one kernel, on the CPU or the GPU
-def springAiVersion = '2.1.0'
+def springAiVersion = '2.1.1'
 
 repositories { mavenCentral() }
 

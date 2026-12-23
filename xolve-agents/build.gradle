@@ -28,8 +28,8 @@ sourceSets {
     burr { compileClasspath += main.output; runtimeClasspath += main.output }
 }
 
-def springAiVersion = '2.1.0'
-def embabelVersion = '1.5.5'
+def springAiVersion = '2.1.1'
+def embabelVersion = '1.5.6'
 
 dependencies {
     implementation rootProject

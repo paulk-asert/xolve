@@ -25,8 +25,9 @@ def publishedVersion = rootProject.version as String
 def unpublished = [
     'xolve-agent',      // a demo: no main classes
     'xolve-airflow',    // built as a Dag bundle, not a library
+    'xolve-jitnn',      // compiled for JDK 25, where the rest are for 21
     // built against artifacts that are only in a local ~/.m2 (see settings.gradle)
-    'xolve-flink', 'xolve-jitnn', 'xolve-jitsql', 'xolve-ginq'
+    'xolve-flink', 'xolve-jitsql', 'xolve-ginq'
 ]
 
 allprojects { p ->

@@ -38,10 +38,8 @@ if (new File(System.getProperty('user.home'), '.m2/repository/org/apache/flink/f
     include 'xolve-flink'
 }
 
-// jitNN models inside queries: needs jitNN installed locally (ai.beestream:jitnn-*:0.1.0-SNAPSHOT) and JDK 25
-if (new File(System.getProperty('user.home'), '.m2/repository/ai/beestream/jitnn-core/0.1.0-SNAPSHOT').exists()) {
-    include 'xolve-jitnn'
-}
+// jitNN models inside queries: runs on JDK 25, which Gradle fetches if it isn't there
+include 'xolve-jitnn'
 
 // Xolve SQL's exact GROUP BYs run by jitSQL: needs jitSQL installed locally (ai.beestream.jitsql:*:0.1.0-SNAPSHOT) and JDK 25
 if (new File(System.getProperty('user.home'), '.m2/repository/ai/beestream/jitsql/jitsql-calcite/0.1.0-SNAPSHOT').exists()) {

@@ -35,6 +35,7 @@ def glutenBundle = "gluten-velox-bundle-spark4.2_2.13-linux_amd64-${glutenVersio
 repositories { mavenCentral() }
 
 java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+scala { zincVersion = '1.13.1' }
 
 configurations.configureEach {
     resolutionStrategy.eachDependency {

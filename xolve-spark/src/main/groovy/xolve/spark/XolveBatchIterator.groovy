@@ -57,7 +57,7 @@ import java.util.concurrent.atomic.AtomicLong
  * <ul>
  *   <li>in: the numeric columns the kernel reads are bulk-copied from Spark's vectors into
  *   device-visible Arrow columns (Spark's Parquet reader doesn't produce Arrow buffers; with
- *   TornadoVM wrapping header-less buffers, Arrow inputs would need no copy)</li>
+ *   TornadoVM's {@code wrap} over Spark's buffers, Arrow inputs would need no copy)</li>
  *   <li>out, no filter: computed columns go back as ArrowColumnVectors over Xolve's buffers (no copy),
  *   passed-through columns are the child's own vectors</li>
  *   <li>out, with a filter: Spark batches have no selection vector, so the selected rows are
@@ -386,7 +386,7 @@ class XolveBatchIterator implements Iterator<ColumnarBatch>, AutoCloseable {
     /** the filter's selected row numbers, a byte of the bitmap at a time */
     private static int selectedRows(DeviceBatch out, int n, int[] sel) {
         if (out.selection == null) { for (int r = 0; r < n; r++) sel[r] = r; return n }
-        def bits = MemorySegment.ofAddress(out.selection.buf.memoryAddress() + DeviceColumn.HEADER).reinterpret((n + 7) >> 3)
+        def bits = MemorySegment.ofAddress(out.selection.buf.memoryAddress()).reinterpret((n + 7) >> 3)
         int k = 0
         for (int b = 0; b < (n + 7) >> 3; b++) {
             int x = bits.get(ValueLayout.JAVA_BYTE, b) & 0xff

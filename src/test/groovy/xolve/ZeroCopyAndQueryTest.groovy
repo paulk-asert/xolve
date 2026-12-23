@@ -47,7 +47,7 @@ class ZeroCopyAndQueryTest {
                 assert v.get(2) == 7f                          // ...seen by Arrow, no copy
                 assert col.floats.get(0) == 1.5f
                 assert col.floats.size == 64
-                assert v.dataBuffer.memoryAddress() - DeviceColumn.HEADER == col.floats.segmentWithHeader.address()
+                assert v.dataBuffer.memoryAddress() == col.floats.segment.address()
             }
         }
     }

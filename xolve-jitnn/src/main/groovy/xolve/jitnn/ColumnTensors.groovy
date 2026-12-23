@@ -31,10 +31,10 @@ import java.lang.reflect.Constructor
  * <p>
  * A jitNN tensor's storage is a TornadoVM native array, and so is the data buffer of a Xolve
  * {@link DeviceColumn} (the same memory Arrow sees). So a column can become a tensor by reference:
- * {@code Storage.ofHost(column.values, F32, rows)}. jitNN has no public factory for that yet; it has
- * one for a HalfFloatArray ({@code Tensor.of(HalfFloatArray, dims)}). Until it gains
- * {@code Tensor.of(FloatArray, int numel, dims)} (the upstream ask), the private constructor is
- * reached by reflection, here and nowhere else.
+ * {@code Storage.ofHost(column.values, F32, rows)}. jitNN's public factory,
+ * {@code Tensor.of(FloatArray, dims)}, wants an array of just the tensor's size, and a column has room for
+ * a full batch. Until there is one that takes the number of rows (the upstream ask), the private constructor
+ * is reached by reflection, here and nowhere else.
  * <p>
  * Nulls: a tensor has no validity bitmap. Callers check for nulls and fall back to {@link #copied}.
  */

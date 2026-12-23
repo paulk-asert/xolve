@@ -119,17 +119,17 @@ class DeviceBatch implements AutoCloseable {
         Bitmap(BufferAllocator allocator, int capacity) {
             this.capacity = capacity
             long n = capacity.intdiv(8) as long
-            buf = allocator.buffer(DeviceColumn.HEADER + n)
+            buf = allocator.buffer(n)
             buf.setZero(0, buf.capacity())
-            bytes = ByteArray.fromSegmentShallow(MemorySegment.ofAddress(buf.memoryAddress()).reinterpret(DeviceColumn.HEADER + n))
+            bytes = ByteArray.wrap(MemorySegment.ofAddress(buf.memoryAddress()).reinterpret(n))
         }
 
         boolean get(int row) {
-            ((buf.getByte(DeviceColumn.HEADER + (row >> 3)) >> (row & 7)) & 1) != 0
+            ((buf.getByte(row >> 3) >> (row & 7)) & 1) != 0
         }
 
         void set(int row, boolean on) {
-            long at = DeviceColumn.HEADER + (row >> 3)
+            long at = row >> 3
             int b = buf.getByte(at)
             buf.setByte(at, on ? (b | (1 << (row & 7))) : (b & ~(1 << (row & 7))))
         }
@@ -137,7 +137,7 @@ class DeviceBatch implements AutoCloseable {
         int cardinality(int rows) {
             int count = 0
             int fullBytes = rows >> 3
-            for (int b = 0; b < fullBytes; b++) count += Integer.bitCount(buf.getByte(DeviceColumn.HEADER + b) & 0xff)
+            for (int b = 0; b < fullBytes; b++) count += Integer.bitCount(buf.getByte(b) & 0xff)
             for (int r = fullBytes << 3; r < rows; r++) if (get(r)) count++
             count
         }

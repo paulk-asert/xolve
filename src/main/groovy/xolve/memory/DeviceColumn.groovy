@@ -40,22 +40,17 @@ import java.lang.foreign.MemorySegment
 /**
  * A fixed-width Arrow column whose buffers are, at the same time, TornadoVM native arrays.
  * <p>
- * TornadoVM's {@code FloatArray}/{@code IntArray}/{@code ByteArray} expect a small header
- * ({@link TornadoNativeArray#ARRAY_HEADER} bytes, normally 16) directly in front of the data.
- * Arrow vectors don't have one, so we allocate each buffer {@code HEADER} bytes larger, give
- * Arrow a slice that starts after the header, and wrap the whole allocation with
- * {@code fromSegmentShallow}. The result: one piece of off-heap memory, two views, no copies.
+ * TornadoVM's {@code FloatArray}/{@code IntArray}/{@code ByteArray} hold their elements from offset 0,
+ * as Arrow's buffers do, so each buffer is given to Arrow and wrapped for TornadoVM with {@code wrap}.
+ * The result: one piece of off-heap memory, two views, no copies.
  * <pre>
- *   [ tornado header | v0 v1 v2 ... v(capacity-1) ]   one ArrowBuf from the allocator
- *                    ^ Arrow's data buffer starts here
- *   ^ FloatArray.fromSegmentShallow starts here
+ *   [ v0 v1 v2 ... v(capacity-1) ]   one ArrowBuf from the allocator
+ *   ^ Arrow's data buffer and FloatArray.wrap both start here
  * </pre>
  * The same is done for the validity bitmap, which kernels read and write as a ByteArray.
  */
 @CompileStatic
 class DeviceColumn implements AutoCloseable {
-    static final long HEADER = TornadoNativeArray.ARRAY_HEADER
-
     final Field field
     final int capacity
     final FieldVector vector
@@ -189,36 +184,36 @@ class DeviceColumn implements AutoCloseable {
         this.dim = vectorColumn ? dimension(field) : 1
         long dataBytes = capacity * (long) dim * (isFloat8(field.type) || int64 ? 8L : 4L)
         long bitmapBytes = capacity.intdiv(8) as long
-        dataAlloc = allocator.buffer(HEADER + dataBytes)
-        validityAlloc = allocator.buffer(HEADER + bitmapBytes)
+        dataAlloc = allocator.buffer(dataBytes)
+        validityAlloc = allocator.buffer(bitmapBytes)
         dataAlloc.setZero(0, dataAlloc.capacity())
         validityAlloc.setZero(0, validityAlloc.capacity())
 
         vector = field.createVector(allocator)
         if (vectorColumn) {
             // the list's validity is ours; its float child gets our data and an all-valid bitmap of its own
-            vector.loadFieldBuffers(new ArrowFieldNode(capacity, 1), [validityAlloc.slice(HEADER, bitmapBytes)])
+            vector.loadFieldBuffers(new ArrowFieldNode(capacity, 1), [validityAlloc.slice(0, bitmapBytes)])
             long childBits = ((capacity * (long) dim + 7) >> 3)
             childValidity = allocator.buffer(Math.max(1L, childBits))
             childValidity.setOne(0, childValidity.capacity())
             ((FixedSizeListVector) vector).dataVector.loadFieldBuffers(new ArrowFieldNode(capacity * (long) dim, 0),
-                    [childValidity.slice(0, Math.max(1L, childBits)), dataAlloc.slice(HEADER, dataBytes)])
+                    [childValidity.slice(0, Math.max(1L, childBits)), dataAlloc.slice(0, dataBytes)])
         } else {
             // A null count strictly between 0 and the length makes Arrow adopt our validity buffer
             // instead of allocating a fresh all-valid/all-null one (BitVectorHelper.loadValidityBuffer).
             vector.loadFieldBuffers(new ArrowFieldNode(capacity, 1),
-                    [validityAlloc.slice(HEADER, bitmapBytes), dataAlloc.slice(HEADER, dataBytes)])
+                    [validityAlloc.slice(0, bitmapBytes), dataAlloc.slice(0, dataBytes)])
         }
         vector.valueCount = 0
 
         // exact sizes: the allocator may round capacity() up, and TornadoVM derives the length from it
-        def dataSeg = MemorySegment.ofAddress(dataAlloc.memoryAddress()).reinterpret(HEADER + dataBytes)
-        values = vectorColumn || isFloat4(field.type) ? FloatArray.fromSegmentShallow(dataSeg)
-                : isFloat8(field.type) ? DoubleArray.fromSegmentShallow(dataSeg)
-                : int64 ? LongArray.fromSegmentShallow(dataSeg) : IntArray.fromSegmentShallow(dataSeg)
-        validity = ByteArray.fromSegmentShallow(MemorySegment.ofAddress(validityAlloc.memoryAddress()).reinterpret(HEADER + bitmapBytes))
-        if (!vectorColumn) assert vector.dataBuffer.memoryAddress() == dataAlloc.memoryAddress() + HEADER
-        assert vector.validityBuffer.memoryAddress() == validityAlloc.memoryAddress() + HEADER
+        def dataSeg = MemorySegment.ofAddress(dataAlloc.memoryAddress()).reinterpret(dataBytes)
+        values = vectorColumn || isFloat4(field.type) ? FloatArray.wrap(dataSeg)
+                : isFloat8(field.type) ? DoubleArray.wrap(dataSeg)
+                : int64 ? LongArray.wrap(dataSeg) : IntArray.wrap(dataSeg)
+        validity = ByteArray.wrap(MemorySegment.ofAddress(validityAlloc.memoryAddress()).reinterpret(bitmapBytes))
+        if (!vectorColumn) assert vector.dataBuffer.memoryAddress() == dataAlloc.memoryAddress()
+        assert vector.validityBuffer.memoryAddress() == validityAlloc.memoryAddress()
     }
 
     /** floats per row: 1, or a vector column's dimensions */
@@ -239,7 +234,7 @@ class DeviceColumn implements AutoCloseable {
     void setVectorBytes(int row, byte[] bytes) {
         if (bytes.length != dim * 4) throw new IllegalArgumentException("a vector of ${bytes.length} bytes, expected ${dim * 4}")
         ((FixedSizeListVector) vector).setNotNull(row)
-        dataAlloc.setBytes(HEADER + row * (long) dim * 4L, bytes)
+        dataAlloc.setBytes(row * (long) dim * 4L, bytes)
     }
 
     String getName() { field.name }
@@ -309,8 +304,8 @@ class DeviceColumn implements AutoCloseable {
 
     /**
      * Copy an arbitrary Arrow vector into a device column: the escape hatch for data that
-     * arrives from elsewhere (Spark's ArrowColumnVector, Flink, Arrow IPC...) without the
-     * header slack. Ideally TornadoVM would accept a header-less segment and this would go away.
+     * arrives from elsewhere (Spark's ArrowColumnVector, Flink, Arrow IPC...) in buffers Xolve didn't
+     * allocate. TornadoVM's {@code wrap} takes any Arrow buffer, so such data needn't be copied (not built yet).
      */
     static DeviceColumn copyOf(BufferAllocator allocator, FieldVector source, int capacity) {
         def col = new DeviceColumn(allocator, source.field, capacity)

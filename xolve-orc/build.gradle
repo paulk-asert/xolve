@@ -38,7 +38,7 @@ dependencies {
     implementation("org.apache.orc:orc-core:$orcVersion") { exclude group: 'org.apache.hadoop' }
     // the vectorized batches ORC decodes into (orc-core relies on it being provided)
     implementation("org.apache.hive:hive-storage-api:2.8.1") { exclude group: 'org.apache.hadoop' }
-    runtimeOnly "com.google.protobuf:protobuf-java:3.25.8"   // ORC's file metadata (the version ORC 2.3.1 builds with)
+    runtimeOnly "com.google.protobuf:protobuf-java:3.25.9"   // ORC's file metadata (the version ORC 2.3.1 builds with)
 
     // SalesData and TransactionData (the rows OrcData writes) live beside their Parquet writers in core
     implementation("org.apache.parquet:parquet-hadoop:$parquetVersion") { exclude group: 'org.apache.hadoop' }

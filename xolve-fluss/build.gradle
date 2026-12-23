@@ -39,10 +39,10 @@ dependencies {
     testImplementation "org.apache.fluss:fluss-server:$flussVersion"
     testImplementation "org.apache.fluss:fluss-server:$flussVersion:tests"
     testImplementation "org.apache.fluss:fluss-test-utils:$flussVersion"
-    // the cluster's ZooKeeper is Curator's TestingServer: test dependencies of Fluss's own build, at its
-    // versions, that don't come transitively
-    testImplementation('org.apache.curator:curator-test:5.4.0') { exclude group: 'org.apache.zookeeper' }
-    testImplementation('org.apache.zookeeper:zookeeper:3.8.3') {
+    // the cluster's ZooKeeper is Curator's TestingServer: test dependencies of Fluss's own build that don't
+    // come transitively (newer here than its Curator 5.4.0 and ZooKeeper 3.8.3)
+    testImplementation('org.apache.curator:curator-test:5.9.0') { exclude group: 'org.apache.zookeeper' }
+    testImplementation('org.apache.zookeeper:zookeeper:3.10.0') {
         exclude group: 'ch.qos.logback'
         exclude group: 'io.netty'
     }

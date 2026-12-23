@@ -148,7 +148,7 @@ class ComputeOperator implements Operator {
     private static void andInto(DeviceBatch.Bitmap target, DeviceBatch.Bitmap other, int rows) {
         int bytes = (rows + 7) >> 3
         for (int b = 0; b < bytes; b++) {
-            long off = DeviceColumn.HEADER + b
+            long off = b
             target.buf.setByte(off, target.buf.getByte(off) & other.buf.getByte(off))
         }
     }

@@ -99,7 +99,7 @@ Query.parquet('build/sales')
   matches the CPU **bit for bit**: 306,103 rows over 200 random expressions using `+ - * /`,
   comparisons, `abs`, `least` and `greatest`. With `-Dxolve.fastMath=true` the rows agree within
   1e-5 relative. Transcendental functions are not in the random set; see §4.
-* **Runtime.** TornadoVM 8.3.0 from Maven Central (`tornado-runtime` plus
+* **Runtime.** TornadoVM 8.3.1 from Maven Central (`tornado-runtime` plus
   `tornado-drivers-metal|opencl|cuda`) on a plain JVM: no SDK, no launcher. The SDK route remains
   as `runGpuSdk`/`testGpuSdk`.
 * **End to end, 4M rows, query above.** 55 ms warm: the scan (§5f) takes 30 ms of that and the
@@ -118,10 +118,9 @@ Query.parquet('build/sales')
 ## 3. Key design decisions
 
 1. **One buffer, two views (zero copy between Arrow and TornadoVM).** TornadoVM's native arrays
-   expect a header (`TornadoNativeArray.ARRAY_HEADER`, 16 bytes) directly before the data. Each
-   column buffer is allocated header + data from an Arrow allocator. Arrow gets a slice after the
-   header via `loadFieldBuffers`, and TornadoVM wraps the whole allocation with
-   `FloatArray/IntArray/ByteArray.fromSegmentShallow`, with no copy loop. TornadoVM still moves data
+   hold their elements from offset 0, as Arrow's buffers do. Each column buffer is allocated from an
+   Arrow allocator. Arrow gets it via `loadFieldBuffers`, and TornadoVM wraps the same memory with
+   `FloatArray/IntArray/ByteArray.wrap`, with no copy loop. TornadoVM still moves data
    between host and device for each execution; on discrete GPUs that is a PCIe transfer.
 2. **Recycled batches, bound plans.** Operators refill the same `DeviceBatch`, so each
    `TornadoExecutionPlan` is built once per operator with its buffers bound. The row count goes in
@@ -272,7 +271,7 @@ flink-table/flink-table-runtime,flink-clients,flink-connectors/flink-connector-f
 ## 5c. Built: jitNN models inside queries (`xolve-jitnn/`)
 
 [jitNN](https://github.com/beestream-ai/jitNN) (Beestream, Apache-2.0, about 104K lines of Java,
-0.1.0-alpha) is a deep-learning and classical-ML library on TornadoVM 8.2.0: tensors and autograd,
+0.3.0) is a deep-learning and classical-ML library on TornadoVM: tensors and autograd,
 layers and optimisers, ONNX/TensorFlow/GGUF importers, a DJL engine, k-means, kNN, PCA, trees and
 boosting. Its TornadoVM backend is validated on CUDA, OpenCL and Metal (M4 Pro), and it has a
 multithreaded Java Vector API CPU backend.
@@ -280,8 +279,8 @@ multithreaded Java Vector API CPU backend.
 **Zero-copy hand-off.** A jitNN tensor's storage is a TornadoVM native array, and so is a Xolve
 `DeviceColumn`'s data buffer (the memory Arrow sees). `ColumnTensors` wraps a column as a tensor
 through `Storage.ofHost(column.values, F32, rows)` and stacks columns into `[rows, features]` on
-jitNN's device. jitNN has a public zero-copy factory only for `HalfFloatArray`, so the private
-`Tensor` constructor is reached by reflection in that one class. Batches with nulls take a copying path, since a
+jitNN's device. jitNN's public zero-copy factory (`Tensor.of(FloatArray, dims)`) wants an array of just the tensor's size,
+and a batch's column has room for more rows, so the private `Tensor` constructor is reached by reflection in that one class. Batches with nulls take a copying path, since a
 tensor has no validity bitmap.
 
 **`TensorModelOperator`** applies a model to feature columns per batch and adds the result as a
@@ -516,7 +515,7 @@ aggregate, and decodes only those.
 unpartitioned, unbucketed Parquet scan of INT/FLOAT/DOUBLE/STRING columns replaces the scan
 too. Xolve's ParquetScan decodes each file (one Spark partition per file) into the shared buffers,
 the kernel runs on them in place, and Spark receives `ArrowColumnVector`s over the same memory. No
-staging copy is needed, and so no TornadoVM header-less wrap. Otherwise the calc runs over Spark's
+staging copy is needed. Otherwise the calc runs over Spark's
 scan (`XolveCalcExec`). `spark.xolve.scan=false` turns the takeover off;
 `spark.xolve.batchSize` sets the batch size (default 65536).
 
@@ -764,7 +763,7 @@ A Wayang plan written by hand with Java lambdas runs about 1.1 s (§5g).
 
 ## 5i. Built: Xolve under Apache Beam (`xolve-beam/`)
 
-Beam 2.78, on the Direct, Flink and Spark runners (below). There are two ways in, and they draw the boundary in different
+Beam 2.79, on the Direct, Flink and Spark runners (below). There are two ways in, and they draw the boundary in different
 places:
 
 **`XolveRead`: the whole query pushed into Xolve.** A Beam transform over SQL:
@@ -825,11 +824,11 @@ execution about twice as fast as the Direct runner, and the table path four time
 against 15 s), but the ordering doesn't change. What decides the time is still how many rows cross
 into Beam.
 
-**On Beam's Spark runner** (`beam-runners-spark-4`, Spark 4.0.2 in `local[4]`:
+**On Beam's Spark runner** (`beam-runners-spark-4`, on Spark 4.3.0 in `local[4]`, though the runner is built with 4.0.2:
 `beamDemo -Pargs="runner=spark"`). Unchanged again, with the same answers
 (`XolveBeamTest.onTheSparkRunner`). Each Parquet file becomes a Spark task (TIDs 0 to 3 in the
 record of where kernels ran), and with `backend=gpu` all four tasks run their kernels on Metal
-concurrently. Two classpath details: Spark 4.0 and Flink 2.2 ask for two different artifacts of
+concurrently. Two classpath details: Spark 4 and Flink 2.2 ask for two different artifacts of
 lz4-java with the same classes (Gradle keeps the newer), and Spark logs in through Hadoop's
 `UserGroupInformation`, so it needs `hadoop-auth` beside Xolve's minimal Hadoop. 4 files, 4M
 rows, CPU backend, best of 2:
@@ -2990,7 +2989,7 @@ offsets when the query starts, subscribes every non-empty bucket from the beginn
 until each is read up to its latest offset, trimming the batch that crosses it. Records appended
 while it runs are left for the next query. Fluss's batches can be small (below), so their rows are
 gathered into Xolve batches of up to 64K rows: numeric values a buffer range at a time into
-Xolve's device columns (a copy, since TornadoVM needs its header slack, §3), strings and null bits
+Xolve's device columns, strings and null bits
 value by value. A TIMESTAMP's number of digits decides the unit Fluss keeps it in, from seconds to nanoseconds, and Xolve makes
 them microseconds. Columns of types Xolve doesn't take (anything but INT, BIGINT, FLOAT, DOUBLE, STRING, DATE and
 TIMESTAMP) are left out, and named. Refused, with the reason:
@@ -3770,7 +3769,7 @@ in-process channel in place of shuffle files on one executor), is on master for 
 
 **What it means:**
 * **No speed-up yet.** Spark's own code over its cached columns is fast. What remains for Xolve is
-  the copy into device buffers (TornadoVM's arrays need their header in front of the data), the
+  the copy into device buffers, the
   kernel, and the strings tested row by row (the Arrow cache keeps no dictionary to test by code).
   Over Parquet files, where Xolve is the scan, the same string-filtered aggregate takes 176 ms
   against Spark's 261 (§5zm).
@@ -3781,7 +3780,7 @@ in-process channel in place of shuffle files on one executor), is on master for 
 * a fixed cost per query in Xolve's offload decision, so small cached queries stay with Spark;
 * the whole aggregate in Xolve when Spark plans a single task;
 * dictionary-encoded strings in Spark's Arrow cache, if it keeps them, tested by code;
-* TornadoVM's header-less wrap (upstream), so Arrow buffers needn't be copied.
+* TornadoVM's `wrap` over Spark's own Arrow buffers, so they needn't be copied.
 
 Feather's other lesson is Xolve's own Arrow table cache, so that repeated queries over the same
 tables (agents, dashboards) skip decoding Parquet.
@@ -4616,7 +4615,7 @@ sums, added in double. The rows stay where they are.
 **Checked.** `XolveIgniteTest` (4 tests, three nodes in one JVM, a backup copy of every partition): 20,000
 rows with NULLs and strings come back value for value both ways, backups not counted twice; GROUP BYs by
 number, by string and over everything agree with the rows; a sum of 0 merged with NULLs stays 0; other types and
-functions are refused, with the reason. `IgniteKMeansTest` (needs jitNN, so not in CI) compares the centres with a
+functions are refused, with the reason. `IgniteKMeansTest` compares the centres with a
 double-precision k-means: the three nodes' are within 1e-5 of it. jitNN's own, over all the rows in one
 tensor, are up to 0.003 away, as its float sums tip a few rows that lie between two centres.
 
@@ -4791,7 +4790,7 @@ Left to Spark, with the reason: `CAST(ts AS DOUBLE)` and the like, `DATE_FORMAT`
 * **The second to last row** is mostly Spark's trouble: an expression that long is probably past what it compiles.
 * **Two keys are slow** in Xolve's partial aggregate: each row's are put in a list.
 
-**A crash in TornadoVM's Metal driver** (8.3.0) has a workaround here. A closed query's buffers are
+**A crash in TornadoVM's Metal driver** (8.3.0, mended in 8.3.1) has a workaround here. A closed query's buffers are
 given to others, which first wait for its last work on them; if it is being closed just then, what they wait on is freed, and the JVM goes down. Nothing has to be shared: forty lines of plain
 TornadoVM, with data of their own, crash every time. So a query now leaves the device only while no batch is on it (`DeviceGate.alone`), and a batch that comes then waits for it and doesn't go to the CPU.
 Each kernel also has its own copy of a zone's list, so tasks don't wait for each other over it. `testSharedGpu`, six threads of short queries, crashed in one run of three without this, and in none of ten with it.
@@ -4836,7 +4835,7 @@ Three of these read the files for each query, as Xolve does; the two that keep c
 compiles its kernels: 0.2 to 0.8 s here, and 2.9 s for q3. They are kept on disk for the next JVM (`~/.cache/jitsql`).
 
 **When the GPU's memory runs out**, the query is Xolve's. `-Dtornado.device.memory=8GB`, as in the timings, gives jitSQL more than TornadoVM's 4 GB; with 1 GB, most of these queries found no room, and
-all the answers were right. A query that has failed is never given to jitSQL again, and has to be so: with TornadoVM 8.3.0 on Metal, a plan that found no room throws an exception the
+all the answers were right. A query that has failed is never given to jitSQL again, and had to be so with TornadoVM 8.3.0 (8.3.1 mends it): on Metal, a plan that found no room throws an exception the
 first time, and the next time it is run the JVM crashes ([what Xolve is waiting for](NOTES.md#waiting-on-other-projects)).
 
 `JitsqlEngineTest` runs each query with jitSQL and without, and wants the same rows: 250 random ones each time (`-Prandom=3000 -Pseed=1` for others). Of 3,000, jitSQL did 2,383 and Xolve the rest, and the answers agreed on every
@@ -5110,7 +5109,7 @@ builds on.
    [apache/paimon#11211](https://github.com/apache/paimon/pull/11211) reads, sorts and writes
    Parquet with cuDF around a TornadoVM kernel (Paimon's primary-key compaction: 3.78 s on an RTX
    4090 against 6.58 s for the fastest CPU setup), and the TornadoVM fixes it needed have been in
-   since 8.2.0. TornadoVM 8.3.0 (Xolve's version) adds a reader of its own that decodes pages on the device,
+   since 8.2.0. TornadoVM 8.3.0 added a reader of its own that decodes pages on the device,
    without cuDF, on CUDA and HIP ([#1365](https://github.com/beehive-lab/TornadoVM/pull/1365)): flat INT32,
    INT64, FLOAT and DOUBLE columns, plain or dictionary, with the host decompressing. That is the nearest thing
    to what this item asks for, and worth trying first on an NVIDIA machine; it has no Metal or OpenCL
@@ -5148,7 +5147,7 @@ builds on.
       Intel GPU the host partial aggregate already gives Spark's rows over GPU kernels (§5zg);
     * Xolve's scan partitioned as Spark's is (large files split by row group, files ordered and
       packed by size), so even a final DOUBLE sum is Spark alone's to the bit;
-    * a TornadoVM header-less wrap (upstream) for Arrow inputs Xolve didn't allocate.
+    * TornadoVM's `wrap` for Arrow inputs Xolve didn't allocate, in place of `DeviceColumn.copyOf`.
    * from Spark 4.3's small-data work (§5zp): a fixed cost per query in the offload decision, so small
      cached queries stay with Spark; the whole aggregate in Xolve when Spark plans a single task;
      strings in Spark's Arrow cache tested by code, if it keeps dictionaries. (Xolve's own table cache,

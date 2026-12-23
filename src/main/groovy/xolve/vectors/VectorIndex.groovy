@@ -176,9 +176,9 @@ class VectorIndex {
                         }
                         byList.each { Integer l, List<Integer> rs ->
                             def sel = view.selection
-                            for (int i = 0; i < (b.rowCount + 7) >> 3; i++) sel.buf.setByte(DeviceColumn.HEADER + i, 0)
+                            for (int i = 0; i < (b.rowCount + 7) >> 3; i++) sel.buf.setByte(i, 0)
                             for (int r : rs) {
-                                long off = DeviceColumn.HEADER + (r >> 3)
+                                long off = r >> 3
                                 sel.buf.setByte(off, sel.buf.getByte(off) | (1 << (r & 7)))
                             }
                             def w = writers.computeIfAbsent(l) { Integer k -> new ParquetBatchWriter(target.resolve(listFile(k)), root.outputFields, [:]) }

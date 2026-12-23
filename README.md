@@ -252,7 +252,7 @@ format or a service is in a module of its own, so you take only what you use. [L
 
 ## Running
 
-JDK 21 (Gradle toolchain). TornadoVM 8.3.0 comes from Maven Central: no SDK needed. The driver
+JDK 21 (Gradle toolchain). TornadoVM 8.3.1 comes from Maven Central: no SDK needed. The driver
 is `metal` on macOS and `opencl` elsewhere; override with `-PtornadoDriver=cuda|opencl|metal`.
 
 ```
@@ -339,7 +339,7 @@ Apache Beam, SQL through Apache Calcite, Apache Wayang:
 ```
 ./gradlew :xolve-beam:beamDemo -Pargs="rows=1000000 files=4"   # Beam SQL alone vs over Xolve tables vs XolveRead vs Xolve directly
 ./gradlew :xolve-beam:beamDemo -Pargs="rows=1000000 files=4 runner=flink"   # the same on Beam's Flink runner (embedded Flink 2.2)
-./gradlew :xolve-beam:beamDemo -Pargs="rows=1000000 files=4 runner=spark"   # ... and on Beam's Spark runner (Spark 4.0, local[4])
+./gradlew :xolve-beam:beamDemo -Pargs="rows=1000000 files=4 runner=spark"   # ... and on Beam's Spark runner (Spark 4.3, local[4])
 ./gradlew :xolve-sql:sqlDemo -Pargs="backend=cpu"   # SQL through Calcite and Xolve: plans, results, profiles
 ./gradlew :xolve-wayang:sqlOnWayang                    # SQL -> Wayang plan (lambdas + SQL text): Java only vs Java + Xolve
 ./gradlew :xolve-wayang:wayangDemo -Pargs="rows=4000000"   # one Wayang plan: Java only vs Java + Xolve, placement and results
@@ -395,7 +395,7 @@ jitSQL for Xolve SQL's exact GROUP BYs (once jitSQL is in `~/.m2`, see DESIGN.md
 ./gradlew :xolve-jitsql:jitsqlBench -Pargs="dir=/path/to/tpch modes=cpu,cpu_resident"   # TPC-H queries with and without it
 ```
 
-jitNN models inside a query (once jitNN is in `~/.m2`, see DESIGN.md §5c):
+jitNN models inside a query (on JDK 25, see DESIGN.md §5c):
 
 ```
 ./gradlew :xolve-jitnn:whiskyDemo -Pargs="rows=4000000 runs=3"   # k-means on GPU and CPU backends

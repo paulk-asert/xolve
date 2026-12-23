@@ -239,7 +239,7 @@ roadmap item 11 has what Xolve would need.
   And `getTimestamp(n)` shifts the value by the JVM's time zone; `getObject(n, LocalDateTime)` and `getString(n)` don't. Not
   reported from here, and not checked against its open issues.
 * *[§5zl](DESIGN.md#5zl-built-apache-kafka-through-iceberg): Iceberg's Kafka Connect sink* is built against
-  Kafka 3.9 (Iceberg 1.12). Running Connect 3.9.2 in a JVM of its own keeps its classpath apart from
+  Kafka 3.9 (Iceberg 1.12), and doesn't run on Connect 4.4 (see Waiting on other projects). Running Connect 3.9.2 in a JVM of its own keeps its classpath apart from
   Xolve's. A Kafka 4 broker serves the 3.9 clients without trouble. The sink's control producer is
   transactional, so a one-node broker needs a transaction state log with a replication factor of 1.
 * *§5zl: Groovy's `Path.text`* comes from the `groovy-nio` module, which a module that only has
@@ -483,6 +483,12 @@ Answers that were wrong, and things that were refused or slow, with the day they
     2 to 3.5 times as long as reading the files itself. DataFusion now gets those, the files and the query as a view.
   * *§5n:* the demo's heavy query no longer reached the GPU: its sines and cosines may drift there, which Xolve now allows
     only when asked. The demo's GPU command asks (`-Dxolve.allowDrift=true`).
+* **24 December 2026**
+  * *§3:* TornadoVM's arrays have no header since 8.3.1, so a column's buffer is Arrow's from its first byte, and `DeviceColumn.HEADER` is gone.
+    jitLLM has to move with TornadoVM: 3.2.0 needs the header, 3.3.0 needs it gone.
+  * *§5c:* jitNN is on Maven Central (0.3.0), so `xolve-jitnn` is always built, and tested in CI. It runs on JDK 25, as before; the core stays on 21.
+  * *Versions held back:* datasketches-java stays at 6.2.0, Spark 4.3's (9 is compiled for JDK 25); `xolve-gluten` at Spark 4.2.0, which Gluten 1.8's bundle is
+    for; Kafka Connect at 3.9.2 (below); Flink at the `gpu-offload` fork, as 2.4.0 hasn't its accelerator interface.
 
 ## Waiting on other projects
 
@@ -490,10 +496,11 @@ Fixes and decisions elsewhere that Xolve works around or follows, as of 15 Decem
 
 | What | State | Then, in Xolve |
 |---|---|---|
-| A plan that is closed while another runs crashes the JVM on Metal ([TornadoVM #1428](https://github.com/beehive-lab/TornadoVM/issues/1428)) | fixed by [#1429](https://github.com/beehive-lab/TornadoVM/pull/1429), open; tested here, and Xolve's GPU tests pass on it without the workaround | drop `DeviceGate.alone` (§5zzc) |
-| A plan that is run again after it ran out of device memory crashes the JVM | fixed by [#1432](https://github.com/beehive-lab/TornadoVM/pull/1432), open; tested here on Metal, and the plan runs as soon as there is room | `xolve-jitsql` can try such a query again (§5zzd) |
+| A plan that is closed while another runs crashes the JVM on Metal ([TornadoVM #1428](https://github.com/beehive-lab/TornadoVM/issues/1428)) | fixed by [#1429](https://github.com/beehive-lab/TornadoVM/pull/1429), released in 8.3.1, which Xolve uses since 24 December; Xolve's GPU tests passed on the fix without the workaround | drop `DeviceGate.alone` (§5zzc) |
+| A plan that is run again after it ran out of device memory crashes the JVM | fixed by [#1432](https://github.com/beehive-lab/TornadoVM/pull/1432), released in 8.3.1; tested here on Metal, and the plan runs as soon as there is room | `xolve-jitsql` can try such a query again (§5zzd) |
 | Calcite simplifies some conditions to ones with another answer for NULL (§5zk) | 1.43's snapshot of 14 December has `(NOT (k IS NULL OR k < 5)) IS NOT FALSE` right, but `CASE WHEN (CASE WHEN k IS NULL THEN TRUE ELSE (k = 9) IS TRUE END) THEN FALSE ELSE TRUE END` still keeps a NULL `k`. It drops an `IS NOT NULL` and leaves a cast to NOT NULL alone, as in [CALCITE-7987](https://issues.apache.org/jira/browse/CALCITE-7987), which is open | drop `XolveSql.conditionsToKeep`, if random conditions agree without it |
-| jitSQL's `COUNT(x)` goes by another table's `x` | [jitSQL#2](https://github.com/beestream-ai/jitSQL/pull/2), open ([#1](https://github.com/beestream-ai/jitSQL/pull/1), a join's repeated keys, is merged) | build from its main, and see whether a query still needs a catalog of its own tables (§5zzd) |
+| jitSQL's `COUNT(x)` goes by another table's `x` | [jitSQL#2](https://github.com/beestream-ai/jitSQL/pull/2), merged on 14 December ([#1](https://github.com/beestream-ai/jitSQL/pull/1), a join's repeated keys, is merged) | build from its main, and see whether a query still needs a catalog of its own tables (§5zzd) |
+| Iceberg's Kafka Connect sink fails on Kafka Connect 4.4 (§5zl): `NoClassDefFoundError` for `org.apache.kafka.common.utils.AppInfoParser`, which 4.4 moved to `internals` | seen with Iceberg 1.12.0 on 24 December; not reported. On Connect 4.3.2 the demo passes | move `xolve-kafka` past 3.9.2; from 4.0 on, Connect brings no SLF4J provider, so it needs one for its log |
 | The parts of a second in Ossie's `EXTRACT` and `DATE_PART` | its pull request 873, open on 14 December: `SECOND` is to keep its fraction, exactly, where Xolve gives a whole number; `MILLISECOND` (0 to 999), `MICROSECOND` and `NANOSECOND` are to count within the second, where Xolve declines them. `SECOND()` stays as it is | follow it (§5zzb; item 24 of §7) |
 
 Settled: Ossie took the cases a29 to a31 from here (its pull request 999), and has removed two old copies of renumbered ones (1035), which Xolve's copy of the suite had left out.
@@ -517,9 +524,6 @@ Changes in other projects that would make Xolve's integrations simpler or faster
   record batches from the log scanner) on the public `LogScanner` API, and with projection, so a
   reader asks only for the columns a query uses. And the read stall seen with large writer batches,
   once reproduced against a real cluster.
-* *[§3](DESIGN.md#3-key-design-decisions), TornadoVM.* A TornadoVM wrap that takes a header-less
-  segment (data offset) would let any Arrow buffer, for example one from Spark's
-  `ArrowColumnVector`, be used without `DeviceColumn.copyOf`.
 * *[§5c](DESIGN.md#5c-built-jitnn-models-inside-queries-xolve-jitnn), jitNN.* `Tensor.of(FloatArray,
   int numel, int... dims)`, a public zero-copy factory, so `ColumnTensors` needn't reach the private
   `Tensor` constructor by reflection.

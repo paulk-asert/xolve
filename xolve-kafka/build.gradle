@@ -22,7 +22,7 @@ plugins {
 // Kafka, through Iceberg (DESIGN.md section 5zl): Avro records in a Kafka topic, Apache Iceberg's Kafka Connect
 // sink committing them to an Iceberg table, Xolve querying the table. Kafka Connect runs in a JVM of its own,
 // on the versions Iceberg's sink is built against (Kafka 3.9); the broker is apache/kafka-native in Docker.
-def kafkaVersion = '3.9.2'
+def kafkaVersion = '3.9.2'       // not 4.4: Iceberg 1.12's sink needs a class it has moved (AppInfoParser)
 def icebergVersion = '1.12.0'
 
 repositories { mavenCentral() }
@@ -36,7 +36,7 @@ configurations {
 dependencies {
     // AvroBinaryConverter, loaded by the Connect worker
     compileOnly "org.apache.kafka:connect-api:$kafkaVersion"
-    compileOnly 'org.apache.avro:avro:1.12.0'
+    compileOnly 'org.apache.avro:avro:1.12.2'
 
     testImplementation(rootProject) { exclude group: 'org.apache.hadoop' }
     testImplementation(project(':xolve-sql')) { exclude group: 'org.apache.hadoop' }

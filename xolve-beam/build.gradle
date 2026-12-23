@@ -19,7 +19,8 @@ plugins {
 }
 
 // Xolve under Apache Beam: Beam pipelines on any runner, with SQL pushed into Xolve
-def beamVersion = '2.78.0'
+def beamVersion = '2.79.0'
+def sparkVersion = '4.3.0'      // Beam's Spark runner is built with 4.0.2, and runs on this
 
 repositories { mavenCentral() }
 
@@ -38,10 +39,10 @@ dependencies {
     runtimeOnly "org.apache.beam:beam-runners-direct-java:$beamVersion"
     // Beam's Flink runner (Flink 2.2), run as an embedded local cluster: --runner=FlinkRunner --flinkMaster=[local]
     testRuntimeOnly "org.apache.beam:beam-runners-flink-2.2:$beamVersion"
-    // Beam's Spark runner (Spark 4.0, Scala 2.13), with Spark itself, local[4]: --runner=SparkRunner
+    // Beam's Spark runner (for Spark 4, Scala 2.13), with Spark itself, local[4]: --runner=SparkRunner
     testRuntimeOnly "org.apache.beam:beam-runners-spark-4:$beamVersion"
-    testRuntimeOnly "org.apache.spark:spark-core_2.13:4.0.2"
-    testRuntimeOnly "org.apache.spark:spark-streaming_2.13:4.0.2"
+    testRuntimeOnly "org.apache.spark:spark-core_2.13:$sparkVersion"
+    testRuntimeOnly "org.apache.spark:spark-streaming_2.13:$sparkVersion"
     // Spark logs in through Hadoop's UserGroupInformation; Xolve itself carries only a minimal Hadoop
     testRuntimeOnly("org.apache.hadoop:hadoop-auth:$hadoopVersion") { transitive = false }
 
@@ -56,6 +57,8 @@ dependencies {
 // 1.10.3: the same net.jpountz classes, so take the newer
 configurations.configureEach {
     resolutionStrategy.capabilitiesResolution.withCapability('org.lz4:lz4-java') { selectHighestVersion() }
+    // every Spark jar at one version: the runner asks for some at the version it is built with
+    resolutionStrategy.eachDependency { if (it.requested.group == 'org.apache.spark') it.useVersion sparkVersion }
 }
 
 def jvmFlags = ['java.nio', 'java.lang', 'java.lang.invoke', 'java.lang.reflect', 'java.io', 'java.net', 'java.util',

@@ -1227,7 +1227,7 @@ in the terminal. Here the fraud model scores 4M transactions, XChart comes from 
 Seven regions agree to within 2%. The islands don't: 11,618 frauds expected, 16,811 labelled. That is
 the blind spot planted in the data, because the model isn't given the region.
 
-To run it, from the top of the repo with Groovy 6.0.1 on Java 25:
+To run it, from the top of the repo with Groovy 6.0.2 on Java 25:
 
 ```bash
 ./gradlew :xolve-sql:notebookLib       # Xolve and its jars, in build/notebook-lib
@@ -1238,7 +1238,7 @@ Or let `/grab` fetch Xolve from your local Maven repository, in place of `/class
 `./gradlew publishToMavenLocal` first, then:
 
 ```groovy
-/grab io.github.beehive-lab:tornado-api:8.3.0-jdk22plus
+/grab io.github.beehive-lab:tornado-api:8.3.1-jdk22plus
 /grab io.github.paulk-asert:xolve-groovy:0.1.0-SNAPSHOT
 ```
 

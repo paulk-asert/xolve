@@ -29,6 +29,7 @@ def sparkArrow = '19.0.0'   // what Spark 4.3 is built with: Spark's ArrowColumn
 repositories { mavenCentral() }
 
 java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+scala { zincVersion = '1.13.1' }
 
 configurations.configureEach {
     resolutionStrategy.eachDependency {
