@@ -331,7 +331,7 @@ roadmap item 11 has what Xolve would need.
   whoever's, and a rule that joins two comparisons into one range keeps only one type for both. Settle what a constant means before handing it over.
 * *[§5zzc](DESIGN.md#5zzc-built-dates-and-times-under-the-spark-rule): being able to take work isn't a reason to.* Dates and times gave Spark's answers long before they gave them faster, and the cost model, whose
   numbers come from larger batches, said to take them. Measure the default, not only the backend you hope for.
-* *§5zzc: TornadoVM 8.3.0 on Metal isn't safe when one thread closes a plan while another runs one, even with no data in common (freed buffers are handed on):* a SIGSEGV in `objc_msgSend`, under `MetalObjects.waitForValue` ([TornadoVM #1428](https://github.com/beehive-lab/TornadoVM/issues/1428)).
+* *§5zzc: TornadoVM 8.3.0 on Metal isn't safe when one thread closes a plan while another runs one, even with no data in common (freed buffers are handed on):* a SIGSEGV in `objc_msgSend`, under `MetalObjects.waitForValue` ([TornadoVM #1428](https://github.com/beehive-lab/TornadoVM/issues/1428)). Mended in 8.3.1.
 * *§5zm: a "GPU check" has to check that it was on the GPU.* A query with too many columns for one TornadoVM task runs on the CPU, gives the right answers, and proves nothing about the device.
 * *[§5h](DESIGN.md#5h-built-sql-through-apache-calcite-xolve-sql): an optimizer may simplify a condition to one with another answer for NULL.* Calcite 1.41 and 1.42 can, inside an `IS NOT FALSE` or an `IS NOT TRUE`,
   also one they write themselves for a CASE. The wrong condition is in the plan, so every engine that takes its plan from Calcite gets it. Random conditions over a join found it, checked against three-valued
@@ -486,6 +486,7 @@ Answers that were wrong, and things that were refused or slow, with the day they
 * **24 December 2026**
   * *§3:* TornadoVM's arrays have no header since 8.3.1, so a column's buffer is Arrow's from its first byte, and `DeviceColumn.HEADER` is gone.
     jitLLM has to move with TornadoVM: 3.2.0 needs the header, 3.3.0 needs it gone.
+  * *§5zzc:* a query no longer waits for the device to be empty before it leaves it (`DeviceGate.alone`): TornadoVM 8.3.1 mends the crash that was for.
   * *§5c:* jitNN is on Maven Central (0.3.0), so `xolve-jitnn` is always built, and tested in CI. It runs on JDK 25, as before; the core stays on 21.
   * *Versions held back:* datasketches-java stays at 6.2.0, Spark 4.3's (9 is compiled for JDK 25); `xolve-gluten` at Spark 4.2.0, which Gluten 1.8's bundle is
     for; Kafka Connect at 3.9.2 (below); Flink at the `gpu-offload` fork, as 2.4.0 hasn't its accelerator interface.
@@ -496,7 +497,6 @@ Fixes and decisions elsewhere that Xolve works around or follows, as of 15 Decem
 
 | What | State | Then, in Xolve |
 |---|---|---|
-| A plan that is closed while another runs crashes the JVM on Metal ([TornadoVM #1428](https://github.com/beehive-lab/TornadoVM/issues/1428)) | fixed by [#1429](https://github.com/beehive-lab/TornadoVM/pull/1429), released in 8.3.1, which Xolve uses since 24 December; Xolve's GPU tests passed on the fix without the workaround | drop `DeviceGate.alone` (§5zzc) |
 | A plan that is run again after it ran out of device memory crashes the JVM | fixed by [#1432](https://github.com/beehive-lab/TornadoVM/pull/1432), released in 8.3.1; tested here on Metal, and the plan runs as soon as there is room | `xolve-jitsql` can try such a query again (§5zzd) |
 | Calcite simplifies some conditions to ones with another answer for NULL (§5zk) | 1.43's snapshot of 14 December has `(NOT (k IS NULL OR k < 5)) IS NOT FALSE` right, but `CASE WHEN (CASE WHEN k IS NULL THEN TRUE ELSE (k = 9) IS TRUE END) THEN FALSE ELSE TRUE END` still keeps a NULL `k`. It drops an `IS NOT NULL` and leaves a cast to NOT NULL alone, as in [CALCITE-7987](https://issues.apache.org/jira/browse/CALCITE-7987), which is open | drop `XolveSql.conditionsToKeep`, if random conditions agree without it |
 | jitSQL's `COUNT(x)` goes by another table's `x` | [jitSQL#2](https://github.com/beestream-ai/jitSQL/pull/2), merged on 14 December ([#1](https://github.com/beestream-ai/jitSQL/pull/1), a join's repeated keys, is merged) | build from its main, and see whether a query still needs a catalog of its own tables (§5zzd) |

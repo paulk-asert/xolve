@@ -94,7 +94,7 @@ class TinyValues {
             try {
                 if (!DeviceGate.SHARED.run({ plan.invokeMethod('execute', null) } as Runnable, {} as Runnable)) return null
             } finally {
-                DeviceGate.SHARED.alone({ plan.invokeMethod('close', null) } as Runnable)
+                plan.invokeMethod('close', null)
             }
             result.get(0) != 2f * value
         } catch (Throwable ignored) {

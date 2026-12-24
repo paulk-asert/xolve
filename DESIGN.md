@@ -4790,11 +4790,8 @@ Left to Spark, with the reason: `CAST(ts AS DOUBLE)` and the like, `DATE_FORMAT`
 * **The second to last row** is mostly Spark's trouble: an expression that long is probably past what it compiles.
 * **Two keys are slow** in Xolve's partial aggregate: each row's are put in a list.
 
-**A crash in TornadoVM's Metal driver** (8.3.0, mended in 8.3.1) has a workaround here. A closed query's buffers are
-given to others, which first wait for its last work on them; if it is being closed just then, what they wait on is freed, and the JVM goes down. Nothing has to be shared: forty lines of plain
-TornadoVM, with data of their own, crash every time. So a query now leaves the device only while no batch is on it (`DeviceGate.alone`), and a batch that comes then waits for it and doesn't go to the CPU.
-Each kernel also has its own copy of a zone's list, so tasks don't wait for each other over it. `testSharedGpu`, six threads of short queries, crashed in one run of three without this, and in none of ten with it.
-When it can go is in [what Xolve is waiting for](NOTES.md#waiting-on-other-projects).
+**Queries that end while others run** need TornadoVM 8.3.1: before it, closing one plan on Metal while another ran could take the JVM down. `testSharedGpu` checks it,
+with six threads of short queries. Each kernel has its own copy of a zone's list, so tasks don't wait for each other over it.
 
 ## 5zzd. Built: exact GROUP BYs by jitSQL (xolve-jitsql)
 

@@ -66,39 +66,6 @@ class DeviceGateTest {
         assert gate.toCpu.get() == r.cpu && gate.waited.get() == 0
     }
 
-    /** what a query does as it leaves the device has no batch beside it */
-    @Test
-    void aloneOnTheDevice() {
-        def gate = new DeviceGate(3, false), running = new AtomicInteger(), beside = new AtomicInteger(), left = new AtomicInteger()
-        def pool = Executors.newFixedThreadPool(8)
-        def all = (0..<8).collect { int t ->
-            pool.submit({
-                30.times {
-                    gate.run({ running.incrementAndGet(); Thread.sleep(1); running.decrementAndGet() } as Runnable, {} as Runnable)
-                    gate.alone({ if (running.get() != 0) beside.incrementAndGet(); Thread.sleep(1); if (running.get() != 0) beside.incrementAndGet(); left.incrementAndGet() } as Runnable)
-                }
-            } as Runnable)
-        }
-        all*.get(60, TimeUnit.SECONDS)
-        pool.shutdown()
-        assert beside.get() == 0 && left.get() == 240
-    }
-
-    /** a query leaving the device doesn't make it busy: a batch waits for it, and doesn't go to the CPU */
-    @Test
-    void leavingIsNotBusy() {
-        def gate = new DeviceGate(1, true), started = new CountDownLatch(1), go = new CountDownLatch(1)
-        def leaver = Thread.start { gate.alone({ started.countDown(); go.await() } as Runnable) }
-        started.await()
-        def onDevice = new AtomicInteger(-1)
-        def batch = Thread.start { onDevice.set(gate.run({} as Runnable, {} as Runnable) ? 1 : 0) }
-        Thread.sleep(50)
-        assert onDevice.get() == -1
-        go.countDown()
-        [leaver, batch]*.join(10_000)
-        assert onDevice.get() == 1 && gate.toCpu.get() == 0
-    }
-
     /**
      * With a device (./gradlew testSharedGpu): short queries on several threads, all of them probing one join
      * table and reading one time zone's clock, so that each ends while others use the same buffers.

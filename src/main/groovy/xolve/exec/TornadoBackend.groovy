@@ -189,7 +189,7 @@ class TornadoBackend implements Backend {
             String getRanOn() { onCpu ? 'cpu (fallback)' : tiny ? 'cpu (tiny values)' : busy ? 'cpu (device busy)' : 'tornado' }
 
             void close() {
-                try { gate.alone({ plan.invokeMethod('close', null) } as Runnable) } catch (Throwable ignored) {}
+                try { plan.invokeMethod('close', null) } catch (Throwable ignored) {}
             }
         }
     }
