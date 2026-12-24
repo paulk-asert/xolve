@@ -3184,8 +3184,9 @@ There are three places, best first:
 **The demo** (`xolve-kafka`, `KafkaIcebergDemo`, `./gradlew :xolve-kafka:kafkaIcebergDemo`).
 Everything is Apache:
 * **Kafka:** `apache/kafka-native` 4.4.0 in Docker, as one KRaft node with its port on localhost.
-* **Kafka Connect** 3.9.2 runs standalone, in a JVM of its own. 3.9.2 is the version Iceberg 1.12's
-  sink is built against, so the sink's classpath stays apart from Xolve's.
+* **Kafka Connect** 4.3.2 runs standalone, in a JVM of its own, so the sink's classpath stays apart from
+  Xolve's. It is the newest that Iceberg 1.12's sink, built against 3.9, runs on
+  ([4.4 isn't](NOTES.md#waiting-on-other-projects)).
 * **The sink:** Apache Iceberg's own (`IcebergSinkConnector`, 1.12.0), with:
   * a Hadoop catalog;
   * an auto-created table, partitioned by region;
@@ -4832,13 +4833,15 @@ Three of these read the files for each query, as Xolve does; the two that keep c
 compiles its kernels: 0.2 to 0.8 s here, and 2.9 s for q3. They are kept on disk for the next JVM (`~/.cache/jitsql`).
 
 **When the GPU's memory runs out**, the query is Xolve's. `-Dtornado.device.memory=8GB`, as in the timings, gives jitSQL more than TornadoVM's 4 GB; with 1 GB, most of these queries found no room, and
-all the answers were right. A query that has failed is never given to jitSQL again, and had to be so with TornadoVM 8.3.0 (8.3.1 mends it): on Metal, a plan that found no room throws an exception the
-first time, and the next time it is run the JVM crashes ([what Xolve is waiting for](NOTES.md#waiting-on-other-projects)).
+all the answers were right. Room comes back as other work leaves the device, so jitSQL is given the query again, from 10 seconds after it failed. Until TornadoVM 8.3.1 it never was: on Metal, running
+such a plan a second time crashed the JVM. The pause is there because jitSQL's streamed run stops at the first batch that fails while another may still be on its way through the GPU, and that
+one adds its sums to the totals of whatever run of the query is on by then. None was seen to, in six JVMs that tried again at once, but the answers are promised to the last bit. The pause also means
+that a query that never fits costs a failed run now and then, not each time. `./gradlew :xolve-jitsql:jitsqlMemoryGpu` fills the GPU, and empties it, to check all this.
 
 `JitsqlEngineTest` runs each query with jitSQL and without, and wants the same rows: 250 random ones each time (`-Prandom=3000 -Pseed=1` for others). Of 3,000, jitSQL did 2,383 and Xolve the rest, and the answers agreed on every
 one that could be compared: Xolve by itself refuses 29, such as products that might pass 64 bits by their types alone. What they found:
 * in jitSQL: an inner join whose key repeats on both sides failed the first time, as it should, and the second time left rows out without a word
-  (mended there since). So a query that has failed here is never given to it again;
+  (mended there since). So a query that has failed here for any reason but room is never given to it again;
 * in Xolve SQL: a condition on one side of a join, used above it, failed (TPC-H's q14), and so did a join with a side that can have no rows. Both are mended.
 
 The module needs JDK 25, and jitSQL in `~/.m2` (its `build.gradle` says how), so it is only built where that is there, and isn't published. jitSQL was made with Calcite 1.36, and runs here with 1.42.

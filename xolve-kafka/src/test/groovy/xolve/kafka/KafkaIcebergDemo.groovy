@@ -231,14 +231,8 @@ class KafkaIcebergDemo {
             iceberg.control.topic=control-iceberg
             iceberg.control.commit.interval-ms=5000
             """.stripIndent()
-        work.resolve('log4j.properties').toFile().text = '''\
-            log4j.rootLogger=INFO, stdout
-            log4j.appender.stdout=org.apache.log4j.ConsoleAppender
-            log4j.appender.stdout.layout=org.apache.log4j.PatternLayout
-            log4j.appender.stdout.layout.ConversionPattern=[%d] %p %m (%c)%n
-            '''.stripIndent()
         println "starting Kafka Connect (standalone) with Apache Iceberg's sink, log in ${work.resolve('connect.log')}"
-        new ProcessBuilder(System.getProperty('xolve.connect.java'), "-Dlog4j.configuration=${work.resolve('log4j.properties').toUri()}".toString(),
+        new ProcessBuilder(System.getProperty('xolve.connect.java'), '-Dorg.slf4j.simpleLogger.showDateTime=true', '-Dorg.slf4j.simpleLogger.dateTimeFormat=yyyy-MM-dd HH:mm:ss,SSS',
                 '-cp', System.getProperty('xolve.connect.cp'), 'org.apache.kafka.connect.cli.ConnectStandalone',
                 work.resolve('worker.properties').toString(), work.resolve('iceberg-sink.properties').toString())
                 .redirectErrorStream(true).redirectOutput(work.resolve('connect.log').toFile()).start()

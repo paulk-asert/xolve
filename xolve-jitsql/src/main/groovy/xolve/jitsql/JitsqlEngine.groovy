@@ -62,6 +62,8 @@ class JitsqlEngine implements AggregateEngine, AutoCloseable {
     private static final int QUERIES = 64, ENGINES = 8
     /** a query that has given more groups than this is Xolve's from then on: jitSQL makes objects of each */
     static final int MOST_GROUPS = 250_000
+    /** how long a query that found no room on the GPU is Xolve's, before jitSQL may try it again */
+    static final long PAUSE_MS = 10_000
 
     final Engine.Mode mode
     private final Options options
@@ -70,7 +72,7 @@ class JitsqlEngine implements AggregateEngine, AutoCloseable {
 
     /**
      * {@code mode}: CPU reads the files for each query, STREAMED does so for the GPU, and the RESIDENT ones keep the columns a query has read in memory.
-     * A query that finds no room on the GPU is Xolve's: {@code -Dtornado.device.memory=8GB} gives it more than TornadoVM's 4 GB.
+     * A query that finds no room on the GPU is Xolve's, and jitSQL's again if there is room later: {@code -Dtornado.device.memory=8GB} gives it more than TornadoVM's 4 GB.
      */
     JitsqlEngine(Object mode = Engine.Mode.CPU, Options options = Options.defaults()) {
         this.mode = mode instanceof Engine.Mode ? (Engine.Mode) mode : Engine.Mode.valueOf(mode.toString().toUpperCase(Locale.ROOT))
@@ -86,7 +88,7 @@ class JitsqlEngine implements AggregateEngine, AutoCloseable {
         def sums = new Sums(request)
         def plan = JitsqlCalcite.normalize(sums.aggregate)
         Prepared query = opened(gate, tables, stamps).query(plan)
-        if (query.failed != null) throw Gate.no("failed the last time: $query.failed")
+        query.failed?.refuse()
         if (query.groups > MOST_GROUPS) throw Gate.no(String.format(Locale.ROOT, '%,d groups the last time', query.groups))
         new Work() {
             String describe() { "jitSQL ($mode) does the GROUP BY and what is under it".toString() }
@@ -175,13 +177,13 @@ class JitsqlEngine implements AggregateEngine, AutoCloseable {
         synchronized Prepared query(RelNode plan) {
             String key = RelOptUtil.toString(plan)
             def found = queries.get(key)
-            if (found == null) {
+            if (found == null || found instanceof Failure && ((Failure) found).over()) {
                 List<String> refused = []
                 def rows = JitsqlCalcite.prepareWhole(engine, mode, plan, repeats, refused, false)
-                found = rows == null ? refused.join('; ') : new Prepared(rows)
+                found = rows == null ? new Failure(refused.join('; '), '') : new Prepared(rows)
                 queries.put(key, found)
             }
-            if (found instanceof String) throw Gate.no(found)
+            if (found instanceof Failure) ((Failure) found).refuse()
             (Prepared) found
         }
 
@@ -193,25 +195,45 @@ class JitsqlEngine implements AggregateEngine, AutoCloseable {
     private static final class Prepared {
         private final Supplier<List<Object[]>> query
         volatile int groups
-        /**
-         * why it failed, if it has: it must not be run again. With TornadoVM 8.3.0 on Metal, a plan that found no room on the device ends the JVM
-         * when it is next run; and a join whose keys weren't unique left out rows, the second time (until jitSQL's pull request 1)
-         */
-        volatile String failed
+        /** the last run's failure, if it failed: whether it may be run again, and when, is for that to say */
+        volatile Failure failed
 
         Prepared(Supplier<List<Object[]>> query) { this.query = query }
 
-        List<Object[]> rows() {
-            if (failed != null) throw Gate.no(failed)
+        /** one run at a time, as jitSQL has it too: whoever waited for a run that failed doesn't start another */
+        synchronized List<Object[]> rows() {
+            failed?.refuse()
             try {
                 def rows = query.get()
+                failed = null
                 groups = rows.size()
                 rows
             } catch (RuntimeException e) {
-                failed = (e.message ?: e.toString()).readLines()[0].replaceAll(/\x1b\[\d*m/, '')          // (TornadoVM colours some)
+                failed = new Failure(e.message ?: e.toString(), 'failed the last time: ')
                 throw e
             }
         }
+    }
+
+    /**
+     * Why jitSQL didn't run a query. For most reasons it never will: a join whose keys weren't unique would fail every time. Room on the GPU comes and goes,
+     * so a query that found none is tried again, but not at once. jitSQL gives up on a run at its first batch that fails, with another perhaps still on its way
+     * through the GPU, and that one adds its sums to the totals of whatever run is on by then. (And one that never fits then fails now and then, not each time.)
+     */
+    @CompileStatic
+    private static final class Failure {
+        private final String why
+        private final boolean room
+        private final long at = System.nanoTime()
+
+        Failure(String message, String before) {
+            room = message =~ /Unable to allocate \d+ bytes/                       // TornadoOutOfMemoryException's: a refusal has only its message
+            why = before + message.readLines()[0].replaceAll(/\x1b\[\d*m/, '')      // (TornadoVM colours some)
+        }
+
+        boolean over() { room && System.nanoTime() - at >= PAUSE_MS * 1_000_000L }
+
+        void refuse() { if (!over()) throw Gate.no(why) }
     }
 
     /**

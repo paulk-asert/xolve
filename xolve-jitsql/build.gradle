@@ -77,3 +77,13 @@ tasks.register('jitsqlBench', JavaExec) {
     jvmArgs(jvmFlags + ['-Xmx12g', '-Dtornado.device.memory=8GB'])
     args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
 }
+
+// a GPU without room, and then with some: queries go to Xolve, and back
+tasks.register('jitsqlMemoryGpu', JavaExec) {
+    group = 'verification'
+    description = 'Checks that a query that finds no room on the GPU is Xolve\'s, and jitSQL\'s again once there is room'
+    mainClass = 'xolve.jitsql.JitsqlMemoryGpu'
+    classpath = sourceSets.test.runtimeClasspath + configurations.tornadoRuntime
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+    jvmArgs(jvmFlags + ['-Xmx4g', '-Dtornado.device.memory=1GB'])
+}
