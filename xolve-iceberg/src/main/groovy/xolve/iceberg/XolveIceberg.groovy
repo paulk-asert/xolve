@@ -64,8 +64,8 @@ import java.util.function.Function
  *   new XolveSql().table('sales', sales.sqlTable())        // SQL, with pruning from WHERE
  * </pre>
  * Rows deleted by position are left out by the scan: deletion vectors (format v3) and position delete
- * files (v2), which Iceberg's own loader reads. Refused, with the reason, rather than read wrongly:
- * data files with equality deletes, and files that aren't Parquet.
+ * files (v2), which Iceberg's own loader reads. So are those deleted by value ({@link EqualityDeletes}),
+ * once their positions are found. Refused, with the reason, rather than read wrongly: files that aren't Parquet.
  * <p>
  * Columns are found by field id, as Iceberg's specification says ({@link FieldIdFormat}), so a table
  * whose schema has changed reads as Iceberg reads it: renamed, reordered, dropped and added columns,
@@ -103,7 +103,7 @@ class XolveIceberg {
         Schema schema
         /** how the files are read: by field id, in that schema */
         FieldIdFormat format
-        /** the files with deleted rows: what says which (a deletion vector, or position delete files) */
+        /** the files with deleted rows: what says which (a deletion vector, or position and equality delete files) */
         Map<Path, Set<String>> deletes
         String toString() { "${files.size()} of $total data file(s)${deletes ? ", ${deletes.size()} with deleted rows" : ''}${pruning != Expressions.alwaysTrue() ? ", pruned by $pruning" : ''}${snapshotId != null ? " at snapshot $snapshotId" : ''}" }
     }
@@ -122,25 +122,27 @@ class XolveIceberg {
         scan.planFiles().withCloseable { tasks -> tasks.each { total++ } }
         Map<Path, Map<Integer, Object>> files = [:]
         Map<Path, List<DeleteFile>> deletes = [:]
+        Map<Path, FileScanTask> byValue = [:]
         Map<Path, String> locations = [:]        // as the table has them, which is how delete files name them
         scan.filter(pruning).planFiles().withCloseable { tasks ->
             for (FileScanTask task : tasks) {
                 if (task.file().format() != FileFormat.PARQUET) throw new RexToXolve.Refused("${task.file().location()} is ${task.file().format()}, not Parquet")
-                def equality = task.deletes().findAll { it.content() != FileContent.POSITION_DELETES }
-                if (equality) {
-                    throw new RexToXolve.Refused("${task.file().location()} has ${equality.size()} equality delete file(s): only deletes by position are supported " +
-                            "(compacting the table's data files applies them)")
-                }
                 def path = pathOf(task.file().location())
                 files[path] = partitionValues(task)
                 locations[path] = task.file().location()
                 if (task.deletes()) deletes[path] = task.deletes()
+                if (task.deletes().any { it.content() == FileContent.EQUALITY_DELETES }) byValue[path] = task
             }
         }
         FieldIdFormat format = null
         if (toRead) {
-            format = new FieldIdFormat(columns(schema), nameMapping(), files,
-                    deletes.collectEntries { Path f, List<DeleteFile> d -> [f, deletedRows(locations[f], d)] } as Map<Path, BitSet>)
+            Map<Path, BitSet> deleted = [:]
+            deletes.each { Path f, List<DeleteFile> d ->
+                def positions = d.findAll { it.content() == FileContent.POSITION_DELETES }
+                deleted[f] = positions ? deletedRows(locations[f], positions) : new BitSet()
+            }
+            if (byValue) new EqualityDeletes(table).positions(byValue).each { Path f, BitSet rows -> deleted[f] = deleted[f] | rows }
+            format = new FieldIdFormat(columns(schema), nameMapping(), files, deleted)
             checkColumns(files.keySet(), format)
         }
         new Planned(files: files.keySet().toList(), total: total, pruning: pruning, snapshotId: snapshotId, schema: schema, format: format,

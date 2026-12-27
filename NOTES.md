@@ -417,6 +417,10 @@ roadmap item 11 has what Xolve would need.
   trailing slash, so the table's own location has to match it too.
 * *§5m: Iceberg's scans leave out column statistics* unless asked to keep them (`includeColumnStats`), so a test of the
   bounds a writer gave has to ask.
+* *§5m: Groovy's `or` for a `BitSet` isn't Java's.* Groovy's own `BitSet.or(BitSet)`, which is what `|` calls, returns a new
+  set, and it wins over Java's method of that name, which changes the one it is called on. So `a.or(b)` as a statement does nothing; `a = a | b` says it.
+* *§5m: an equality delete's key inside a struct* has to be given to Iceberg's `DeleteFilter` (1.12) with the column it is in: left to add
+  the fields a projection lacks, it adds the inner one as if it were a column (a TODO there).
 * *§5p: OpenDAL's Java binding starts threads that aren't daemons*, so a program that has used an object store
   doesn't end when its `main` does; the Druid demo calls `System.exit`.
 * *§5zze: Druid's Iceberg extension can't read S3 as it comes.* It has Hadoop's S3A, which needs the AWS SDK's S3 client
@@ -491,6 +495,12 @@ Answers that were wrong, and things that were refused or slow, with the day they
   * *§5c:* jitNN is on Maven Central (0.3.0), so `xolve-jitnn` is always built, and tested in CI. It runs on JDK 25, as before; the core stays on 21.
   * *Versions held back:* datasketches-java stays at 6.2.0, Spark 4.3's (9 is compiled for JDK 25); `xolve-gluten` at Spark 4.2.0, which Gluten 1.8's bundle is
     for; Kafka at 4.3.2, not 4.4 (below); Flink at the `gpu-offload` fork, as 2.4.0 hasn't its accelerator interface.
+* **28 December 2026**
+  * *§5m:* Iceberg tables partitioned by days, buckets and Iceberg's other transforms can be written, and made (`partitionBy: ['day(ts)']`); before, both were refused.
+  * *§5m:* a table with equality deletes is read, without the rows they name; before, it was refused.
+  * *§5m:* a write with a file open for each of many partitions took 2 MB of heap for each, and an hour-partitioned table ran out of it.
+  * *§5m:* the first write to a new table on the local disk failed, as nothing had made its `data` directory.
+  * *§5m:* `PolarisTest` is run against Polaris 1.10.0 (25 December), which needed no change here.
 
 ## Waiting on other projects
 

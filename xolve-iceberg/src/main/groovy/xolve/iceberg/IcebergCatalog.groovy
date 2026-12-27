@@ -95,17 +95,15 @@ class IcebergCatalog implements TableCatalog, Closeable {
     IcebergWrites.Appended append(Map<String, Object> options = [:], String name, xolve.Query query) { load(name).append(options, query) }
 
     /**
-     * A new table with the query's columns, and its rows. {@code partitionBy}: columns whose values make its partitions;
-     * {@code properties}: the table's. The other options are {@link #append}'s.
+     * A new table with the query's columns, and its rows. {@code partitionBy}: what makes its partitions, each a column
+     * or one of Iceberg's transforms of one, {@code day(ts)} or {@code bucket(16, id)} ({@link IcebergWrites#specOf}); {@code properties}: the table's. The other options are {@link #append}'s.
      */
     IcebergWrites.Appended create(Map<String, Object> options = [:], String name, xolve.Query query) {
         def opts = new LinkedHashMap<String, Object>(options)
         def by = (List<String>) opts.remove('partitionBy') ?: []
         def properties = (Map<String, String>) opts.remove('properties') ?: [:]
         def schema = IcebergWrites.schemaOf(query)
-        def spec = org.apache.iceberg.PartitionSpec.builderFor(schema)
-        by.each { spec.identity(it) }
-        catalog.createTable(TableIdentifier.parse(name), schema, spec.build(), properties)
+        catalog.createTable(TableIdentifier.parse(name), schema, IcebergWrites.specOf(schema, by), properties)
         append(opts, name, query)
     }
 

@@ -1041,8 +1041,14 @@ the CPU.
 * **Rows deleted by position are left out by the scan:** deletion vectors (format v3) and position
   delete files (v2). Iceberg's own loader reads them, when the table is planned, into a bitmap of row
   positions for each data file (`FieldIdFormat.deletedRows`).
-* **Refused, with the reason, rather than read wrongly:** data files with equality deletes (which name
-  values, not positions), and files that aren't Parquet.
+* **So are rows deleted by value** (`EqualityDeletes`): equality deletes, "the rows whose id is 7", as Flink's upserts
+  write them. When the table is planned, the key columns, and no others, of each data file they apply to are read by
+  Iceberg's own reader, and Iceberg's own filter says which rows are meant, so how NULLs, NaN and widened types compare is
+  Iceberg's. The rows' positions go into the same bitmap, and the scan does the rest. Delete files usually apply to many
+  data files, so each is read once for a plan. Data files are done side by side, one a core. A key may be of several
+  columns, may be inside a struct or in the file's metadata alone (a partition's value), and may have been renamed,
+  widened or dropped since.
+* **Refused, with the reason, rather than read wrongly:** files that aren't Parquet.
 
 **Deleted rows leave in the scan, not in a mask.** The plan was a bitmap that kernels read, like the
 selection a filter writes. But a selection on the scan's batches is a rule every reader of them must
@@ -1097,6 +1103,18 @@ about 10 long.
 
 Reading the deletion vectors is part of loading the table, for Xolve, and isn't in its times.
 
+Rows deleted by value, by id in 10 equality delete files (`equality=0.1`; best of 10, with the loading apart, as finding
+the rows is part of it):
+
+| rows deleted | loading the table | all partitions | Iceberg's reader | two partitions | Iceberg's reader |
+|---|---|---|---|---|---|
+| none | 29 ms | 40 ms | 904 ms | 11 ms | 292 ms |
+| 1% | 107 ms | 49 ms | 1,384 ms | 15 ms | 430 ms |
+| 10% | 127 ms | 58 ms | 1,565 ms | 16 ms | 432 ms |
+
+Iceberg's reader finds the rows again for each query; Xolve once for each time the table is loaded, which with a catalog is
+once for each new snapshot.
+
 **Tables of a catalog** (`IcebergCatalog`): Apache Polaris, or any catalog with Iceberg's REST API, or one of Iceberg's
 own (Hive, JDBC, Glue) once opened.
 
@@ -1133,12 +1151,20 @@ new XolveSql().catalog('lake', lake).execute('SELECT region, COUNT(*) FROM lake.
 
 ```groovy
 lake.create('shop.daily', query, partitionBy: ['region'])     // a new table with the query's columns
+lake.create('shop.events', query, partitionBy: ['day(ts)', 'bucket(16, id)'])     // or by Iceberg's transforms
 lake.append('shop.sales', query, parallel: 4)                 // or one that is there
 ```
 
 * The query runs as `Query.write` runs it (§5v): split into runs of row groups, written side by side, a GROUP BY by one
-  writer. Each writer has a Parquet file open for each partition its rows are in (a table partitioned by its columns'
-  values; one partitioned by days, buckets and so on is refused for now), and starts another after `rowsPerFile`.
+  writer. Each writer has a Parquet file open for each partition its rows are in, and starts another after `rowsPerFile`.
+* **A table can be partitioned by its columns' values or by any of Iceberg's transforms** (year, month, day, hour, bucket,
+  truncate). Iceberg's own functions make each row's partition, so a bucket's hash is the one other engines look for.
+  Writing 16M rows takes as long by `bucket(8, id)` as by a column of 8 values: about 1.0 s against 0.9.
+* **Many files open at once take little memory each.** Days or hours make hundreds of partitions, and Parquet's writer has
+  buffers of a megabyte or two for each file (one to compress a page in, one for the stream). The files of one writer share
+  their compressors (`ParquetBatchWriter.SharedCodecs`), and a stream's buffer grows with what is written: 28 KB for a new
+  file, from 2 MB. The rows themselves are still in memory until their row group is written, so for very many partitions
+  with much in each, a lower `parallel` or `rowGroupBytes` helps.
 * The files are where the table's location provider puts them, written with the table's keys, and carry the table's
   field ids. Iceberg reads each footer back for the statistics its metadata keeps, so a later query is pruned as one
   over Iceberg's own files is. Then one commit; nothing is seen before it, and if anything fails, the files written go.
@@ -1148,11 +1174,14 @@ lake.append('shop.sales', query, parallel: 4)                 // or one that is 
 
 `IcebergWriteTest` writes through the in-JVM catalog and S3 above and reads back with Iceberg's own reader, which knows
 nothing of Xolve: a new partitioned table (each file in its partition, with its columns' bounds, so a query of one region
-reads its files only), an append to a table with a column left out, rows split across files and writers, an aggregate,
+reads its files only), every transform over every type it takes (each file's rows read back, and their partition made by
+Iceberg; NULLs, and moments before 1970), an append to a table with a column left out, rows split across files and writers, an aggregate,
 string partitions, and the refusals: a wrong type, a missing column, an unknown one, a NULL in a required column, a key
 that may only read, and a commit the catalog refuses, none of which leaves a file behind. Dropping the field ids, the
 clean-up, the NULL check or the routing to partitions each makes it fail. `PolarisTest` writes a partitioned table through
-Polaris too, and a principal that may only read a table is refused an append to it.
+Polaris too, one by buckets, deletes rows by value, and a principal that may only read a table is refused an append to it.
+`EqualityDeletesTest` compares every cell with Iceberg's reader: rows deleted and added again, keys of several columns with
+NULLs, beside position deletes and deletion vectors, by partition, at older snapshots and after schema changes.
 
 <!-- Drawn from docs/img/catalog-keys.json: docs/img/slim-archify.py says how to redraw it -->
 <picture>
@@ -1172,20 +1201,19 @@ in the same account, a Blob name for another account, a bucket whose name begins
 container of the same name each read as itself. Dropping the account check, the renewal, or the account from a file
 system's name each makes it fail. Polaris can only make GCS and Azure tokens with a real account, so those two aren't run
 against Polaris itself.
-`PolarisTest` does it against Apache Polaris 1.9.1 itself, with RustFS as its S3, both on localhost with made-up keys:
+`PolarisTest` does it against Apache Polaris 1.10.0 itself, with RustFS as its S3, both on localhost with made-up keys:
 a principal that may read one table reads it and is refused the others, and its keys don't write.
 
 ```
-polaris-bin-1.9.1/bin/server           # with POLARIS_BOOTSTRAP_CREDENTIALS=POLARIS,root,s3cr3t, and AWS_ACCESS_KEY_ID and so on as RustFS has them
+polaris-bin-1.10.0/bin/server          # with POLARIS_BOOTSTRAP_CREDENTIALS=POLARIS,root,s3cr3t, and AWS_ACCESS_KEY_ID and so on as RustFS has them
 rustfs /tmp/data                       # with RUSTFS_ACCESS_KEY, RUSTFS_SECRET_KEY and RUSTFS_ADDRESS=127.0.0.1:19000, then a bucket xolve-lake
 ./gradlew :xolve-iceberg:test --tests '*PolarisTest' -Dxolve.polaris=http://127.0.0.1:8181 -Dxolve.polaris.s3=http://127.0.0.1:19000
 ```
 
-**Not done:** equality deletes, columns of
+**Not done:** columns of
 types the scan doesn't decode (nested and binary ones: left out of SQL tables, refused when
 a query reads one), Azure's shared keys (`adls.auth.shared-key`, which a catalog gives rarely; a table with them is
-refused), writing to tables partitioned by a transform (days, buckets) or with
-a sort order, overwriting (an `INSERT OVERWRITE` or a `MERGE`), SQL's `INSERT INTO`, and
+refused), writing in a table's sort order, a limit on the files a write has open, overwriting (an `INSERT OVERWRITE` or a `MERGE`), SQL's `INSERT INTO`, and
 Polaris's generic tables (Paimon, Delta, Parquet), for which it hands out no keys.
 
 ## 5n. Built: Apache DataFusion Java as a peer engine (`xolve-datafusion/`)
@@ -5128,8 +5156,8 @@ builds on.
 11. **Iceberg, toward v4 column updates** (§5m), in this order:
     1. ~~reading columns by field id (schema evolution, and needed for column files)~~: built (§5m);
     2. ~~v3 deletion vectors~~: built, with v2 position deletes (§5m). The scan drops the rows, rather
-       than kernels reading a mask. Equality deletes are still refused, but a v4 column update folds earlier
-       deletes, those included, into the file's deletion vector;
+       than kernels reading a mask, and v2's equality deletes are found as positions for it. A v4 column update folds
+       earlier deletes, those included, into the file's deletion vector;
     3. reading v4 column files. A column file holds every row of its base file, in order, so
        stitching is substituting the column's buffer, with no copy where row groups line up and
        batches cut at both files' boundaries where they don't. Row-group pruning (§5w) must use

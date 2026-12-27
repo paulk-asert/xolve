@@ -15,13 +15,22 @@
  */
 package xolve.iceberg
 
+import org.apache.hadoop.conf.Configuration
+import org.apache.iceberg.PartitionKey
+import org.apache.iceberg.PartitionSpec
+import org.apache.iceberg.Schema
 import org.apache.iceberg.Table
 import org.apache.iceberg.catalog.Namespace
 import org.apache.iceberg.catalog.TableIdentifier
 import org.apache.iceberg.data.IcebergGenerics
+import org.apache.iceberg.data.InternalRecordWrapper
 import org.apache.iceberg.data.Record
+import org.apache.iceberg.data.parquet.GenericParquetReaders
 import org.apache.iceberg.exceptions.ForbiddenException
+import org.apache.iceberg.hadoop.HadoopTables
+import org.apache.iceberg.parquet.Parquet
 import org.apache.iceberg.parquet.ParquetUtil
+import org.apache.iceberg.types.Types
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -32,6 +41,10 @@ import xolve.io.SalesData
 import xolve.sql.XolveSql
 
 import java.nio.file.Path
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.util.function.Function
 
 import static org.junit.jupiter.api.Assertions.assertThrows
 import static xolve.ops.HashAggregate.count
@@ -175,5 +188,81 @@ class IcebergWriteTest {
         def footer = ParquetUtil.fileMetrics(table.io().newInputFile(file.location()), org.apache.iceberg.MetricsConfig.forTable(table))
         assert footer.valueCounts().keySet() == table.schema().columns()*.fieldId() as Set
         assert read(table).size() == done.rows
+    }
+
+    /**
+     * Every kind of transform, of every type: each file's rows are of its partition, as Iceberg's own transforms have it.
+     * By the hour there are hundreds of files open at once, more than fit if each has buffers of its own.
+     */
+    @Test
+    void partitionsByTransforms() {
+        def schema = new Schema(Types.NestedField.required(1, 'id', Types.IntegerType.get()), Types.NestedField.optional(2, 's', Types.StringType.get()),
+                Types.NestedField.optional(3, 'd', Types.DateType.get()), Types.NestedField.optional(4, 'ts', Types.TimestampType.withoutZone()),
+                Types.NestedField.optional(5, 'at', Types.TimestampType.withZone()), Types.NestedField.optional(6, 'n', Types.LongType.get()))
+        def t = new HadoopTables(new Configuration()).create(schema, PartitionSpec.unpartitioned(), [:], dir.resolve('source').toString())
+        SchemaEvolutionTest.append(t, 0, 1_000)                 // a third of the values NULL
+        // and moments before 1970, whose day is the one before, not the one after
+        SchemaEvolutionTest.append(t, 1_000, 3, schema, [d: LocalDate.of(1969, 12, 31), ts: LocalDateTime.of(1969, 12, 31, 23, 59, 59, 999_999_000), at: OffsetDateTime.parse('1969-12-31T00:00:00Z'), n: -1L])
+        def want = SchemaEvolutionTest.iceberg(t)
+        int i = 0
+        [['day(ts)'], ['months(ts)', 'bucket(4, id)'], ['year(d)', 'truncate(2, s)'], ['month(d)'], ['day(d)'], ['hour(at)'], ['days(at)', 'bucket(3, s)'], ['bucket(5, n)', 's'],
+         ['truncate(1000, n)'], ['Bucket( 7 , ts )'], ['year(at)', 'truncate(10, id)']].each { List<String> by ->
+            String name = "shop.t${i++}"
+            def done = lake.create(name, XolveIceberg.load(t.location()).query(), partitionBy: by, parallel: 2)
+            assert done.rows == 1_003
+            def table = lake.load(name).table
+            assert SchemaEvolutionTest.iceberg(table) == want
+            checkPartitions(table)
+            filesAreWhereTheMetadataSays(table)
+            assert SchemaEvolutionTest.xolve(lake.load(name).query()) == want
+        }
+        def days = lake.load('shop.t0'), planned = days.plan(xolve.expr.ExprParser.parse("ts >= timestamp('2026-02-03 00:00:00') && ts < timestamp('2026-02-04 00:00:00')"))
+        assert planned.total > 100 && planned.files.size() == 1
+        // and one more append, to the table that is there
+        lake.append('shop.t0', XolveIceberg.load(t.location()).query('id < 100'))
+        days = lake.load('shop.t0')
+        checkPartitions(days.table)
+        assert SchemaEvolutionTest.iceberg(days.table).size() == 1_103
+    }
+
+    /** reads each file and has Iceberg make its rows' partition */
+    private static void checkPartitions(Table table) {
+        def key = new PartitionKey(table.spec(), table.schema())
+        def wrapper = new InternalRecordWrapper(table.schema().asStruct())
+        table.newScan().planFiles().withCloseable { it.toList() }.each { task ->
+            def file = task.file()
+            int rows = 0
+            Parquet.read(table.io().newInputFile(file.location())).project(table.schema()).createReaderFunc({ GenericParquetReaders.buildReader(table.schema(), it) } as Function).build().withCloseable { records ->
+                records.each { Record r ->
+                    key.partition(wrapper.wrap(r))
+                    table.spec().fields().size().times { int p -> assert key.get(p, Object)?.toString() == file.partition().get(p, Object)?.toString() }
+                    rows++
+                }
+            }
+            assert rows == file.recordCount() && rows > 0
+        }
+    }
+
+    @Test
+    void aPartitionFieldThatWasDropped() {
+        def schema = new Schema(Types.NestedField.required(1, 'id', Types.IntegerType.get()), Types.NestedField.optional(2, 'category', Types.StringType.get()))
+        def id = TableIdentifier.parse('shop.v1')
+        def table = lake.catalog.createTable(id, schema, PartitionSpec.builderFor(schema).identity('category').bucket('id', 4).build(), ['format-version': '1'])
+        table.updateSpec().removeField('category').commit()
+        assert lake.load('shop.v1').table.spec().fields()*.transform()*.isVoid() == [true, false]       // format v1 keeps it, always NULL
+        lake.append('shop.v1', source().project(id: 'id'))
+        assert read(table)*.id.sort() == sales*.id.sort()
+        checkPartitions(table)
+    }
+
+    @Test
+    void partitionsThatMakeNoSense() {
+        def q = source().project(id: 'id', price: 'price', category: 'category')
+        def refusal = { List by -> assertThrows(Exception) { lake.create('shop.no', q, partitionBy: by) }.message }
+        assert refusal(['week(id)']).contains('week(id): a table is partitioned by')
+        assert refusal(['bucket(id)']).contains('bucket takes a number and a column')
+        assert refusal(['bucket(id, 4)']).contains('bucket takes a number and a column')
+        assert refusal(['day(category)']) && refusal(['bucket(4, price)']) && refusal(['day(nothing)']) && refusal(['nothing'])
+        assert !lake.tables(['shop']).contains('no')
     }
 }

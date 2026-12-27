@@ -26,6 +26,7 @@ import org.apache.arrow.vector.Float4Vector
 import org.apache.arrow.vector.Float8Vector
 import org.apache.arrow.vector.IntVector
 import org.apache.arrow.vector.TimeStampVector
+import org.apache.arrow.vector.VarBinaryVector
 import org.apache.arrow.vector.VarCharVector
 import org.apache.arrow.vector.types.FloatingPointPrecision
 import org.apache.arrow.vector.types.pojo.ArrowType
@@ -41,18 +42,24 @@ import org.apache.iceberg.StructLike
 import org.apache.iceberg.Table
 import org.apache.iceberg.data.GenericRecord
 import org.apache.iceberg.parquet.ParquetUtil
+import org.apache.iceberg.transforms.Transform
 import org.apache.iceberg.types.Type
 import org.apache.iceberg.types.Types
+import org.apache.iceberg.util.SerializableFunction
 import xolve.Query
 import xolve.exec.Backend
 import xolve.io.ParquetBatchWriter
+import xolve.io.XolvePaths
 import xolve.memory.DeviceBatch
 import xolve.memory.DeviceColumn
 import xolve.ops.Operator
 
+import java.nio.ByteBuffer
+import java.nio.file.Files
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.regex.Pattern
 
 /**
  * A query's rows into an Iceberg table, as one new snapshot: Parquet files with the table's field ids, in its partitions,
@@ -60,8 +67,8 @@ import java.util.concurrent.Executors
  * <p>
  * The query's columns are the table's by name. Each must have the column's type: a DOUBLE isn't written into a FLOAT
  * column, nor a BIGINT into an INT one, without a word (a cast in the query says so). An optional column the query
- * doesn't give is NULL; a required one has to be given, and a NULL in it is refused. A table partitioned by its columns'
- * values (identity) is written a file per partition; one partitioned by days, buckets or the like is refused for now.
+ * doesn't give is NULL; a required one has to be given, and a NULL in it is refused. A partitioned table is written a
+ * file per partition, by its columns' values or by what Iceberg's own transforms make of them (days, buckets and so on).
  */
 @CompileStatic
 class IcebergWrites {
@@ -95,10 +102,6 @@ class IcebergWrites {
         long rowsPerFile = opts.containsKey('rowsPerFile') ? ((Number) opts.remove('rowsPerFile')).longValue() : Long.MAX_VALUE
         def unknown = opts.keySet() - ['compression', 'rowGroupBytes']
         if (unknown) throw new IllegalArgumentException("unknown options $unknown (parallel, rowsPerFile, compression, rowGroupBytes)")
-        def spec = table.spec()
-        def notIdentity = spec.fields().findAll { !it.transform().isIdentity() }
-        if (notIdentity) throw new UnsupportedOperationException("${table.name()} is partitioned by ${notIdentity*.toString().join(', ')}: only by a column's values, for now")
-
         List<Query> parts = query.slices(parallel)
         List<DataFile> written = Collections.synchronizedList([])
         try {
@@ -128,7 +131,39 @@ class IcebergWrites {
         new Appended(written*.location(), (long) (written.sum(0L) { DataFile f -> f.recordCount() } as long), table.currentSnapshot()?.snapshotId(), System.nanoTime() - start)
     }
 
-    /** a table, with the query's columns as they are, partitioned by those named */
+    private static final Pattern TRANSFORM = ~/(?i)\s*(\w+)\s*\(\s*(.+?)\s*\)\s*/
+
+    /**
+     * How a new table is partitioned: by columns, or as {@code day(ts)}, {@code bucket(16, id)} and so on, as Iceberg's
+     * documentation and Spark's SQL write them ({@code year}, {@code month}, {@code day} and {@code hour}, or their
+     * plurals; {@code bucket} and {@code truncate} with a number first). What can't be done to a column, Iceberg refuses.
+     */
+    static PartitionSpec specOf(Schema schema, List<String> partitionBy) {
+        def spec = PartitionSpec.builderFor(schema)
+        partitionBy.each { String by ->
+            def m = TRANSFORM.matcher(by)
+            if (schema.findField(by) != null || !m.matches()) {
+                spec.identity(by)
+                return
+            }
+            String name = m.group(1).toLowerCase(Locale.ROOT)
+            List<String> args = m.group(2).split(/\s*,\s*/, 2).toList()
+            boolean counted = name in ['bucket', 'truncate']
+            if (counted && (args.size() != 2 || !(args[0] ==~ /\d{1,9}/))) throw new IllegalArgumentException("$by: $name takes a number and a column, as in $name(16, id)")
+            switch (name) {
+                case 'year': case 'years': spec.year(args.join(',')); break
+                case 'month': case 'months': spec.month(args.join(',')); break
+                case 'day': case 'days': spec.day(args.join(',')); break
+                case 'hour': case 'hours': spec.hour(args.join(',')); break
+                case 'bucket': spec.bucket(args[1], args[0] as int); break
+                case 'truncate': spec.truncate(args[1], args[0] as int); break
+                default: throw new IllegalArgumentException("$by: a table is partitioned by a column, or its year, month, day, hour, bucket or truncate")
+            }
+        }
+        spec.build()
+    }
+
+    /** a table's schema, with the query's columns as they are */
     static Schema schemaOf(Query query, Backend backend = Query.backend('cpu')) {
         Map<String, Field> fields = null
         new RootAllocator().withCloseable { BufferAllocator a ->
@@ -182,11 +217,17 @@ class IcebergWrites {
                 Map<String, Object> options = new LinkedHashMap<>(opts)
                 options.fieldIds = columns.collectEntries { String name, Types.NestedField c -> [name, c.fieldId()] }
                 options.required = columns.findAll { it.value.required }*.key
-                // the query's column that each partition field reads
-                List<String> by = spec.fields().collect { PartitionField p -> columns.find { it.value.fieldId() == p.sourceId() }?.key }
-                spec.fields().eachWithIndex { PartitionField p, int i ->
-                    if (by[i] == null) throw new IllegalArgumentException("the table is partitioned by ${schema.findColumnName(p.sourceId())}, which the query doesn't give")
+                // the query's column that each partition field reads, and what makes the partition's value of one of its values
+                // (a void field, what a v1 table keeps of one dropped from its spec, is always NULL and reads none)
+                List<String> by = spec.fields().collect { PartitionField p -> p.transform().isVoid() ? null : columns.find { it.value.fieldId() == p.sourceId() }?.key }
+                List<SerializableFunction<Object, Object>> transforms = spec.fields().collect { PartitionField p ->
+                    p.transform().isVoid() || p.transform().isIdentity() ? null : ((Transform<Object, Object>) p.transform()).bind(schema.findType(p.sourceId()))
                 }
+                spec.fields().eachWithIndex { PartitionField p, int i ->
+                    if (by[i] == null && !p.transform().isVoid()) throw new IllegalArgumentException("the table is partitioned by ${schema.findColumnName(p.sourceId())}, which the query doesn't give")
+                }
+                def codecs = new ParquetBatchWriter.SharedCodecs()
+                options.codecs = codecs
                 Map<List<Object>, Open> open = [:]
                 def finish = { List<Object> key ->
                     def o = open.remove(key)
@@ -197,19 +238,23 @@ class IcebergWrites {
                     DeviceBatch b
                     while ((b = root.next()) != null) {
                         // the batch's selected rows, a list for each partition they are in
-                        Map<List<Object>, int[]> rows = [:]
-                        Map<List<Object>, Integer> counts = [:]
-                        def vectors = by.collect { String c -> b.vector(c) }
+                        Map<List<Object>, Rows> rows = [:]
+                        def vectors = by.collect { String c -> c == null ? null : b.vector(c) }
+                        int width = vectors.size()
                         for (int r = 0; r < b.rowCount; r++) {
                             if (!b.isSelected(r)) continue
-                            List<Object> key = vectors.collect { FieldVector v -> value(v, r) }
-                            int[] these = rows[key]
-                            if (these == null) { rows[key] = these = new int[b.rowCount]; counts[key] = 0 }
-                            int n = counts[key]
-                            these[n] = r
-                            counts[key] = n + 1
+                            List<Object> key = new ArrayList<Object>(width)
+                            for (int i = 0; i < width; i++) {
+                                FieldVector v = vectors[i]
+                                Object x = v == null ? null : value(v, r)
+                                def transform = transforms[i]
+                                key.add(x == null || transform == null ? x : transform.apply(x))
+                            }
+                            Rows these = rows.get(key)
+                            if (these == null) rows.put(key, these = new Rows())
+                            these.add(r)
                         }
-                        rows.each { List<Object> key, int[] these ->
+                        rows.each { List<Object> key, Rows these ->
                             def o = open[key]
                             if (o == null) {
                                 def partition = GenericRecord.create(spec.partitionType())
@@ -218,10 +263,12 @@ class IcebergWrites {
                                 // directory in the name (data//x.parquet), which other readers take as written
                                 String file = "${UUID.randomUUID()}.parquet"
                                 String location = spec.isPartitioned() ? provider.newDataLocation(spec, partition, file) : provider.newDataLocation(file)
-                                o = new Open(location, partition, new ParquetBatchWriter(path(table, location), fields, options))
+                                def at = path(table, location)
+                                if (XolvePaths.isLocal(at)) Files.createDirectories(at.parent)       // an object store has no directories to make
+                                o = new Open(location, partition, new ParquetBatchWriter(at, fields, options))
                                 open[key] = o
                             }
-                            o.writer.write(b, these, counts[key])
+                            o.writer.write(b, these.at, these.count)
                             if (o.writer.rows >= rowsPerFile) finish(key)
                         }
                     }
@@ -232,8 +279,22 @@ class IcebergWrites {
                         try { table.io().deleteFile(o.location) } catch (Throwable ignored) { }
                     }
                     throw t
+                } finally {
+                    codecs.close()
                 }
             }
+        }
+    }
+
+    /** the rows of a batch in one partition: as many as there are, since a batch can be in very many partitions */
+    @CompileStatic
+    private static class Rows {
+        int[] at = new int[16]
+        int count
+
+        void add(int row) {
+            if (count == at.length) at = Arrays.copyOf(at, count * 2)
+            at[count++] = row
         }
     }
 
@@ -275,6 +336,7 @@ class IcebergWrites {
         if (v instanceof BitVector) return ((BitVector) v).get(r) != 0
         if (v instanceof Float4Vector) return ((Float4Vector) v).get(r)
         if (v instanceof Float8Vector) return ((Float8Vector) v).get(r)
+        if (v instanceof VarBinaryVector) return ByteBuffer.wrap(((VarBinaryVector) v).get(r))
         throw new UnsupportedOperationException("a partition of ${v.class.simpleName}")
     }
 }

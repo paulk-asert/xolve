@@ -28,13 +28,14 @@ import java.nio.file.Path
  * SQL over an Iceberg table with Xolve, against Iceberg's own generic reader computing the same
  * answers in Groovy. Usage: IcebergDemo [rows=N] (per snapshot; two snapshots) [runs=N] [backend=cpu|gpu]
  * [deletes=0.1] (a format v3 copy with that share of its rows deleted, by deletion vectors)
+ * [equality=0.1] (a copy with that share of its rows deleted by id, in 10 equality delete files, as upserts leave them)
  */
 class IcebergDemo {
     static void main(String[] argv) {
         def opts = argv.collectEntries { String a -> def kv = a.split('=', 2); [kv[0], kv.length > 1 ? kv[1] : 'true'] }
         int rows = (opts.rows ?: '2000000') as int, runs = (opts.runs ?: '3') as int
-        double deletes = (opts.deletes ?: '0') as double
-        String location = Path.of("build/iceberg-sales-$rows${deletes > 0 ? "-deletes-$deletes" : ''}").toAbsolutePath().toString()
+        double deletes = (opts.deletes ?: '0') as double, equality = (opts.equality ?: '0') as double
+        String location = Path.of("build/iceberg-sales-$rows${deletes > 0 ? "-deletes-$deletes" : ''}${equality > 0 ? "-equality-$equality" : ''}").toAbsolutePath().toString()
         if (!new HadoopTables(new Configuration()).exists(location)) {
             print "Writing an Iceberg table (v2, partitioned by region, 2 snapshots of ${String.format('%,d', rows)} rows) ... "
             long t = System.nanoTime()
@@ -43,10 +44,18 @@ class IcebergDemo {
                 table.updateProperties().set('format-version', '3').commit()
                 RowDeletesTest.vectors(table, RowDeletesTest.dataFiles(table).withIndex().collectEntries { f, int i -> [f, RowDeletesTest.some(f, i, deletes)] })
             }
+            if (equality > 0) {
+                def random = new Random(1)
+                def ids = (0..<2 * rows).findAll { random.nextDouble() < equality }.collect { [it] }
+                table.updateSpec().removeField('region').commit()          // deletes of no partition are for all of them
+                ids.collate(Math.max(1, ids.size().intdiv(10))).each { EqualityDeletesTest.delete(table, ['id'], it) }
+            }
             printf '%.1f s%n', (System.nanoTime() - t) / 1e9d
         }
         def iceberg = XolveIceberg.load(location)
+        double planMs = (1..runs).collect { long t = System.nanoTime(); iceberg.sqlTable(); (System.nanoTime() - t) / 1e6d }.min()
         def sql = new XolveSql().table('sales', iceberg.sqlTable())
+        printf 'Loading the table for SQL: %.0f ms%n', planMs
         def backend = Query.backend((String) (opts.backend ?: 'cpu'))
 
         [['all partitions', 'SELECT region, COUNT(*) AS n, SUM(price * qty) AS revenue FROM sales WHERE qty IS NOT NULL GROUP BY region',

@@ -124,6 +124,16 @@ class PolarisTest {
         def dear = admin.load('shop.dear').table
         assert IcebergGenerics.read(dear).build().withCloseable { it.collect { it.getField('price') } }.size() == want.size()
         assert rows(sql, 'SELECT COUNT(*) FROM lake.shop.dear WHERE region = 2') == [[want.count { it.region == 2 } as long]]
+        // partitioned by a transform, and with rows since deleted by value
+        admin.create('shop.buckets', q.copy(), partitionBy: ['bucket(4, category)', 'region'])
+        assert admin.load('shop.buckets').table.spec().fields()*.transform()*.toString() == ['bucket[4]', 'identity']
+        assert rows(sql, 'SELECT COUNT(*) FROM lake.shop.buckets') == [[want.size() as long]]
+        def sold = admin.load('shop.sales').table
+        def gone = all.findAll { it.region == 3 }.take(10)*.id
+        EqualityDeletesTest.delete(sold, ['id'], gone.collect { [it] }, [region: 3])
+        assert rows(sql, 'SELECT COUNT(*) FROM lake.shop.sales WHERE region = 3') == [[(all.count { it.region == 3 } - 10) as long]]
+        assert rows(theirs, 'SELECT COUNT(*) FROM lake.shop.sales') == [[4990L]]
+        table.refresh()
         // the reader may not add to a table it may read
         def snapshot = table.currentSnapshot().snapshotId()
         assertThrows(Exception) { read.append('shop.sales', Query.parquet(dir.resolve('local')).project(id: 'id', region: 'region', price: 'price', tax: 'tax', category: 'category')) }

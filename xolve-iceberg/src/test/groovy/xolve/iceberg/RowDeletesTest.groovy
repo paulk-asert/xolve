@@ -23,8 +23,6 @@ import org.apache.iceberg.PartitionKey
 import org.apache.iceberg.PartitionSpec
 import org.apache.iceberg.Table
 import org.apache.iceberg.TableProperties
-import org.apache.iceberg.data.GenericRecord
-import org.apache.iceberg.data.parquet.GenericParquetWriter
 import org.apache.iceberg.deletes.BaseDVFileWriter
 import org.apache.iceberg.deletes.PositionDelete
 import org.apache.iceberg.hadoop.HadoopTables
@@ -36,7 +34,6 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import xolve.exec.CpuBackend
 import xolve.io.TableCache
-import xolve.sql.RexToXolve
 import xolve.sql.XolveSql
 
 import java.nio.file.Path
@@ -50,7 +47,7 @@ import static xolve.iceberg.SchemaEvolutionTest.same
 /**
  * Rows deleted by position, every cell against Iceberg's own generic reader: position delete files
  * (format v2, one for several data files, or several for one), deletion vectors (v3, each replacing the last),
- * a v2 table upgraded, deletes before and after schema changes, older snapshots; and equality deletes refused.
+ * a v2 table upgraded, deletes before and after schema changes, older snapshots. Those by value are {@link EqualityDeletesTest}'s.
  */
 class RowDeletesTest {
     @TempDir
@@ -209,20 +206,5 @@ class RowDeletesTest {
         def e = assertThrows(IllegalStateException) { sql.execute(text, new CpuBackend()) }
         assert e.message.contains('load the table again'), e.message
         assert new XolveSql().table('t', loaded.sqlTable()).execute(text, new CpuBackend()).rows[0][0] == 1_997
-    }
-
-    @Test
-    void equalityDeletesAreRefused() {
-        def t = create('equality')
-        append(t, 0, 1_000)
-        def ids = t.schema().select('id')
-        def writer = Parquet.writeDeletes(t.io().newOutputFile("${t.location()}/data/eq-${UUID.randomUUID()}.parquet"))
-                .withSpec(t.spec()).rowSchema(ids).equalityFieldIds(1).createWriterFunc { s, type -> GenericParquetWriter.create(s, type) }
-                .overwrite().buildEqualityWriter()
-        writer.withCloseable { w -> w.write(GenericRecord.create(ids).copy([id: 3])) }
-        t.newRowDelta().addDeletes(writer.toDeleteFile()).commit()
-        assert iceberg(t).size() == 999
-        def e = assertThrows(RexToXolve.Refused) { XolveIceberg.load(t.location()).plan() }
-        assert e.message.contains('equality delete file'), e.message
     }
 }

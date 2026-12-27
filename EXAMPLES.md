@@ -762,9 +762,8 @@ new XolveSql().table('sales', sales.sqlTable())        // SQL; WHERE prunes file
 Iceberg plans and prunes the files; Xolve scans them. `./gradlew :xolve-iceberg:icebergDemo`, 4M
 rows in 16 data files: **64 ms** against 1,025 ms for Iceberg's generic reader; `region IN (2, 5)`
 reads 4 of 16 files, **16 ms**. Time travel too. Columns are found by field id, so a table reads as
-Iceberg reads it after columns are renamed, dropped, added or widened. Rows deleted by position (deletion
-vectors, and v2's position delete files) are left out; equality deletes are refused, with the reason,
-rather than read wrongly. [§5m](DESIGN.md#5m-built-apache-iceberg-tables-xolve-iceberg)
+Iceberg reads it after columns are renamed, dropped, added or widened. Deleted rows are left
+out, by position (deletion vectors, and v2's position delete files) or by value (the equality deletes of Flink's upserts). [§5m](DESIGN.md#5m-built-apache-iceberg-tables-xolve-iceberg)
 
 Tables can come from a catalog too, Apache Polaris or any with Iceberg's REST API. Each query asks it for the table, and each
 table's files are read with the short-lived keys the catalog gives for that table alone (on S3, Google Cloud Storage
@@ -781,7 +780,7 @@ statistics, committed once:
 
 ```groovy
 lake.create('shop.daily', Query.parquet('events').filter('amount > 50').project(region: 'region', amount: 'amount'),
-            partitionBy: ['region'])
+            partitionBy: ['region'])        // or Iceberg's transforms of a column: 'day(ts)', 'bucket(16, id)'
 ```
 [§5m](DESIGN.md#5m-built-apache-iceberg-tables-xolve-iceberg)
 

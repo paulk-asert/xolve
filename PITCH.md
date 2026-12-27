@@ -174,9 +174,11 @@ Xolve is the engine they call for the work in the middle.
   the shape's bounding box are skipped. Other geometry stays with Sedona, with the reason.
 - **Calcite:** a front end where Calcite does parsing and typing and Xolve executes.
 - **Iceberg:** Xolve executes over Iceberg tables, with partition pruning, time travel, schema
-  evolution (columns found by field id) and deleted rows left out (deletion vectors, position deletes).
+  evolution (columns found by field id) and deleted rows left out (deletion vectors, position deletes, and the
+  equality deletes of Flink's upserts).
   Tables can come from a catalog, Apache Polaris or any with Iceberg's REST API: it says who may read what, and each
-  table is read with the short-lived keys it gives for that table alone. A query's rows go back as a new snapshot.
+  table is read with the short-lived keys it gives for that table alone. A query's rows go back as a new snapshot,
+  partitioned as the table is, by days and buckets too.
 - **Kafka, through Iceberg:** Iceberg's Kafka Connect sink commits a topic's Avro records to a table,
   and Xolve queries each snapshot as it lands, with no Xolve code on the Kafka side.
 - **Paimon:** the same over Paimon tables: append tables, and primary-key tables once compacted,

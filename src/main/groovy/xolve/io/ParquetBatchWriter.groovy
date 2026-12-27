@@ -28,8 +28,10 @@ import org.apache.arrow.vector.types.FloatingPointPrecision
 import org.apache.arrow.vector.types.pojo.ArrowType
 import org.apache.arrow.vector.types.pojo.Field
 import org.apache.hadoop.conf.Configuration
+import org.apache.parquet.column.ParquetProperties
 import org.apache.parquet.conf.ParquetConfiguration
 import org.apache.parquet.conf.PlainParquetConfiguration
+import org.apache.parquet.hadoop.CodecFactory
 import org.apache.parquet.hadoop.ParquetFileWriter
 import org.apache.parquet.hadoop.ParquetWriter
 import org.apache.parquet.hadoop.api.WriteSupport
@@ -58,6 +60,7 @@ import java.nio.file.Path
  * Options: {@code compression} (snappy by default; zstd, gzip, lz4_raw, uncompressed) and
  * {@code rowGroupBytes} (128 MB by default). For a table format: {@code fieldIds}, a map from column names to the ids
  * the file's schema gives them, and {@code required}, the columns that may have no NULL (a row with one is refused).
+ * Whoever has many files open on one thread gives each the same {@link SharedCodecs}, as {@code codecs}.
  */
 @CompileStatic
 class ParquetBatchWriter implements WriteFormat.BatchWriter {
@@ -66,7 +69,7 @@ class ParquetBatchWriter implements WriteFormat.BatchWriter {
     private long rows
 
     ParquetBatchWriter(Path file, Map<String, Field> fields, Map<String, Object> options) {
-        def unknown = options.keySet() - ['compression', 'rowGroupBytes', 'dictionary', 'fieldIds', 'required']
+        def unknown = options.keySet() - ['compression', 'rowGroupBytes', 'dictionary', 'fieldIds', 'required', 'codecs']
         if (unknown) throw new IllegalArgumentException("Parquet: unknown options $unknown (compression, rowGroupBytes, dictionary, fieldIds, required)")
         def codec = CompressionCodecName.valueOf(((options.compression ?: 'snappy') as String).toUpperCase())
         long rowGroup = options.rowGroupBytes == null ? 128L * 1024 * 1024 : ((Number) options.rowGroupBytes).longValue()
@@ -74,13 +77,14 @@ class ParquetBatchWriter implements WriteFormat.BatchWriter {
         support = new BatchWriteSupport(schemaOf(fields, (Map<String, Integer>) options.fieldIds ?: [:], required), fields.keySet().toList())
         support.required = fields.keySet().collect { it in required } as boolean[]
         def out = XolvePaths.isLocal(file) ? (OutputFile) new LocalOutputFile(file) : new PathOutputFile(file)
-        writer = new Builder(out, support)
+        def builder = new Builder(out, support)
                 .withConf(new PlainParquetConfiguration())
                 .withWriteMode(ParquetFileWriter.Mode.OVERWRITE)
                 .withCompressionCodec(codec)
                 .withRowGroupSize(rowGroup)
                 .withDictionaryEncoding(options.dictionary == null || options.dictionary as boolean)
-                .build()
+        if (options.codecs != null) builder = builder.withCodecFactory((SharedCodecs) options.codecs)
+        writer = builder.build()
     }
 
     static MessageType schemaOf(Map<String, Field> fields, Map<String, Integer> ids = [:], Set<String> required = [] as Set) {
@@ -235,6 +239,66 @@ class ParquetBatchWriter implements WriteFormat.BatchWriter {
         protected WriteSupport<Integer> getWriteSupport(ParquetConfiguration conf) { support }
     }
 
+    /**
+     * Compressors for the files one thread has open. Each has a buffer of a page, a megabyte, which a file needs only while
+     * one of its pages is compressed: with a file for each of a table's partitions, one each would be most of the heap.
+     */
+    @CompileStatic
+    static class SharedCodecs extends CodecFactory implements Closeable {
+        SharedCodecs() { super(new PlainParquetConfiguration(), ParquetProperties.DEFAULT_PAGE_SIZE) }
+
+        /** what each file does as it closes: the others still need them */
+        void release() { }
+
+        void close() { super.release() }
+    }
+
+    /** a buffered stream whose buffer is as big as what has been written so far, up to a limit: again for very many files */
+    @CompileStatic
+    static class GrowingBuffer extends OutputStream {
+        private final OutputStream out
+        private final int most
+        private byte[] buffer = new byte[1024]
+        private int count
+
+        GrowingBuffer(OutputStream out, int most) { this.out = out; this.most = most }
+
+        private void room(int len) {
+            if (count + len > most) drain()
+            if (count + len > buffer.length) buffer = Arrays.copyOf(buffer, Math.min(most, Math.max(buffer.length * 2, count + len)))
+        }
+
+        private void drain() {
+            if (count > 0) out.write(buffer, 0, count)
+            count = 0
+        }
+
+        void write(int b) {
+            room(1)
+            buffer[count++] = (byte) b
+        }
+
+        void write(byte[] b, int off, int len) {
+            if (len >= most) {
+                drain()
+                out.write(b, off, len)
+                return
+            }
+            room(len)
+            System.arraycopy(b, off, buffer, count, len)
+            count += len
+        }
+
+        void flush() {
+            drain()
+            out.flush()
+        }
+
+        void close() {
+            try { drain() } finally { out.close() }
+        }
+    }
+
     /** an OutputFile over Files.newOutputStream: an object store's path (see XolvePaths) as well as a local one */
     @CompileStatic
     static class PathOutputFile implements OutputFile {
@@ -245,7 +309,7 @@ class ParquetBatchWriter implements WriteFormat.BatchWriter {
         PositionOutputStream create(long blockSizeHint) { createOrOverwrite(blockSizeHint) }
 
         PositionOutputStream createOrOverwrite(long blockSizeHint) {
-            def out = new BufferedOutputStream(Files.newOutputStream(file), 1 << 20)
+            def out = new GrowingBuffer(Files.newOutputStream(file), 1 << 20)
             new PositionOutputStream() {
                 long pos
                 long getPos() { pos }
