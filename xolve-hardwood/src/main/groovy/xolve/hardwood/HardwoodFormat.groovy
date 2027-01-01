@@ -30,8 +30,10 @@ import java.nio.file.Path
 
 /**
  * Parquet read and written by Hardwood (hardwood.dev) in place of Xolve's own scan and parquet-java's writer, for
- * whoever asks: {@code HardwoodFormat.query('/data/sales')} for {@code Query.parquet}, and
- * {@code query.write(dir, format: HardwoodFormat.INSTANCE)}. Nothing uses it unasked. The units are row groups.
+ * one query by name: {@code HardwoodFormat.query('/data/sales')} for {@code Query.parquet}, and
+ * {@code query.write(dir, format: HardwoodFormat.INSTANCE)}, which refuse what Hardwood doesn't do here. With the module
+ * on the class path, plain {@code Query.parquet} and {@code write} are Hardwood's too, where it can (HardwoodProvider).
+ * The units are row groups.
  */
 @CompileStatic
 class HardwoodFormat implements ScanFormat, WriteFormat {

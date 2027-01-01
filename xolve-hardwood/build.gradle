@@ -18,8 +18,8 @@ plugins {
     id 'groovy'
 }
 
-// Hardwood (hardwood.dev), a Parquet reader and writer without parquet-java or Hadoop, for those who ask for it:
-// Query.files(HardwoodFormat.INSTANCE, ...) and write(format: HardwoodFormat.INSTANCE). A spike, see DESIGN.md
+// Hardwood (hardwood.dev), a Parquet reader and writer without parquet-java or Hadoop, for those who add this module:
+// it then reads and writes Parquet where it can (ParquetProvider), or one query's by name (HardwoodFormat). DESIGN.md §5zzh
 def hardwoodVersion = '1.1.0.Final'
 
 repositories { mavenCentral() }
@@ -28,10 +28,13 @@ java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
 
 dependencies {
     implementation rootProject
+    implementation project(':xolve-sql')        // HardwoodTable
     implementation "org.apache.groovy:groovy:$groovyVersion"
     implementation "org.apache.arrow:arrow-vector:$arrowVersion"
     implementation "io.github.beehive-lab:tornado-api:$tornadoVersion"   // DeviceColumn's buffers
     implementation "dev.hardwood:hardwood-core:$hardwoodVersion"
+    // what ParquetScan (the footers' statistics) and ParquetTable are compiled against
+    implementation "org.apache.parquet:parquet-hadoop:$parquetVersion"
 
     testImplementation 'org.junit.jupiter:junit-jupiter:5.14.5'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
@@ -58,4 +61,20 @@ tasks.register('hardwoodBench', JavaExec) {
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     jvmArgs jvmFlags + ['-Xmx8g']
     args providers.gradleProperty('args').map { it.tokenize() }.getOrElse([])
+}
+
+// the core's and SQL's own tests with Hardwood reading and writing what it can: answers have to be the same; tests of
+// what Xolve's scan itself does (its decoders, its profile) fail here by design, so this is run by hand, not by test
+evaluationDependsOn(':')
+evaluationDependsOn(':xolve-sql')
+tasks.register('othersTests', Test) {
+    group = 'verification'
+    description = 'Runs the core and SQL tests with Hardwood on the class path (some test Xolve\'s own scan, and fail)'
+    def others = [rootProject, project(':xolve-sql')]
+    testClassesDirs = files(others.collect { it.sourceSets.test.output.classesDirs })
+    classpath = files(others.collect { it.sourceSets.test.runtimeClasspath }) + sourceSets.main.runtimeClasspath
+    useJUnitPlatform()
+    jvmArgs jvmFlags + ['-Xmx4g']
+    maxParallelForks = 4
+    ignoreFailures = true
 }

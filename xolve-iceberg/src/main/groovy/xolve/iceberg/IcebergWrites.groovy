@@ -49,6 +49,8 @@ import org.apache.iceberg.util.SerializableFunction
 import xolve.Query
 import xolve.exec.Backend
 import xolve.io.ParquetBatchWriter
+import xolve.io.ParquetFormat
+import xolve.io.WriteFormat
 import xolve.io.XolvePaths
 import xolve.memory.DeviceBatch
 import xolve.memory.DeviceColumn
@@ -205,6 +207,9 @@ class IcebergWrites {
         out
     }
 
+    /** how many files a writer has open at once that a ParquetProvider may write */
+    static final int PROVIDED = 8
+
     private static void write(Table table, Query query, Map<String, Object> opts, long rowsPerFile, Backend backend, List<DataFile> written) {
         Schema schema = table.schema()
         PartitionSpec spec = table.spec()
@@ -265,7 +270,10 @@ class IcebergWrites {
                                 String location = spec.isPartitioned() ? provider.newDataLocation(spec, partition, file) : provider.newDataLocation(file)
                                 def at = path(table, location)
                                 if (XolvePaths.isLocal(at)) Files.createDirectories(at.parent)       // an object store has no directories to make
-                                o = new Open(location, partition, new ParquetBatchWriter(at, fields, options))
+                                // another writer of Parquet (Hardwood's, ParquetFormat) has megabytes of buffers a file: for a writer's
+                                // first files only, so that rows for hundreds of partitions still fit
+                                def to = open.size() < PROVIDED ? ParquetFormat.INSTANCE.create(at, fields, options) : new ParquetBatchWriter(at, fields, options)
+                                o = new Open(location, partition, (WriteFormat.RowWriter) to)
                                 open[key] = o
                             }
                             o.writer.write(b, these.at, these.count)
@@ -303,9 +311,9 @@ class IcebergWrites {
     private static class Open {
         final String location
         final StructLike partition
-        final ParquetBatchWriter writer
+        final WriteFormat.RowWriter writer
 
-        Open(String location, StructLike partition, ParquetBatchWriter writer) {
+        Open(String location, StructLike partition, WriteFormat.RowWriter writer) {
             this.location = location
             this.partition = partition
             this.writer = writer

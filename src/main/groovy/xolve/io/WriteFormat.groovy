@@ -45,4 +45,11 @@ interface WriteFormat {
 
         void close()
     }
+
+    /** A writer that also takes some of a batch's rows by their indexes: what a table's partitions share a batch out by. */
+    @CompileStatic
+    static interface RowWriter extends BatchWriter {
+        /** the batch's rows given, the first {@code count} of {@code rows}, whether selected or not */
+        void write(DeviceBatch batch, int[] rows, int count)
+    }
 }

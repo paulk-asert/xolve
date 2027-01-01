@@ -89,7 +89,18 @@ class IcebergWriteTest {
     private void filesAreWhereTheMetadataSays(Table table) {
         table.refresh()
         def named = table.newScan().planFiles().collect { it.file().location() }
+        // who wrote them: Hardwood, when this is run with it (testHardwood), for the columns it writes
+        if (System.getProperty('xolve.parquet') == 'hardwood' && !table.schema().columns().any { it.type().typeId().name() in ['BINARY', 'BOOLEAN', 'FIXED'] }) {
+            def by = named.collect { String at -> createdBy(table, at) }
+            assert by.any { it.toLowerCase().contains('hardwood') }, by.unique().toString()      // not Iceberg's own, nor a writer's files past its first few
+        }
         assert named && named.every { String at -> !at.substring(5).contains('//') && s3.objects.containsKey(at) } : named.findAll { !s3.objects.containsKey(it) }
+    }
+
+    private String createdBy(Table table, String at) {
+        def copy = java.nio.file.Files.createTempFile(dir, 'copy', '.parquet')
+        java.nio.file.Files.write(copy, table.io().newInputFile(at).newStream().withCloseable { it.readAllBytes() })
+        org.apache.parquet.hadoop.ParquetFileReader.open(xolve.io.PathInputFiles.inputFile(copy)).withCloseable { it.footer.fileMetaData.createdBy }
     }
 
     @Test

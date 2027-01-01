@@ -421,6 +421,11 @@ roadmap item 11 has what Xolve would need.
   set, and it wins over Java's method of that name, which changes the one it is called on. So `a.or(b)` as a statement does nothing; `a = a | b` says it.
 * *§5m: an equality delete's key inside a struct* has to be given to Iceberg's `DeleteFilter` (1.12) with the column it is in: left to add
   the fields a projection lacks, it adds the inner one as if it were a column (a TODO there).
+* *§5zzh: a Hardwood writer holds about 4 MB from the moment it is made* (1.1.0, 7 columns): buffers for its row group, by `rowGroupTargetRows` and
+  `rowGroupBufferTargetBytes`, not by what has been written. Fine for a file or eight, not for one a partition of hundreds, so Iceberg's writes give it a
+  writer's first files only. Buffers that grew with the rows would lift that; not asked for upstream.
+* *§5zzh: what is on a class path decides who reads Parquet there.* A module whose tests have `xolve-hardwood` tests Hardwood's scan, not Xolve's, unless
+  it sets `-Dxolve.parquet=xolve`; the core's and SQL's tests don't have it.
 * *§5p: OpenDAL's Java binding starts threads that aren't daemons*, so a program that has used an object store
   doesn't end when its `main` does; the Druid demo calls `System.exit`.
 * *§5zze: Druid's Iceberg extension can't read S3 as it comes.* It has Hadoop's S3A, which needs the AWS SDK's S3 client
@@ -502,7 +507,7 @@ Answers that were wrong, and things that were refused or slow, with the day they
   * *§5m:* the first write to a new table on the local disk failed, as nothing had made its `data` directory.
   * *§5m:* `PolarisTest` is run against Polaris 1.10.0 (25 December), which needed no change here.
 * **2 January 2027**
-  * *§5zzh:* Parquet can be read and written by Hardwood 1.1.0 where a query asks (`xolve-hardwood`, a spike): it writes in a third of the time or less.
+  * *§5zzh:* Parquet can be read and written by Hardwood 1.1.0 (`xolve-hardwood`): by adding the module, or for one query or table by name. It writes in a third of the time or less, and reads faster in each case measured.
     Its Flink format (`hardwood-parquet`, merged on 1 January, not yet released) needs nothing here: a job chooses it in its table's options, upstream of Xolve's `Calc`.
 
 ## Waiting on other projects

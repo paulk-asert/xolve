@@ -1088,8 +1088,8 @@ class Query implements Cloneable {
             if (scanPart != null) ((xolve.ops.FilterableScan) scan).pushFilter(xolve.expr.Ranges.pruning(xolve.expr.WholeNumbers.resolve(scanPart, scan.outputFields)))
         }
         // string columns a string predicate tests: the scan gives their codes, so each distinct string is tested once
-        if (scan instanceof xolve.ops.ParquetScan) {
-            def coded = ((xolve.ops.ParquetScan) scan).codedColumns
+        if (scan instanceof xolve.ops.StringCodeScan) {
+            def coded = ((xolve.ops.StringCodeScan) scan).codedColumns
             steps.each { Map<String, Object> s ->
                 stepExprs(s).each { Expr e -> stringColumns(e, scan.outputFields, coded) }
                 if (s.kind == 'string') coded.addAll(((List<String>) s.inputs).findAll { String c -> scan.outputFields[c]?.type instanceof org.apache.arrow.vector.types.pojo.ArrowType.Utf8 })

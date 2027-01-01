@@ -15,6 +15,7 @@
  */
 package xolve.hardwood
 
+import dev.hardwood.AbstractOutputFile
 import dev.hardwood.OutputFile
 import dev.hardwood.Validity
 import dev.hardwood.metadata.LogicalType
@@ -33,23 +34,28 @@ import org.apache.arrow.vector.VarCharVector
 import org.apache.arrow.vector.types.FloatingPointPrecision
 import org.apache.arrow.vector.types.pojo.ArrowType
 import org.apache.arrow.vector.types.pojo.Field
+import xolve.io.ParquetBatchWriter
 import xolve.io.WriteFormat
+import xolve.io.XolvePaths
 import xolve.memory.DeviceBatch
 import xolve.memory.DeviceColumn
 
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
+import java.nio.ByteBuffer
+import java.nio.file.Files
 import java.nio.file.Path
 import java.util.function.Consumer
 
 /**
  * Writes batches as Parquet with Hardwood's column writer: each column of a batch goes over as one array (its selected
  * rows), and Hardwood cuts the pages and row groups and encodes the columns. INT, BIGINT, FLOAT, DOUBLE, DATE,
- * TIMESTAMP and strings, to local files. Options: {@code compression} (snappy by default; zstd, gzip, lz4_raw,
- * uncompressed) and {@code rowGroupBytes}.
+ * TIMESTAMP and strings. Options: {@code compression} (snappy by default; zstd, gzip, lz4_raw, uncompressed) and
+ * {@code rowGroupBytes}; and for a table format, {@code fieldIds} and {@code required}, as ParquetBatchWriter has them.
+ * A file on an object store (a path of another file system than the local one) is written as a stream.
  */
 @CompileStatic
-class HardwoodBatchWriter implements WriteFormat.BatchWriter {
+class HardwoodBatchWriter implements WriteFormat.RowWriter {
     private final ParquetFileWriter writer
     private final ColumnWriter columns
     private final List<String> names
@@ -60,29 +66,76 @@ class HardwoodBatchWriter implements WriteFormat.BatchWriter {
     private long rows
 
     HardwoodBatchWriter(Path file, Map<String, Field> fields, Map<String, Object> options) {
-        def unknown = options.keySet() - ['compression', 'rowGroupBytes']
-        if (unknown) throw new IllegalArgumentException("Hardwood: unknown options $unknown (compression, rowGroupBytes)")
+        def unknown = options.keySet() - OPTIONS
+        if (unknown) throw new IllegalArgumentException("Hardwood: unknown options $unknown ($OPTIONS)")
+        Map<String, Integer> ids = (Map<String, Integer>) options.fieldIds ?: [:]
+        def required = ((Collection<String>) options.required ?: []) as Set<String>
         names = fields.keySet().toList()
         kinds = new char[names.size()]
         optional = new boolean[names.size()]
         def schema = FileSchema.builder('xolve')
         fields.eachWithIndex { String name, Field f, int c ->
-            def rep = f.nullable ? RepetitionType.OPTIONAL : RepetitionType.REQUIRED
+            optional[c] = f.nullable && !(name in required)
+            def rep = optional[c] ? RepetitionType.OPTIONAL : RepetitionType.REQUIRED
             def t = f.type
-            optional[c] = f.nullable
-            if (DeviceColumn.isDate32(t)) { kinds[c] = 'I' as char; schema.primitive(name, LogicalType.date(), rep) }
-            else if (DeviceColumn.isTime(t)) { kinds[c] = 'L' as char; schema.primitive(name, LogicalType.timestamp(DeviceColumn.isInstant(t), LogicalType.TimeUnit.MICROS), rep) }
-            else if (t instanceof ArrowType.Int && ((ArrowType.Int) t).bitWidth == 32) { kinds[c] = 'I' as char; schema.primitive(name, PhysicalType.INT32, rep) }
-            else if (t instanceof ArrowType.Int && ((ArrowType.Int) t).bitWidth == 64) { kinds[c] = 'L' as char; schema.primitive(name, PhysicalType.INT64, rep) }
-            else if (t instanceof ArrowType.FloatingPoint && ((ArrowType.FloatingPoint) t).precision == FloatingPointPrecision.SINGLE) { kinds[c] = 'F' as char; schema.primitive(name, PhysicalType.FLOAT, rep) }
-            else if (t instanceof ArrowType.FloatingPoint) { kinds[c] = 'D' as char; schema.primitive(name, PhysicalType.DOUBLE, rep) }
-            else if (t instanceof ArrowType.Utf8) { kinds[c] = 'S' as char; schema.primitive(name, LogicalType.string(), rep) }
+            Integer id = ids[name]
+            def plain = { FileSchema.PrimitiveBuilder p -> if (id != null) p.fieldId(id) } as Consumer<FileSchema.PrimitiveBuilder>
+            def annotated = { FileSchema.AnnotatedPrimitiveBuilder p -> if (id != null) p.fieldId(id) } as Consumer<FileSchema.AnnotatedPrimitiveBuilder>
+            if (DeviceColumn.isDate32(t)) { kinds[c] = 'I' as char; schema.primitive(name, LogicalType.date(), rep, annotated) }
+            else if (DeviceColumn.isTime(t)) { kinds[c] = 'L' as char; schema.primitive(name, LogicalType.timestamp(DeviceColumn.isInstant(t), LogicalType.TimeUnit.MICROS), rep, annotated) }
+            else if (t instanceof ArrowType.Int && ((ArrowType.Int) t).bitWidth == 32) { kinds[c] = 'I' as char; schema.primitive(name, PhysicalType.INT32, rep, plain) }
+            else if (t instanceof ArrowType.Int && ((ArrowType.Int) t).bitWidth == 64) { kinds[c] = 'L' as char; schema.primitive(name, PhysicalType.INT64, rep, plain) }
+            else if (t instanceof ArrowType.FloatingPoint && ((ArrowType.FloatingPoint) t).precision == FloatingPointPrecision.SINGLE) { kinds[c] = 'F' as char; schema.primitive(name, PhysicalType.FLOAT, rep, plain) }
+            else if (t instanceof ArrowType.FloatingPoint) { kinds[c] = 'D' as char; schema.primitive(name, PhysicalType.DOUBLE, rep, plain) }
+            else if (t instanceof ArrowType.Utf8) { kinds[c] = 'S' as char; schema.primitive(name, LogicalType.string(), rep, annotated) }
             else throw new UnsupportedOperationException("Hardwood: can't write column '$name' of type $t yet")
         }
         def config = WriterConfig.builder().compression(compression(((options.compression ?: 'snappy') as String).toLowerCase()))
         if (options.rowGroupBytes != null) config = config.rowGroupBufferTargetBytes(((Number) options.rowGroupBytes).longValue())
-        writer = ParquetFileWriter.create(OutputFile.of(file), schema.build(), HardwoodFormat.context, config.build())
+        def out = XolvePaths.isLocal(file) ? OutputFile.of(file) : new Streamed(file)
+        writer = ParquetFileWriter.create(out, schema.build(), HardwoodFormat.context, config.build())
         columns = writer.columnWriter()
+    }
+
+    static final Set<String> OPTIONS = ['compression', 'rowGroupBytes', 'fieldIds', 'required', 'codecs'] as Set
+
+    /** whether these columns and options are ones this writes: else it is parquet-java's to write */
+    static boolean writes(Map<String, Field> fields, Map<String, Object> options) {
+        if (!OPTIONS.containsAll(options.keySet())) return false
+        if (!(((options.compression ?: 'snappy') as String).toLowerCase() in ['snappy', 'zstd', 'gzip', 'lz4_raw', 'uncompressed'])) return false
+        fields.values().every { Field f ->
+            def t = f.type
+            DeviceColumn.isDate32(t) || DeviceColumn.isTime(t) || t instanceof ArrowType.Utf8 || t instanceof ArrowType.FloatingPoint ||
+                    (t instanceof ArrowType.Int && ((ArrowType.Int) t).bitWidth in [32, 64] && ((ArrowType.Int) t).isSigned)
+        }
+    }
+
+    /** an object store's file: the bytes as they come, to the stream its path gives */
+    @CompileStatic
+    private static class Streamed extends AbstractOutputFile {
+        private final Path file
+        private OutputStream out
+
+        Streamed(Path file) { super(file.toUri().toString()); this.file = file }
+
+        protected void doCreate() { out = new ParquetBatchWriter.GrowingBuffer(Files.newOutputStream(file), 1 << 20) }
+
+        protected void doWrite(ByteBuffer bytes) {
+            if (bytes.hasArray()) {
+                out.write(bytes.array(), bytes.arrayOffset() + bytes.position(), bytes.remaining())
+                bytes.position(bytes.limit())
+            } else {
+                byte[] copy = new byte[bytes.remaining()]
+                bytes.get(copy)
+                out.write(copy)
+            }
+        }
+
+        protected void doClose() { out?.close() }
+
+        protected void doDiscard() {
+            try { out?.close() } finally { Files.deleteIfExists(file) }
+        }
     }
 
     private static Compression compression(String name) {
@@ -106,9 +159,12 @@ class HardwoodBatchWriter implements WriteFormat.BatchWriter {
             n = 0
             for (int r = 0; r < total; r++) if (batch.isSelected(r)) picked[n++] = r
         }
-        if (n == 0) return
-        final int count = n
-        final int[] at = picked
+        write(batch, picked, n)
+    }
+
+    void write(DeviceBatch batch, int[] at, int count) {
+        if (count == 0) return
+        int n = count
         columns.writeBatch({ ColumnBatch b ->
             for (int c = 0; c < names.size(); c++) add(b, c, batch.vector(names[c]), at, count)
         } as Consumer<ColumnBatch>)

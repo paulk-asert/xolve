@@ -63,7 +63,7 @@ import java.nio.file.Path
  * Whoever has many files open on one thread gives each the same {@link SharedCodecs}, as {@code codecs}.
  */
 @CompileStatic
-class ParquetBatchWriter implements WriteFormat.BatchWriter {
+class ParquetBatchWriter implements WriteFormat.RowWriter {
     private final ParquetWriter<Integer> writer
     private final BatchWriteSupport support
     private long rows

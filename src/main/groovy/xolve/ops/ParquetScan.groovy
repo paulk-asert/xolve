@@ -64,7 +64,7 @@ import java.util.concurrent.Future
  * would plug in as other {@code InputFile}s (or Apache OpenDAL).
  */
 @CompileStatic
-class ParquetScan implements Scan, FilterableScan, WholeNumberScan, DecimalScan {
+class ParquetScan implements Scan, FilterableScan, WholeNumberScan, DecimalScan, StringCodeScan {
     final List<Path> files
     /** the row groups to read, per file (by index); a file it doesn't name is read whole. Null: all */
     final Map<Path, List<Integer>> rowGroups
@@ -352,7 +352,7 @@ class ParquetScan implements Scan, FilterableScan, WholeNumberScan, DecimalScan 
     }
 
     /** the row groups to read of a file: those asked for, less those the filter ruled out (null: all) */
-    private List<Integer> selectedGroups(Path f) {
+    List<Integer> selectedGroups(Path f) {
         if (kept != null) return kept[f]
         rowGroups == null ? null : rowGroups[f]
     }

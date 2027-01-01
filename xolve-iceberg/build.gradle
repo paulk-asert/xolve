@@ -56,6 +56,21 @@ tasks.named('test') {
     systemProperties System.properties.findAll { it.key.toString().startsWith('xolve.') }
 }
 
+// the write tests again with xolve-hardwood there: Iceberg's data files are then Hardwood's to write
+configurations { hardwood }
+dependencies { hardwood project(':xolve-hardwood') }
+tasks.register('testHardwood', Test) {
+    group = 'verification'
+    description = 'Runs the Iceberg write tests with Hardwood writing the data files'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath + configurations.hardwood
+    useJUnitPlatform()
+    jvmArgs jvmFlags
+    filter { includeTestsMatching '*IcebergWriteTest'; includeTestsMatching '*OtherStoresTest*' }
+    systemProperty 'xolve.parquet', 'hardwood'
+}
+tasks.named('test') { finalizedBy 'testHardwood' }
+
 tasks.register('printClasspath') {
     description = 'Prints the runtime class path (resolving it)'
     doLast { println configurations.runtimeClasspath.asPath }

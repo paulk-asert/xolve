@@ -72,7 +72,7 @@ Every module, in the groups of the [README's diagram](README.md#layout). The § 
 |---|---|
 | `xolve-iceberg/` | Apache Iceberg 1.12 tables: Iceberg plans and prunes the files, Xolve scans them, less the rows deleted, by position or by value; SQL over Iceberg tables, and over a catalog's (Apache Polaris, any REST catalog) with each table's own keys (S3, GCS, Azure); a query's rows appended as a snapshot, in the table's partitions (days, buckets and so on too), see DESIGN.md §5m |
 | `xolve-paimon/` | Apache Paimon 2.1 tables: Paimon plans and prunes the splits, Xolve scans those that need no merge, deletion vectors applied; SQL over Paimon tables, see DESIGN.md §5zc |
-| `xolve-hardwood/` | Parquet read and written by [Hardwood](https://hardwood.dev) in place of Xolve's own scan and parquet-java's writer, only where a query asks for it (`HardwoodFormat`): a spike, see DESIGN.md §5zzh |
+| `xolve-hardwood/` | Parquet read and written by [Hardwood](https://hardwood.dev) in place of Xolve's own scan and parquet-java's writer: for `Query.parquet`, SQL tables, `Query.write` and Iceberg's writes once it is on the class path (`ParquetProvider`, `-Dxolve.parquet=xolve` to leave it out), or for one query or table by name (`HardwoodFormat`, `HardwoodTable`), see DESIGN.md §5zzh |
 | `xolve-orc/` | Apache ORC files through ORC's Java library, under the same queries as Parquet (fused kernels, partitions by stripe) and as Xolve SQL tables (`OrcTable`), see DESIGN.md §5q |
 | `xolve-kafka/` | Apache Kafka, through Iceberg: Avro records in a topic, Apache Iceberg's Kafka Connect sink writing a table, Xolve querying it, see DESIGN.md §5zl |
 

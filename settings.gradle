@@ -113,7 +113,7 @@ include 'xolve-opendal'
 // Apache ORC files, read with ORC's own Java library
 include 'xolve-orc'
 
-// Parquet read and written by Hardwood, for those who ask for it (a spike)
+// Parquet read and written by Hardwood, for those who add it
 include 'xolve-hardwood'
 
 // Apache DolphinScheduler: Xolve jobs as tasks of a DolphinScheduler workflow

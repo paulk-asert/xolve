@@ -1980,7 +1980,7 @@ and codec. `OrcWriteTest` does the same for ORC, with ORC's reader checking the 
 
 **Not done:** partitioned output (a directory per key value, Hive-style; Iceberg tables are, §5m), ORC to object stores, and a Parquet writer that bypasses parquet-java's record API
 (column by column from the Arrow buffers).
-Hardwood's column writer is such a writer, and can be asked for (§5zzh).
+Hardwood's column writer is such a writer, and writes in Xolve's place where `xolve-hardwood` is added (§5zzh).
 
 ## 5w. Built: Parquet row-group pruning
 
@@ -5055,49 +5055,82 @@ the eleven, prints each answer and a table, and writes each answer's trail, ever
 goals (here it runs states in a loop, which is how it loops); Burr's persistence, to stop and resume a run; and
 the agents as MCP clients of Xolve's server (§5zn) instead of calling it directly.
 
-## 5zzh. Built (a spike): Parquet by Hardwood, for those who ask (`xolve-hardwood`)
+## 5zzh. Built: Parquet by Hardwood, for those who add it (`xolve-hardwood`)
 
-[Hardwood](https://hardwood.dev) (Apache-2.0, 1.1.0) reads and writes Parquet without parquet-java or Hadoop. The module
-makes it a format of Xolve's, as ORC is (§5q), and nothing uses it unasked:
+[Hardwood](https://hardwood.dev) (Apache-2.0, 1.1.0) reads and writes Parquet without parquet-java or Hadoop. Nothing in
+Xolve depends on the module. **Adding it to the class path is the switch:** `Query.parquet`, SQL's Parquet tables,
+`Query.write` and Iceberg's writes (§5m) then go through Hardwood where it does the job, with no change to the code that
+uses them, and through Xolve's own scan and parquet-java's writer where it doesn't.
+
+| | |
+|---|---|
+| the module on the class path | Hardwood reads and writes what it can |
+| and `-Dxolve.parquet=xolve` | it is there only for what names it, below |
+| `-Dxolve.parquet=hardwood` | as the first, and a failure if the module isn't there |
 
 ```groovy
-HardwoodFormat.query('/data/sales').filter('price > 20').aggregate(['region'], count())     // for Query.parquet
-query.write('/data/out', format: HardwoodFormat.INSTANCE, compression: 'zstd')              // for Parquet's writer
+HardwoodFormat.query('/data/sales').filter('price > 20').aggregate(['region'], count())     // one query's files
+query.write('/data/out', format: HardwoodFormat.INSTANCE, compression: 'zstd')              // one write
+new XolveSql().table('sales', new HardwoodTable(path))                                       // one SQL table
 ```
 
+* **How it is found:** the core has a `ParquetProvider` (a `ServiceLoader` entry), and `ParquetFormat`, which every
+  Parquet table and write goes through, asks it first. A provider answers null for what it doesn't do, each time.
 * **`HardwoodScan`** reads with Hardwood's column reader: the columns a query names, of the row groups a partition has,
   as Java arrays a batch at a time, each copied whole into the column's buffer (and the bitmap of what is there, which
   has Arrow's bit order). That is one copy more than Xolve's scan, which decodes pages into the buffers.
+  * *Strings* come as ids into their column chunk's dictionary. Each distinct string is taken from Hardwood once a
+    dictionary, gets its scan-wide code then (§5zm's codes, so a predicate is tested once a string and a GROUP BY looks
+    up an array), and is written into Arrow's offsets and bytes without Arrow's checks a value.
+  * *What the footers say* (the row groups a filter rules out, §5w; an INT key's range, for the fused aggregate's dense
+    slots, §5d; how large a BIGINT gets) is Xolve's own reading of them, by a `ParquetScan` that is never asked for a
+    batch. So a query is planned over Hardwood's scan as it is over Xolve's, and Hardwood is given the row groups left.
 * **`HardwoodBatchWriter`** gives Hardwood's column writer each column of a batch as one array, its selected rows, and
-  Hardwood cuts pages and row groups and encodes on its own threads.
-* `HardwoodTest`: the same rows as Xolve's scan reads, whole and split by row groups, and files that Xolve's scan and
-  parquet-java's footers read back the same, in four compressions.
+  Hardwood cuts pages and row groups and encodes on its own threads. It takes a table format's field ids and required
+  columns, rows by index (a table's partitions), and writes to an object store as a stream.
+* **Left to Xolve's own:** to read, nested, DECIMAL and vector columns, INT columns of other widths, dates and times in
+  files Spark wrote (it may have used its older calendar, which Xolve's scan knows of), files on object stores, tables
+  read by field id (Iceberg's and Paimon's), and any scan while the table cache (§5zq) is on; to write, binary, BOOLEAN
+  and vector columns and the `dictionary` option.
+* **An Iceberg write has Hardwood for a writer's first 8 open files** (`IcebergWrites.PROVIDED`), and parquet-java past
+  them: a Hardwood writer holds about 4 MB of buffers from the start (its row group's), where parquet-java's here
+  holds 28 KB, and rows for hundreds of partitions have to fit. The usual append, of a day or a few, is all Hardwood's.
+
+`HardwoodTest`: the same rows as Xolve's scan, whole and split by row groups; strings by their codes; row groups pruned;
+files that Xolve's scan and parquet-java's own column readers read back the same, in four compressions; who reads and
+writes under each setting, in SQL too. `:xolve-iceberg:testHardwood` runs Iceberg's write tests again with Hardwood
+writing (S3, Google Cloud Storage and Azure among them), after `test`. `:xolve-hardwood:othersTests` runs the core's and
+SQL's 272 tests with the module there: 262 pass, and the other 10 test Xolve's scan by its name or its profile's words
+(one needs a native library the task hasn't), so it is run by hand.
 
 `./gradlew :xolve-hardwood:hardwoodBench` (16M rows in 8 files, M4 Pro, CPU, Java 21, best of 5; times by the clock, and
-Hardwood works on threads of its own, so the processor time is beside them):
+Hardwood works on threads of its own, so the processor time of a run is beside them):
 
-| reading | Xolve's scan | Hardwood | processor time |
+| reading (snappy files) | Xolve's scan | Hardwood | processor time |
 |---|---|---|---|
-| the scan alone, 4 numeric columns | 95 ms | **22 ms** | 169 against 195 ms |
-| a filter and GROUP BY over numeric columns | 147 ms | **118 ms** | 396 against 412 ms |
-| the scan alone, all 7 columns (two of strings) | **183 ms** | 268 ms | 538 against 882 ms |
-| a count by a string's value | **275 ms** | 447 ms | 311 against 504 ms |
+| the scan alone, 4 numeric columns | 102 ms | **21 ms** | 190 against 159 ms |
+| the scan alone, all 7 columns (two of strings) | 188 ms | **141 ms** | 522 against 355 ms |
+| a filter and GROUP BY over numeric columns | 145 ms | **72 ms** | 342 against 302 ms |
+| a count by a string's value | 286 ms | **207 ms** | 302 against 268 ms |
+| GROUP BY a string | 339 ms | **258 ms** | 557 against 497 ms |
+| 1% of the rows, by their ids (row groups pruned) | 6 ms | 4 ms | 13 against 13 ms |
 
 | writing the 16M rows | parquet-java | Hardwood | processor time | files |
 |---|---|---|---|---|
-| one writer, snappy | 4,228 ms | **787 ms** | 4.8 against 1.8 s | 156 against 123 MB |
-| one writer, zstd | 4,444 ms | **785 ms** | 5.0 against 1.9 s | 122 against 101 MB |
-| eight writers, snappy | 707 ms | **231 ms** | 5.8 against 2.4 s | the same |
-| eight writers, zstd | 769 ms | **238 ms** | 6.3 against 2.5 s | the same |
+| one writer, snappy | 4,217 ms | **778 ms** | 4.8 against 1.7 s | 156 against 123 MB |
+| one writer, zstd | 4,413 ms | **783 ms** | 5.0 against 1.9 s | 122 against 101 MB |
+| eight writers, snappy | 748 ms | **228 ms** | 6.0 against 2.4 s | the same |
+| eight writers, zstd | 775 ms | **254 ms** | 6.4 against 2.6 s | the same |
 
-Reading compressed files takes each as long as reading uncompressed ones. Writing is where Hardwood is well ahead: a
-third of the time or less for under half the processor time, and smaller files. Numbers read faster and strings slower;
-the strings are this module's doing, which copies them a value at a time where Xolve's scan maps a dictionary page once.
+Uncompressed and zstd files read in much the same times. Hardwood is ahead in each case measured: writing takes a third
+of the time or less for under half the processor time, into smaller files, and reading takes from a fifth of the time
+(numbers alone) to three quarters (strings). This is one data set, on one machine.
 
-**Not done** (a spike): Hardwood's dictionary ids for strings; skipping row groups and pages by the query's filter (Hardwood
-has both, and page indexes, which Xolve's scan hasn't); an INT column's range for the fused aggregate; nested columns,
-DECIMAL and vectors; field ids, so Iceberg's and Paimon's tables; object stores; the table cache. Hardwood's column reader
-and writer are marked experimental, and on Java 22 and later it has a Vector API decoder this wasn't timed with.
+**Not done:** Hardwood's own page indexes and filters, to skip pages within a row group; nested columns, which Hardwood
+reads and Xolve's scan doesn't; DECIMAL and vectors; field ids on reading, so Iceberg's and Paimon's tables; object
+stores on reading; the table cache. Hardwood's column reader and writer are marked experimental, and on Java 22 and
+later it has a Vector API decoder this wasn't timed with. Its Flink format needs nothing here: a job names it in its
+table's options, upstream of Xolve's `Calc` (§5b).
 
 ## 6. Orchestration (the Hamilton / Airflow question)
 

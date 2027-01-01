@@ -285,6 +285,7 @@ JVM options via `-PjvmFlags="..."`:
 | `-Dxolve.fuse=false` | plan FilterProject + HashAggregate instead of the fused pipeline |
 | `-Dxolve.rowsPerItem=N` | rows per work item in fused kernels (default: by backend and batch size) |
 | `-Dxolve.scan.decoder=columnreader` | decode Parquet with parquet-column's ColumnReader instead of the page decoder |
+| `-Dxolve.parquet=xolve` | with `xolve-hardwood` on the class path, keep Xolve's own Parquet scan and parquet-java's writer ([§5zzh](DESIGN.md#5zzh-built-parquet-by-hardwood-for-those-who-add-it-xolve-hardwood)) |
 | `-Dxolve.scan.prefetch=false` | don't read the next row group in the background |
 | `-Dxolve.scan.parallel=false` | decode a batch's columns one after another |
 
