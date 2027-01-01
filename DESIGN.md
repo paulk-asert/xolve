@@ -1980,6 +1980,7 @@ and codec. `OrcWriteTest` does the same for ORC, with ORC's reader checking the 
 
 **Not done:** partitioned output (a directory per key value, Hive-style; Iceberg tables are, §5m), ORC to object stores, and a Parquet writer that bypasses parquet-java's record API
 (column by column from the Arrow buffers).
+Hardwood's column writer is such a writer, and can be asked for (§5zzh).
 
 ## 5w. Built: Parquet row-group pruning
 
@@ -5053,6 +5054,50 @@ the eleven, prints each answer and a table, and writes each answer's trail, ever
 **Not done:** more questions, and questions that need a join; the other models Ollama has; Embabel's planning across
 goals (here it runs states in a loop, which is how it loops); Burr's persistence, to stop and resume a run; and
 the agents as MCP clients of Xolve's server (§5zn) instead of calling it directly.
+
+## 5zzh. Built (a spike): Parquet by Hardwood, for those who ask (`xolve-hardwood`)
+
+[Hardwood](https://hardwood.dev) (Apache-2.0, 1.1.0) reads and writes Parquet without parquet-java or Hadoop. The module
+makes it a format of Xolve's, as ORC is (§5q), and nothing uses it unasked:
+
+```groovy
+HardwoodFormat.query('/data/sales').filter('price > 20').aggregate(['region'], count())     // for Query.parquet
+query.write('/data/out', format: HardwoodFormat.INSTANCE, compression: 'zstd')              // for Parquet's writer
+```
+
+* **`HardwoodScan`** reads with Hardwood's column reader: the columns a query names, of the row groups a partition has,
+  as Java arrays a batch at a time, each copied whole into the column's buffer (and the bitmap of what is there, which
+  has Arrow's bit order). That is one copy more than Xolve's scan, which decodes pages into the buffers.
+* **`HardwoodBatchWriter`** gives Hardwood's column writer each column of a batch as one array, its selected rows, and
+  Hardwood cuts pages and row groups and encodes on its own threads.
+* `HardwoodTest`: the same rows as Xolve's scan reads, whole and split by row groups, and files that Xolve's scan and
+  parquet-java's footers read back the same, in four compressions.
+
+`./gradlew :xolve-hardwood:hardwoodBench` (16M rows in 8 files, M4 Pro, CPU, Java 21, best of 5; times by the clock, and
+Hardwood works on threads of its own, so the processor time is beside them):
+
+| reading | Xolve's scan | Hardwood | processor time |
+|---|---|---|---|
+| the scan alone, 4 numeric columns | 95 ms | **22 ms** | 169 against 195 ms |
+| a filter and GROUP BY over numeric columns | 147 ms | **118 ms** | 396 against 412 ms |
+| the scan alone, all 7 columns (two of strings) | **183 ms** | 268 ms | 538 against 882 ms |
+| a count by a string's value | **275 ms** | 447 ms | 311 against 504 ms |
+
+| writing the 16M rows | parquet-java | Hardwood | processor time | files |
+|---|---|---|---|---|
+| one writer, snappy | 4,228 ms | **787 ms** | 4.8 against 1.8 s | 156 against 123 MB |
+| one writer, zstd | 4,444 ms | **785 ms** | 5.0 against 1.9 s | 122 against 101 MB |
+| eight writers, snappy | 707 ms | **231 ms** | 5.8 against 2.4 s | the same |
+| eight writers, zstd | 769 ms | **238 ms** | 6.3 against 2.5 s | the same |
+
+Reading compressed files takes each as long as reading uncompressed ones. Writing is where Hardwood is well ahead: a
+third of the time or less for under half the processor time, and smaller files. Numbers read faster and strings slower;
+the strings are this module's doing, which copies them a value at a time where Xolve's scan maps a dictionary page once.
+
+**Not done** (a spike): Hardwood's dictionary ids for strings; skipping row groups and pages by the query's filter (Hardwood
+has both, and page indexes, which Xolve's scan hasn't); an INT column's range for the fused aggregate; nested columns,
+DECIMAL and vectors; field ids, so Iceberg's and Paimon's tables; object stores; the table cache. Hardwood's column reader
+and writer are marked experimental, and on Java 22 and later it has a Vector API decoder this wasn't timed with.
 
 ## 6. Orchestration (the Hamilton / Airflow question)
 

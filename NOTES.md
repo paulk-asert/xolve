@@ -501,6 +501,9 @@ Answers that were wrong, and things that were refused or slow, with the day they
   * *§5m:* a write with a file open for each of many partitions took 2 MB of heap for each, and an hour-partitioned table ran out of it.
   * *§5m:* the first write to a new table on the local disk failed, as nothing had made its `data` directory.
   * *§5m:* `PolarisTest` is run against Polaris 1.10.0 (25 December), which needed no change here.
+* **2 January 2027**
+  * *§5zzh:* Parquet can be read and written by Hardwood 1.1.0 where a query asks (`xolve-hardwood`, a spike): it writes in a third of the time or less.
+    Its Flink format (`hardwood-parquet`, merged on 1 January, not yet released) needs nothing here: a job chooses it in its table's options, upstream of Xolve's `Calc`.
 
 ## Waiting on other projects
 
